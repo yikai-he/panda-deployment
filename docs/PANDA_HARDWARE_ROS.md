@@ -48,20 +48,28 @@ libfranka 0.9.2。将 `PANDA_ROBOT_ADDRESS` 设置为本机私有变量。
 关节位置与速度、基座速度估计、当前模式及命令姿态。夹爪开度留空。
 
 由现场人员核对一个**绝对 Robot Base EE 目标**。输入 X Y Z，单位米。客户端使用命令
-姿态保持末端方向。每次显式使能后有 10 秒接纳窗口，指令有效期为 1 秒。
+姿态保持末端方向。`send --arm` 先建立命令连接和状态订阅，再显式请求一次使能。它收到
+同一控制器会话的更新 `armed` 状态后才发送一次指令。
 
 ```bash
 read -r -p 'Approved absolute EE target in Robot Base, XYZ (m): ' GOAL_X GOAL_Y GOAL_Z
-rosservice call /panda_hardware/arm '{}' &&
-  /usr/bin/python3 -B scripts/panda_hardware_controller.py send \
-    --target-base-m "$GOAL_X" "$GOAL_Y" "$GOAL_Z"
+/usr/bin/python3 -B scripts/panda_hardware_controller.py send --arm \
+  --target-base-m "$GOAL_X" "$GOAL_Y" "$GOAL_Z"
 ```
+
+10 秒接纳窗口从控制器处理使能时开始，指令有效期仍为 1 秒。已有使能时可直接使用
+`send`，省略 `--arm`，并在窗口内完成发送。使能服务返回成功表示请求已排队。
 
 `receipt` 的 `accepted: true` 表示指令已接纳并交给 SDK。成功还须看到同一
 `session_id` 和 `command_sequence` 的 `result` 为 `completed`，并检查
 `final_error_m`、实测落点和 `Idle`。SDK 结束与实测达标分别检查。
 运动期间拒绝新的目标。指令有效期用于接纳，已接纳的单次动作由状态新鲜度、工作区、
 速度、姿态、接触、最大步长和运动超时持续监督。未使用连续指令续期。
+
+状态话题可在 `fault` 后继续发布。`valid` 描述当前测量，故障保持锁存。
+`send` 收到故障状态会报告故障原因并退出。检查 serve 终端或本机 ROS 日志中的
+`Franky read_measurement failed in controller status ...`，其中包含原始异常和 traceback。
+故障时先由现场负责人检查，再按现场流程决定是否重启节点。
 
 现场停止请求。
 

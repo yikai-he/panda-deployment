@@ -1,12 +1,13 @@
 """Local ROS1 endpoint for supervised Franky one-shot commands."""
 
+import logging
 import os
 import threading
 import time
 from collections import deque
 from urllib.parse import urlparse
 
-from .control_protocol import RobotCommand, RobotState, decode, encode
+from .control_protocol import RobotCommand, RobotState, decode, encode, finite_vector
 from .franky_motion import POLL_S
 from .panda_controller import PandaController, SafetyLimits
 from .sac_mock_ros import command_receipt
@@ -20,6 +21,7 @@ ARM = NAMESPACE + "/arm"
 STOP = NAMESPACE + "/stop"
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
+SEND_WAIT_S = 3.0
 
 
 def require_loopback(environ=None):
@@ -46,7 +48,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, backend):
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     resources = []
-    controller = PandaController(backend, safety)
+    controller = PandaController(backend, safety, logger=logging.getLogger("rosout.panda_hardware"))
     with controller:
         try:
             check_names(ros)
@@ -75,10 +77,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, backend):
             try:
                 while not shutdown.is_set() and not ros.is_shutdown():
                     now, mono = time.time_ns(), time.monotonic_ns()
-                    try:
-                        raw = pending.popleft()
-                    except IndexError:
-                        raw = None
                     if stop.is_set():
                         stop.clear()
                         arm.clear()
@@ -88,12 +86,18 @@ def run_controller(ros, string_type, trigger_type, trigger_response, backend):
                         decision = controller.arm_hardware(now_ns=now, monotonic_ns=mono)
                         if not decision.accepted:
                             ros.logwarn(f"Panda arm refused: {decision.reason}")
-                    elif raw is None or controller.status != "armed":
-                        controller.tick(now_ns=now, monotonic_ns=mono)
-                    if raw is not None and not stop.is_set() and not shutdown.is_set():
-                        receipt_pub.publish(encode(command_receipt(
-                            controller, raw, now_ns=now, monotonic_ns=mono,
-                        )))
+                    else:
+                        # Arming already samples the backend. Defer any pending command one cycle.
+                        try:
+                            raw = pending.popleft()
+                        except IndexError:
+                            raw = None
+                        if raw is None or controller.status != "armed":
+                            controller.tick(now_ns=now, monotonic_ns=mono)
+                        if raw is not None and not stop.is_set() and not shutdown.is_set():
+                            receipt_pub.publish(encode(command_receipt(
+                                controller, raw, now_ns=now, monotonic_ns=mono,
+                            )))
                     shutdown.wait(POLL_S)
             finally:
                 # The result publisher must still be live when a shutdown stops a move.
@@ -103,35 +107,64 @@ def run_controller(ros, string_type, trigger_type, trigger_response, backend):
                 close()
 
 
-def send_target(ros, string_type, target):
-    """Publish one absolute position with the controller's current held orientation."""
+def send_target(ros, string_type, target, *, request_arm=None):
+    """Use one state subscription and optionally request exactly one arm."""
     check_names(ros)
+    target = finite_vector(target, 3, "target_base_m")
+    pending = deque(maxlen=1)
     pub = ros.Publisher(COMMAND, string_type, queue_size=1)
-    # A connection and a fresh armed state must exist before stamping the command.
-    deadline = time.monotonic() + 3
+    sub = None
+    state = None
+    arm_state = None
     try:
-        while time.monotonic() < deadline:
-            if pub.get_num_connections() != 1:
+        sub = ros.Subscriber(STATE, string_type, lambda msg: pending.append(msg.data), queue_size=1)
+        deadline = time.monotonic() + SEND_WAIT_S
+        while time.monotonic() < deadline and not ros.is_shutdown():
+            try:
+                raw = pending.popleft()
+            except IndexError:
+                pass
+            else:
+                state = decode(raw)
+                if not isinstance(state, RobotState):
+                    raise ValueError("unexpected state message")
+                if state.controller_status in ("fault", "stopped", "closed"):
+                    reason = f": {state.fault_reason}" if state.fault_reason else ""
+                    raise RuntimeError(f"Panda controller is {state.controller_status}{reason}")
+                if arm_state is not None and state.session_id != arm_state.session_id:
+                    raise RuntimeError("Panda controller session changed after arm request")
+            now = time.time_ns()
+            if (state is None or not state.valid or not 0 <= now - state.timestamp_ns <= COMMAND_TTL_NS
+                    or pub.get_num_connections() != 1):
                 time.sleep(POLL_S)
                 continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            state = decode(ros.wait_for_message(STATE, string_type, timeout=remaining).data)
-            if not isinstance(state, RobotState):
-                raise ValueError("unexpected state message")
-            now = time.time_ns()
-            if state.controller_status == "armed" and state.valid and 0 <= now - state.timestamp_ns <= COMMAND_TTL_NS:
+            if request_arm is not None:
+                if state.controller_status != "disarmed":
+                    raise RuntimeError(f"arm request requires disarmed state, got {state.controller_status}")
+                response = request_arm()
+                if not response.success:
+                    raise RuntimeError(f"Panda arm refused: {response.message}")
+                arm_state, request_arm = state, None
+                deadline = time.monotonic() + SEND_WAIT_S
+            elif (state.controller_status == "armed"
+                  and (arm_state is None or state.sequence > arm_state.sequence)):
                 orientation = state.measurement.commanded_ee_quaternion_base_xyzw
                 if orientation is None or state.measurement.robot_mode != "Idle":
                     raise ValueError("controller state lacks a stationary commanded orientation")
-                if pub.get_num_connections() != 1:
-                    continue
                 command = RobotCommand(state.session_id, now, now, COMMAND_TTL_NS, target, orientation)
                 # Retain the publisher while rospy sends its asynchronous queue.
                 pub.publish(encode(command))
                 time.sleep(0.1)
                 return command
-        raise RuntimeError("no fresh armed Panda state or unique command subscriber")
+            time.sleep(POLL_S)
+        if ros.is_shutdown():
+            raise RuntimeError("ROS shut down before command submission")
+        if state is None:
+            raise RuntimeError(f"no messages received on {STATE}")
+        if pub.get_num_connections() != 1:
+            raise RuntimeError(f"expected one command subscriber, got {pub.get_num_connections()}")
+        raise RuntimeError(f"no fresh armed Panda state (last status={state.controller_status}, valid={state.valid})")
     finally:
+        if sub is not None:
+            sub.unregister()
         pub.unregister()

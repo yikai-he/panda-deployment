@@ -10,7 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.franky_backend import FrankyRobotBackend
 from panda_deployment.franky_motion import Limits
-from panda_deployment.panda_hardware_ros import check_names, require_loopback, run_controller, send_target
+from panda_deployment.panda_hardware_ros import (
+    ARM, check_names, require_loopback, run_controller, send_target,
+)
 
 
 def main(argv=None):
@@ -21,6 +23,7 @@ def main(argv=None):
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
+    send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
     args = parser.parse_args(argv)
     try:
         require_loopback()
@@ -39,7 +42,13 @@ def main(argv=None):
                                                  confirmed=args.confirm_fci_and_collision_settings)
             run_controller(rospy, String, Trigger, TriggerResponse, backend)
         else:
-            command = send_target(rospy, String, args.target_base_m)
+            request_arm = None
+            if args.arm:
+                from std_srvs.srv import Trigger
+
+                rospy.wait_for_service(ARM, timeout=3)
+                request_arm = rospy.ServiceProxy(ARM, Trigger)
+            command = send_target(rospy, String, args.target_base_m, request_arm=request_arm)
             print(f"Submitted {command.session_id}/{command.sequence}; see /panda_hardware/receipt and /panda_hardware/result")
         return 0
     except KeyboardInterrupt:

@@ -40,10 +40,10 @@ class FrankyRobotBackend:
         return self._raw
 
     def read_measurement(self):
-        if self._command is not None and not self._joined:
-            self._joined = self._robot.poll_motion()
         previous = self._sample
         self._sample = None
+        if self._command is not None and not self._joined:
+            self._joined = self._robot.poll_motion()
         sample = self._reader.read_state()
         check_state(sample, self._raw, previous, self.limits, active=self._command is not None and not self._joined)
         if self._command is not None:
@@ -53,17 +53,19 @@ class FrankyRobotBackend:
                     or orientation_error(sample.ee_quaternion_base_xyzw, self._start.ee_quaternion_base_xyzw)
                     > ORIENTATION_TOLERANCE_RAD):
                 raise ValueError("measured EE exceeded the motion bounds")
-        self._sample = sample
         speed = sample.estimated_cartesian_velocity_base
         if speed is None or previous is None:
+            self._sample = sample
             return None
         _, commanded_orientation = commanded_pose(self._raw)
-        return RobotMeasurement(
+        measurement = RobotMeasurement(
             sample.host_observed_unix_ns, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw,
             sample.joint_positions_rad, sample.joint_velocities_rad_s,
             speed.linear_m_s + speed.angular_rad_s, None, robot_mode=sample.robot_mode,
             commanded_ee_quaternion_base_xyzw=commanded_orientation,
         )
+        self._sample = sample
+        return measurement
 
     def apply_target(self, command):
         if self._robot is None or self._command is not None or not self._stop_ok:

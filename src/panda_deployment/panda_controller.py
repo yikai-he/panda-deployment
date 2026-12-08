@@ -1,5 +1,6 @@
 """Independent Panda safety state machine for Mock and one-shot Franky motion."""
 
+import logging
 import math
 import time
 import uuid
@@ -80,7 +81,7 @@ class CommandDecision:
 class PandaController:
     """Single-owner controller; its event loop calls tick even without commands."""
 
-    def __init__(self, backend, limits: SafetyLimits, *, publish_state=None, publish_result=None):
+    def __init__(self, backend, limits: SafetyLimits, *, publish_state=None, publish_result=None, logger=None):
         if type(backend) not in (MockRobotBackend, FrankyRobotBackend):
             raise ValueError("expected a MockRobotBackend or FrankyRobotBackend")
         if not isinstance(limits, SafetyLimits):
@@ -90,6 +91,8 @@ class PandaController:
         self.limits = limits
         self.publish_state = publish_state
         self.publish_result = publish_result
+        self._logger = logger if logger is not None else logging.getLogger(__name__)
+        self._state_read_failed = False
         self.session_id = uuid.uuid4().hex
         self.status = "disarmed"
         self.fault_reason = None
@@ -177,9 +180,20 @@ class PandaController:
             try:
                 measurement = self.backend.read_measurement()
             except Exception as exc:
-                if self.status in ("mock_active", "armed", "moving"):
-                    reason = "motion_completion_timeout" if isinstance(exc, TimeoutError) else "backend_state_failed"
-                    self._fault(reason)
+                status = self.status
+                active = status in ("mock_active", "armed", "moving")
+                report = self._hardware and (active or not self._state_read_failed)
+                self._state_read_failed = True
+                try:
+                    if active:
+                        reason = "motion_completion_timeout" if isinstance(exc, TimeoutError) else "backend_state_failed"
+                        self._fault(reason)
+                finally:
+                    if report:
+                        self._logger.error("Franky read_measurement failed in controller status %s", status,
+                                           exc_info=(type(exc), exc, exc.__traceback__))
+            else:
+                self._state_read_failed = False
         if self._hardware:
             now_ns = time.time_ns()
         if not isinstance(measurement, RobotMeasurement):

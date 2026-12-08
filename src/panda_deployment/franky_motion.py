@@ -115,7 +115,8 @@ def check_state(sample, raw, previous, limits, *, active=False):
     if time.monotonic_ns() - sample.host_observed_monotonic_ns > age:
         raise RuntimeError("robot state is stale")
     if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
-        raise RuntimeError("robot mode or errors prevent this motion")
+        raise RuntimeError("robot mode or errors prevent this motion "
+                           f"(mode={sample.robot_mode}, errors={sample.current_errors})")
     for field, count in (("joint_contact", 7), ("cartesian_contact", 6),
                          ("joint_collision", 7), ("cartesian_collision", 6)):
         if any(finite_vector(getattr(raw, field, None), count, field)):
@@ -124,17 +125,21 @@ def check_state(sample, raw, previous, limits, *, active=False):
         raise RuntimeError("actual EE is outside the approved workspace")
     if sample.robot_time_ms is None:
         raise RuntimeError("robot timestamp is unavailable")
-    if previous is not None and (
-        sample.robot_time_ms <= previous.robot_time_ms
-        or sample.host_observed_monotonic_ns - previous.host_observed_monotonic_ns > age
-        or sample.robot_time_ms - previous.robot_time_ms > age / 1e6
-    ):
-        raise RuntimeError("robot samples stopped advancing or arrived too far apart")
+    if previous is not None:
+        device_interval_ms = sample.robot_time_ms - previous.robot_time_ms
+        host_interval_ns = sample.host_observed_monotonic_ns - previous.host_observed_monotonic_ns
+        if device_interval_ms <= 0 or host_interval_ns > age or device_interval_ms > age / 1e6:
+            raise RuntimeError("robot samples stopped advancing or arrived too far apart "
+                               f"(device={device_interval_ms} ms, host={host_interval_ns / 1e6:.3f} ms, "
+                               f"limit={age / 1e6:.3f} ms)")
     speed = sample.estimated_cartesian_velocity_base
     if previous is not None and speed is None:
-        raise RuntimeError("Cartesian velocity estimate unavailable")
-    if speed is not None and math.hypot(*speed.linear_m_s) > limits.max_speed:
-        raise RuntimeError("estimated linear speed exceeded the approved limit")
+        raise RuntimeError(f"Cartesian velocity estimate unavailable: {sample.velocity_unavailable_reason}")
+    if speed is not None:
+        linear_speed = math.hypot(*speed.linear_m_s)
+        if linear_speed > limits.max_speed:
+            raise RuntimeError("estimated linear speed exceeded the approved limit "
+                               f"({linear_speed:.6g} > {limits.max_speed:.6g} m/s)")
     if not active and max(map(abs, sample.joint_velocities_rad_s)) > STATIONARY_JOINT_RAD_S:
         raise RuntimeError("robot is not stationary")
 

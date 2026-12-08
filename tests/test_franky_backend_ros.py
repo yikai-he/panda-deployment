@@ -1,4 +1,5 @@
 import json
+import logging
 import threading
 import time
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import pytest
 from panda_deployment.control_protocol import CommandReceipt, MotionResult, RobotCommand, decode, encode
 from panda_deployment.franky_backend import FrankyRobotBackend
 from panda_deployment.franky_motion import Limits
+from panda_deployment import panda_hardware_ros
 from panda_deployment.panda_hardware_ros import (
     ARM, COMMAND, RECEIPT, RESULT, STATE, STOP, require_loopback, run_controller, send_target,
 )
@@ -23,9 +25,15 @@ class FakeRobot:
         self.stops = 0
         self.contact = False
         self.hold = False
+        self.next_state_error = None
+        self.state_threads = set()
 
     @property
     def state(self):
+        self.state_threads.add(threading.get_ident())
+        if self.next_state_error is not None:
+            error, self.next_state_error = self.next_state_error, None
+            raise error
         self.ms += 50
         pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, self.x, 0.125, 0.5, 1]
         return SimpleNamespace(
@@ -67,6 +75,7 @@ class FakeRos:
         self.services = {}
         self.closed = False
         self.warnings = []
+        self.subscriptions = []
 
     def resolve_name(self, name):
         return name
@@ -81,6 +90,7 @@ class FakeRos:
         )
 
     def Subscriber(self, name, typ, callback, queue_size):
+        self.subscriptions.append(name)
         self.subscribers[name] = callback
         return SimpleNamespace(unregister=lambda: self.subscribers.pop(name))
 
@@ -96,11 +106,6 @@ class FakeRos:
 
     def logwarn(self, message):
         self.warnings.append(message)
-
-    def wait_for_message(self, name, typ, timeout):
-        return SimpleNamespace(data=wait(lambda: next(
-            (data for topic, data in reversed(self.messages) if topic == name), None,
-        ), timeout=timeout))
 
 
 def wait(get, timeout=2):
@@ -123,9 +128,11 @@ def matching(ros, topic, predicate):
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+def setup(tmp_path, monkeypatch, request):
     from panda_deployment import franky_backend
 
+    if hasattr(request, "param"):
+        monkeypatch.setattr(panda_hardware_ros, "ARM_WINDOW_NS", request.param)
     path = tmp_path / "synthetic.json"
     path.write_text(json.dumps({
         "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.02,
@@ -284,3 +291,76 @@ def test_hardware_rejects_replayed_session_and_wrong_orientation(setup):
     publish(ros, rotate)
     assert receipt(ros, rotate).reason == "backend_apply_failed"
     assert not robot.moves
+
+
+def test_combined_send_connects_before_one_arm_and_submits_once(setup):
+    ros, robot, _, _ = setup
+
+    def request_arm():
+        assert STATE in ros.subscribers
+        assert not robot.moves
+        return ros.services[ARM](None)
+
+    request = Mock(side_effect=request_arm)
+    command = send_target(ros, str, (0.251, 0.125, 0.5), request_arm=request)
+    request.assert_called_once_with()
+    assert ros.subscriptions.count(STATE) == 1
+    assert receipt(ros, command, status=True).accepted
+    assert result(ros, command).status == "completed"
+    assert len(robot.moves) == 1
+    assert len(robot.state_threads) == 1
+    assert threading.get_ident() not in robot.state_threads
+
+
+def test_backend_error_is_logged_with_original_cause_and_fault_survives_recovery(setup, caplog):
+    ros, robot, _, _ = setup
+    caplog.set_level(logging.ERROR, logger="rosout.panda_hardware")
+    arm(ros)
+    robot.next_state_error = OSError("synthetic native read error")
+    fault = wait(lambda: matching(
+        ros, STATE, lambda state: state.controller_status == "fault" and state.valid,
+    ))
+    assert fault.fault_reason == "backend_state_failed"
+    assert fault.measurement.robot_mode == "Idle"
+    assert "Franky read_measurement failed in controller status armed" in caplog.text
+    assert "OSError: synthetic native read error" in caplog.text
+    assert "Traceback" in caplog.text
+    request = Mock()
+    with pytest.raises(RuntimeError, match="fault: backend_state_failed"):
+        send_target(ros, str, (0.251, 0.125, 0.5), request_arm=request)
+    request.assert_not_called()
+    assert not ros.services[ARM](None).success and not robot.moves
+
+
+@pytest.mark.parametrize("setup", [200_000_000], indirect=True)
+def test_arm_window_expires_without_automatic_rearm(setup, monkeypatch):
+    ros, robot, _, _ = setup
+    armed = arm(ros)
+    wait(lambda: matching(ros, STATE, lambda state: state.sequence > armed.sequence
+                          and state.controller_status == "disarmed"))
+    monkeypatch.setattr(panda_hardware_ros, "SEND_WAIT_S", 0.15)
+    with pytest.raises(RuntimeError, match="last status=disarmed"):
+        send_target(ros, str, (0.251, 0.125, 0.5))
+    assert not robot.moves
+
+
+def test_combined_send_rejects_bad_target_before_arm(setup):
+    ros, robot, _, _ = setup
+    request = Mock()
+    with pytest.raises(ValueError, match="finite number"):
+        send_target(ros, str, (float("nan"), 0.125, 0.5), request_arm=request)
+    request.assert_not_called()
+    assert not robot.moves
+
+
+def test_combined_send_reports_missing_state_without_arming(monkeypatch):
+    ros = FakeRos()
+    receive = Mock()
+    ros.Subscriber(COMMAND, str, receive, queue_size=1)
+    monkeypatch.setattr(panda_hardware_ros, "SEND_WAIT_S", 0.05)
+    request = Mock()
+    with pytest.raises(RuntimeError, match="no messages received on /panda_hardware/state"):
+        send_target(ros, str, (0.251, 0.125, 0.5), request_arm=request)
+    request.assert_not_called()
+    receive.assert_not_called()
+    assert STATE not in ros.subscribers

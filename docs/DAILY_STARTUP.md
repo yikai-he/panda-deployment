@@ -116,6 +116,8 @@ L515 使用同一 Conda Python 与 GPU 依赖，从已有 `l515-test` venv 直�
    L515 需要独立的现场外参标定记录，当前策略输出仅用于 `inference_only` 链路检查。
    [公开策略诊断模板](../configs/policy_push_cube_smoke.yaml)
 3. 在已有 `configs/local/lab.env` 添加以下设置，把占位符换成实际值。
+   `L515_CAMERA_SERIAL` 可包含 ASCII 字母和数字，至少有一个数字，并保留设备报告的
+   大小写。`CAMERA_SERIAL` 仍填写 D455 的纯数字序列号。
    `L515_POLICY_CFG` 只在使用策略的模式中必需。
 
 ```bash
@@ -221,8 +223,9 @@ live:
 `camera_startup.sdk` 和 `camera_startup.profile` 核对实际模块路径、版本、帧尺寸、畸变模型和深度单位。
 [RealSense 帧校验与诊断说明](LIVE_PERCEPTION.md#direct-usb-realsense)
 
-L515 的 300 对验证在同一个会话中读取 warm-up 之后的帧。以下命令输出 JSON，
-可保存在本地验收目录。
+L515 的 300 对诊断在同一个会话中读取 warm-up 之后的帧。保持私人 YAML 中
+`live.camera.enable_global_time` 未设置或为 `false`，先记录 SDK 默认行为，再为另一轮
+诊断显式请求 Global Time。两份报告写入私有结果目录。
 
 ```bash
 (
@@ -233,15 +236,32 @@ L515 的 300 对验证在同一个会话中读取 warm-up 之后的帧。以下�
   conda activate "$CONDA_ENV"
   unset PYTHONPATH PYTHONHOME
   export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
-  "$CONDA_PREFIX/bin/python" scripts/check_realsense_startup.py --camera l515 \
-    --config "$L515_LIVE_CFG" --serial "$L515_CAMERA_SERIAL" --frames 300
+  umask 077
+  mkdir -p "$LAB_ROOT/results"
+  report=$(mktemp -d "$LAB_ROOT/results/l515-clock.XXXXXXXX")
+  printf '验收报告 %s\n' "$report"
+  check=("$CONDA_PREFIX/bin/python" scripts/check_realsense_startup.py --camera l515
+         --config "$L515_LIVE_CFG" --serial "$L515_CAMERA_SERIAL" --frames 300)
+  "${check[@]}" >"$report/sdk-default.json" 2>"$report/sdk-default.log"
+  "${check[@]}" --enable-global-time >"$report/global-time.json" 2>"$report/global-time.log"
 )
 ```
 
-核对 `received`、`unique_rgb_frames`、`unique_depth_frames`、`comparable_pairs` 和
-`pairs_within_threshold` 均为 300。检查 RGB 为 `[720, 1280, 3]`，原始 Z16 为
-`[480, 640]`，对齐后的深度为 `[720, 1280]`。记录深度非零覆盖率、最大时差及中位时差。
-再用现场标靶和已知距离验证 Brown-Conrady 校正与空间对齐精度。
+先核对 `received` 和两路唯一帧数均为 300，以及 RGB、原始 Z16、对齐深度的尺寸分别为
+`[720, 1280, 3]`、`[480, 640]`、`[720, 1280]`。再检查这几组时间戳字段。
+
+- `camera_startup.global_time` 记录两路选项支持情况和是否写入成功。
+  `camera_startup.warmup_timestamp_domain` 记录最后一对 warm-up 帧的实际时间域。
+- `capture.timestamp_domains` 统计采集帧对的实际时间域。确认本次 Global Time 已生效，
+  应看到采集的两路帧都实际报告 `global_time`。设备可能先返回 `hardware_clock`。
+- `capture.sync_validation` 为 `verified` 时，300 对已接收帧全部参与了 20 ms 时间差
+  检查。`partial` 或 `unverified` 表示有帧对的时差未经验证，数量见
+  `unverified_pairs`。这类帧对不计入 `pairs_within_threshold`，所有帧都不可比较时，
+  中位时差及最大时差为 `null`。
+
+确认现场 Global Time 可用后，可在 L515 的私人 YAML 中设置
+`live.camera.enable_global_time: true`，让日常启动也请求同一选项。空间对齐精度
+与 Brown-Conrady 校正仍需用现场标靶和已知距离验证。
 
 ## 结果与复现
 

@@ -12,5 +12,6 @@ live:
     fps: 30
     color_format: rgb8
     max_pair_skew_ms: 20.0
+    enable_global_time: false
     startup_hardware_reset: false
     frame_id: l515_color_optical_frame

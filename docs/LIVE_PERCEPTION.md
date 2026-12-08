@@ -100,9 +100,20 @@ counts polls without an SDK frameset, missing RGB/depth, duplicate or older
 frames, clock-domain mismatches, excessive skew and other validation failures
 separately. Empty polls between frames are normal. A rejected frameset breaks
 the warm-up streak. Mixed timestamp domains are rejected. The default 20 ms
-skew gate applies in a shared SDK system or global domain, while device-local
-clocks rely on SDK frameset synchronization. Device-local time stays out of
-`timestamp_ns`. Host monotonic time records application receipt.
+skew gate compares RGB and depth in a common SDK system or global time domain.
+Two `hardware_clock` labels identify the timestamp type. An established common
+time base is required to subtract the readings, so those pairs currently rely
+on SDK frameset pairing and their skew remains unverified. Separately,
+`timestamp_ns` carries a host-domain timestamp only when the SDK returns system
+or global time. Host monotonic time records application receipt in every case.
+
+The L515 RGB and depth implementations in SDK 2.54.2 register
+`global_time_enabled` with a default of off. The SDK reports `global_time` only
+when the clock conversion is ready. Set `live.camera.enable_global_time: true`
+or pass `--enable-global-time` to the camera-only diagnostic to request it.
+The backend checks support on both sensors before setting either option, then
+reads the actual domain for both frames in each pair. The default configuration
+uses the SDK's own settings. [L515 RGB source](https://github.com/realsenseai/librealsense/blob/v2.54.2/src/l500/l500-color.cpp#L48-L63) · [L515 depth source](https://github.com/realsenseai/librealsense/blob/v2.54.2/src/l500/l500-device.cpp#L138-L154) · [SDK clock conversion](https://github.com/realsenseai/librealsense/blob/v2.54.2/src/global_timestamp_reader.cpp#L280-L304)
 
 Ordinary startup retry stops and reopens the SDK session. The opt-in
 `live.camera.startup_hardware_reset` path applies when warm-up times out with
@@ -119,9 +130,13 @@ request was submitted, time spent settling and waiting for re-enumeration, and
 the corresponding warm-up outcome. It also records the selected SDK and the
 active profile. `Camera ready` marks successful warm-up. Run
 `scripts/check_realsense_startup.py --camera l515 --config /path/to/perception.yaml --serial SERIAL`
-for a camera-only JSON report on stdout. Add `--frames 300` to capture
-new pairs after warm-up and report unique stream counters, aligned shapes,
-nonzero depth coverage and skew for comparable timestamps. Logs go to stderr.
+for a camera-only JSON report on stdout. Add `--frames 300` to capture new
+pairs after warm-up and report unique stream counters, aligned shapes, nonzero
+depth coverage, actual timestamp domains, and skew for comparable timestamps.
+`pairs_within_threshold` counts only accepted pairs with comparable timestamps.
+An exit status of zero indicates successful capture. Check
+`capture.sync_validation` separately. Logs go to stderr.
+[Lab comparison commands](DAILY_STARTUP.md#realsense-启动验收)
 
 ## Diagnostic policy overlay
 

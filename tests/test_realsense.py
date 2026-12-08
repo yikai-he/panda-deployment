@@ -128,6 +128,11 @@ class FakeConfig:
     def enable_stream(self, *stream):
         self.streams.append(stream)
 
+    def resolve(self, pipeline):
+        assert pipeline.started_count == 0
+        device = next(device for device in pipeline.devices if device.serial == self.serial)
+        return SimpleNamespace(get_device=lambda: device)
+
 
 @pytest.fixture
 def fake_rs(monkeypatch):
@@ -151,9 +156,10 @@ def fake_rs(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "pyrealsense2", SimpleNamespace(
         context=lambda: SimpleNamespace(query_devices=lambda: devices),
-        pipeline=lambda _: pipeline, config=FakeConfig, align=align,
+        pipeline=lambda _: pipeline, pipeline_wrapper=lambda pipeline: pipeline, config=FakeConfig, align=align,
         stream=SimpleNamespace(color="color", depth="depth"),
         format=SimpleNamespace(rgb8="rgb8", bgr8="bgr8", z16="z16"),
+        option=SimpleNamespace(global_time_enabled="global_time_enabled"),
         camera_info=SimpleNamespace(serial_number="serial_number", name="name"),
         timestamp_domain=SimpleNamespace(global_time="global_time", system_time="system_time"),
         distortion=SimpleNamespace(none="none", brown_conrady="brown",
@@ -612,7 +618,7 @@ def test_l515_uses_independent_stream_profiles_and_dynamic_scale(l515_rs):
     try:
         backend.start()
         frame = backend.read(0.1)
-        assert backend.last_pair_metadata() == (3, 13, 8)
+        assert backend.last_pair_metadata() == (3, 13, 8, "global_time")
         assert fake.pipeline.started.streams == [("color", 1280, 720, "rgb8", 30), ("depth", 640, 480, "z16", 30)]
         assert fake.align_inputs[-1].depth.data.shape == (480, 640)
         assert frame.rgb.shape == (720, 1280, 3) and frame.depth_m.shape == (720, 1280)
@@ -633,17 +639,95 @@ def test_l515_startup_cli_reports_capture_alignment_and_sync(l515_rs, tmp_path, 
     assert report["fatal_error"] is None
     startup = report["camera_startup"]
     assert startup["status"] == "ready" and startup["sdk"]["version"] == "2.54.2.5684"
+    assert startup["global_time"] == {"requested": False, "options_applied": False}
     assert startup["profile"] == {
         "camera_model": "l515", "rgb_shape": [720, 1280, 3], "raw_depth_shape": [480, 640],
         "aligned_depth_shape": [720, 1280], "fps": 30, "color_distortion": "brown", "depth_scale_m": 0.00025,
     }
     capture = report["capture"]
     assert capture["requested"] == capture["received"] == capture["comparable_pairs"] == 3
+    assert capture["timestamp_domains"] == {"global_time": 3}
+    assert capture["sync_validation"] == "verified" and capture["unverified_pairs"] == 0
     assert capture["unique_rgb_frames"] == capture["unique_depth_frames"] == capture["pairs_within_threshold"] == 3
     assert capture["median_skew_ms"] == 10 and capture["max_skew_ms"] == capture["max_pair_skew_ms"] == 20
     assert capture["rgb_shape"] == [720, 1280, 3] and capture["aligned_depth_shape"] == [720, 1280]
     assert 0.9 < capture["mean_nonzero_depth_coverage"] < 1
     assert fake.pipeline.started_count == fake.pipeline.stops == 1
+
+
+@pytest.mark.parametrize(("observed", "supported", "comparable"), [
+    ("hardware_clock", (True, True), 0),
+    ("hardware_clock", (True, False), 0),
+    ("hardware_clock", (False, True), 0),
+    ("global_time", (True, True), 3),
+    ("transition", (True, True), 2),
+])
+def test_l515_global_time_diagnostic_checks_sensor_support_then_observed_domains(
+    l515_rs, tmp_path, capsys, observed, supported, comparable,
+):
+    fake, options = l515_rs
+    device = fake.devices[1]
+    checks, writes = [], []
+
+    def sensor(name, supports_option):
+        def supports(option):
+            assert option == "global_time_enabled"
+            checks.append(name)
+            return supports_option
+
+        def set_option(option, value):
+            assert checks == ["rgb", "depth"] and fake.pipeline.started_count == 0
+            writes.append((name, option, value))
+
+        return SimpleNamespace(supports=supports, set_option=set_option, get_depth_scale=lambda: 0.00025)
+
+    device.first_color_sensor = lambda: sensor("rgb", supported[0])
+    device.first_depth_sensor = lambda: sensor("depth", supported[1])
+    for index, frames in enumerate(fake.pipeline.queue):
+        if observed == "hardware_clock" or index == 0 or (observed == "transition" and index == 1):
+            frames.color.domain = frames.depth.domain = "hardware_clock"
+
+    config = tmp_path / "perception.yaml"
+    config.write_text(yaml.safe_dump({"live": {"camera": options}}))
+    assert check_realsense_startup.main(["--camera", "l515", "--config", str(config), "--frames", "3",
+                                        "--enable-global-time"]) == 0
+    assert checks == ["rgb", "depth"]
+    expected_writes = [(name, "global_time_enabled", 1.0) for name in checks] if all(supported) else []
+    assert writes == expected_writes
+    report = json.loads(capsys.readouterr().out)
+    startup = report["camera_startup"]
+    assert startup["global_time"] == {"requested": True, "options_applied": all(supported),
+                                      "supported": dict(zip(checks, supported))}
+    assert startup["warmup_timestamp_domain"] == "hardware_clock"
+    capture = report["capture"]
+    assert capture["comparable_pairs"] == capture["pairs_within_threshold"] == comparable
+    assert capture["unverified_pairs"] == 3 - comparable
+    assert capture["sync_validation"] == {0: "unverified", 2: "partial", 3: "verified"}[comparable]
+    assert capture["max_skew_ms"] == (20 if comparable else None)
+    assert capture["median_skew_ms"] == {0: None, 2: 14, 3: 10}[comparable]
+    expected_domains = {name: count for name, count in (("hardware_clock", 3 - comparable),
+                                                         ("global_time", comparable)) if count}
+    assert capture["timestamp_domains"] == expected_domains
+    assert fake.pipeline.started_count == fake.pipeline.stops == 1
+
+
+def test_global_time_option_error_stops_before_streaming(l515_rs):
+    fake, options = l515_rs
+    device = fake.devices[1]
+
+    def fail_set_option(_option, _value):
+        raise RuntimeError("mock option failure")
+
+    device.first_color_sensor = lambda: SimpleNamespace(supports=lambda _: True, set_option=lambda *_: None)
+    device.first_depth_sensor = lambda: SimpleNamespace(supports=lambda _: True, set_option=fail_set_option)
+    backend = create_camera(options | {"enable_global_time": True})
+    try:
+        with pytest.raises(RuntimeError, match="could not enable RealSense Global Time on the depth sensor"):
+            backend.start()
+    finally:
+        backend.stop()
+    assert not backend.startup_metrics["global_time"]["options_applied"]
+    assert fake.pipeline.started_count == 0
 
 
 def test_l515_reuses_startup_reset_and_revalidates_the_new_profile(reset_rs, l515_rs):
@@ -792,8 +876,10 @@ def test_skips_bad_pairs_and_duplicate_frames_and_preserves_clock_semantics(fake
     fake_rs.pipeline.queue.extend([Frames(None, None), skewed, device_clock, device_clock, mixed_clock, host_clock])
     backend = camera()
     backend.start()
-    first, second = backend.read(0.1), backend.read(0.1)
+    first = backend.read(0.1)
     assert first.timestamp_ns is None and first.frame_number == 5
+    assert backend.last_pair_metadata() == (5, 5, None, "hardware_clock")
+    second = backend.read(0.1)
     assert second.timestamp_ns == 40_000_000 and second.frame_number == 7
     assert fake_rs.align_inputs[1:] == [device_clock, host_clock]
     assert backend.read(0.01) is None

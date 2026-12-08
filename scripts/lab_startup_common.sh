@@ -21,6 +21,16 @@ require_absolute() {
     [[ $2 == /* ]] || lab_error "Set $1 to an absolute path in configs/local/lab.env."
 }
 
+require_realsense_serial() {
+    local name=$1 serial=$2 model=$3 LC_ALL=C
+    if [[ $model == l515 ]]; then
+        [[ $serial =~ ^[A-Za-z0-9]+$ && $serial =~ [0-9] ]] ||
+            lab_error "Set $name to the actual L515 serial (ASCII letters and digits, with at least one digit)."
+    else
+        [[ $serial =~ ^[0-9]+$ ]] || lab_error "Set $name to the actual D455 serial (digits only)."
+    fi
+}
+
 prepare_state_directory() {
     local operation=$1 path='' part mode
     local -a parts

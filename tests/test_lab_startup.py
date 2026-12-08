@@ -378,7 +378,7 @@ def test_l515_uses_separate_profiles_in_all_launcher_modes(lab):
     policy = yaml.safe_load(d455_policy.read_text())
     policy["calibration"]["camera_frame"] = "l515_color_optical_frame"
     l515_policy.write_text(yaml.safe_dump(policy))
-    serial = "000000000001"
+    serial = "TestA123b456"
     with lab.config.open("a") as env:
         for key, value in {"L515_LIVE_CFG": l515_live, "L515_CAMERA_SERIAL": serial,
                            "L515_POLICY_CFG": l515_policy}.items():
@@ -410,6 +410,21 @@ def test_l515_uses_separate_profiles_in_all_launcher_modes(lab):
         env.write(f"L515_POLICY_CFG={shlex.quote(str(d455_policy))}\n")
     shared_policy = run(lab, "live", "--camera", "l515", "--mode", "manual")
     assert shared_policy.returncode == 1 and "must be separate" in shared_policy.stderr
+
+
+@pytest.mark.parametrize("serial", ["", "REPLACE_WITH_L515_SERIAL", "SERIAL", "Test A123", "A-123", "A/123", "Ä123"])
+def test_l515_rejects_empty_placeholder_and_invalid_serials(lab, serial):
+    with lab.config.open("a") as env:
+        env.write(f"L515_LIVE_CFG={shlex.quote(str(lab.live))}\nL515_CAMERA_SERIAL={shlex.quote(serial)}\n")
+    result = run(lab, "live", "--camera", "l515", "--mode", "perception")
+    assert result.returncode == 1 and "Set L515_CAMERA_SERIAL to the actual L515 serial" in result.stderr
+
+
+def test_d455_serial_validation_remains_numeric(lab):
+    with lab.config.open("a") as env:
+        env.write("CAMERA_SERIAL=TestA123b456\n")
+    result = run(lab, "live", "--mode", "perception")
+    assert result.returncode == 1 and "Set CAMERA_SERIAL to the actual D455 serial" in result.stderr
 
 
 def test_ipc_path_rejects_missing_insecure_and_symlink_directories(lab):

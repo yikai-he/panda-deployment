@@ -60,13 +60,15 @@ load_lab_config
 d455_policy_cfg=${POLICY_CFG:-}
 if [[ $camera == l515 ]]; then
     require_absolute L515_LIVE_CFG "${L515_LIVE_CFG:-}"
-    [[ ${L515_CAMERA_SERIAL:-} =~ ^[0-9]+$ ]] || lab_error 'Set L515_CAMERA_SERIAL to the RealSense numeric serial.'
+    require_realsense_serial L515_CAMERA_SERIAL "${L515_CAMERA_SERIAL:-}" l515
     if [[ $mode != perception ]]; then
         require_absolute L515_POLICY_CFG "${L515_POLICY_CFG:-}"
     fi
     LIVE_CFG=$L515_LIVE_CFG
     CAMERA_SERIAL=$L515_CAMERA_SERIAL
     POLICY_CFG=${L515_POLICY_CFG:-}
+else
+    require_realsense_serial CAMERA_SERIAL "${CAMERA_SERIAL:-}" d455
 fi
 cd -- "$PROJECT"
 require_absolute CONDA_SH "${CONDA_SH:-}"
@@ -81,7 +83,6 @@ max_jobs=${MAX_JOBS:-}
 if [[ -n $max_jobs && ! $max_jobs =~ ^[0-9]*[1-9][0-9]*$ ]]; then
     lab_error 'MAX_JOBS must be a positive integer when set.'
 fi
-[[ ${CAMERA_SERIAL:-} =~ ^[0-9]+$ ]] || lab_error 'Set CAMERA_SERIAL to the RealSense numeric serial.'
 if [[ $mode != perception ]]; then
     require_absolute POLICY_CFG "${POLICY_CFG:-}"
 fi

@@ -40,10 +40,12 @@ class _Stream:
     depth_axis_on_color_rays: np.ndarray
     depth_axis_offset_m: float
     host_clock_domains: tuple[Any, Any]
+    comparable_pair_domains: tuple[Any, Any]
     epoch: int
     last_numbers: tuple[int, int] | None = None
     last_domains: tuple[Any, Any] | None = None
     last_times: tuple[Any, float, float] | None = None
+    last_pair_skew_ms: float | None = None
 
 
 def _rectification_maps(intrinsics, distortion, K):
@@ -104,6 +106,7 @@ class RealSenseCameraBackend:
         min_depth_m: float = 0.1,
         max_depth_m: float = 3.0,
         max_pair_skew_ms: float = 20.0,
+        enable_global_time: bool = False,
         frame_id: str = "camera_color_optical_frame",
         startup_warmup_frames: int = 10,
         startup_frame_timeout_s: float = 5.0,
@@ -130,6 +133,8 @@ class RealSenseCameraBackend:
             raise ValueError("invalid RealSense depth range")
         if not (math.isfinite(max_pair_skew_ms) and max_pair_skew_ms > 0):
             raise ValueError("max_pair_skew_ms must be finite and positive")
+        if type(enable_global_time) is not bool:
+            raise ValueError("RealSense enable_global_time must be a boolean")
         if not isinstance(frame_id, str) or not frame_id.strip():
             raise ValueError("RealSense frame_id must be nonempty")
         if camera_model not in (None, "d455", "l515"):
@@ -178,6 +183,7 @@ class RealSenseCameraBackend:
         self.color_format = color_format
         self.min_depth_m, self.max_depth_m = min_depth_m, max_depth_m
         self.max_pair_skew_ms = max_pair_skew_ms
+        self.enable_global_time = enable_global_time
         self.frame_id = frame_id
         self.startup_warmup_frames = startup_warmup_frames
         self.startup_frame_timeout_s = startup_frame_timeout_s
@@ -189,6 +195,7 @@ class RealSenseCameraBackend:
         self.startup_metrics: dict[str, Any] = {
             "status": "not_started", "attempt_count": 0, "attempts": [], "failure_reason": None,
             "hardware_reset_enabled": startup_hardware_reset, "hardware_reset_count": 0, "hardware_resets": [],
+            "global_time": {"requested": enable_global_time, "options_applied": False},
         }
         self._stop_requested = threading.Event()
         self._lock = threading.Lock()
@@ -330,6 +337,27 @@ class RealSenseCameraBackend:
             log.error("RealSense hardware reset recovery failed: %s", exc)
             raise RuntimeError(f"RealSense hardware reset recovery failed: {exc}") from exc
 
+    def _check_model(self, rs, device) -> None:
+        if self.camera_model is not None and self.camera_model not in device.get_info(rs.camera_info.name).lower():
+            raise ValueError(f"active RealSense device is not the requested {self.camera_model} model")
+
+    def _request_global_time(self, rs, device) -> None:
+        option = getattr(getattr(rs, "option", None), "global_time_enabled", None)
+        sensors = {"rgb": device.first_color_sensor(), "depth": device.first_depth_sensor()}
+        supported = {name: option is not None and sensor.supports(option) for name, sensor in sensors.items()}
+        metrics = self.startup_metrics["global_time"]
+        metrics.update(supported=supported, options_applied=False)
+        if not all(supported.values()):
+            log.warning("RealSense Global Time requires support from both sensors; supported=%s", supported)
+            return
+        for name, sensor in sensors.items():
+            try:
+                sensor.set_option(option, 1.0)
+            except RuntimeError as exc:
+                raise RuntimeError(f"could not enable RealSense Global Time on the {name} sensor: {exc}") from exc
+        metrics["options_applied"] = True
+        log.info("RealSense Global Time options set on RGB and depth; checking actual frame domains")
+
     def _start_attempt(self, rs, epoch: int) -> bool:
         context = rs.context()
         serials = [device.get_info(rs.camera_info.serial_number)
@@ -354,11 +382,16 @@ class RealSenseCameraBackend:
         published = False
         sdk_started = False
         try:
+            if self.enable_global_time:
+                self.startup_metrics["global_time"] = {"requested": True, "options_applied": False}
+                # The SDK caches the resolved profile for the subsequent pipeline.start().
+                device = config.resolve(rs.pipeline_wrapper(pipeline)).get_device()
+                self._check_model(rs, device)
+                self._request_global_time(rs, device)
             profile = pipeline.start(config)
             sdk_started = True
             device = profile.get_device()
-            if self.camera_model is not None and self.camera_model not in device.get_info(rs.camera_info.name).lower():
-                raise ValueError(f"active RealSense device is not the requested {self.camera_model} model")
+            self._check_model(rs, device)
             color = profile.get_stream(rs.stream.color).as_video_stream_profile()
             depth = profile.get_stream(rs.stream.depth).as_video_stream_profile()
             intr = color.get_intrinsics()
@@ -385,9 +418,12 @@ class RealSenseCameraBackend:
             depth_axis_on_rays = depth_axis[0] * x + depth_axis[1] * y[:, None] + depth_axis[2]
             if not math.isfinite(offset) or not np.all(np.isfinite(depth_axis_on_rays) & (depth_axis_on_rays > 0)):
                 raise ValueError("invalid RealSense color-to-depth extrinsics")
+            host_domains = (rs.timestamp_domain.global_time, rs.timestamp_domain.system_time)
+            # Only these pair domains currently have an established common time base.
             stream = _Stream(
                 pipeline, device, rs.align(rs.stream.color), serial, K, maps, scale,
-                depth_axis_on_rays, offset, (rs.timestamp_domain.global_time, rs.timestamp_domain.system_time), epoch,
+                depth_axis_on_rays, offset, host_clock_domains=host_domains,
+                comparable_pair_domains=host_domains, epoch=epoch,
             )
             rejects = self._warm_up(stream)
             with self._lock:
@@ -395,6 +431,8 @@ class RealSenseCameraBackend:
                     self._stream = stream
                     published = True
             if published:
+                if stream.last_times is not None:
+                    self.startup_metrics["warmup_timestamp_domain"] = str(stream.last_times[0])
                 self.startup_metrics["profile"] = {
                     "camera_model": self.camera_model, "rgb_shape": [intr.height, intr.width, 3],
                     "raw_depth_shape": [depth_intr.height, depth_intr.width],
@@ -504,7 +542,9 @@ class RealSenseCameraBackend:
                 return "duplicate_frame"
         domains = color.get_frame_timestamp_domain(), raw_depth.get_frame_timestamp_domain()
         if domains != stream.last_domains:
-            log.info("RealSense %s timestamp domains: color=%s depth=%s", stream.serial, *domains)
+            comparable = domains[0] == domains[1] and domains[0] in stream.comparable_pair_domains
+            log.info("RealSense %s timestamp domains: color=%s depth=%s; RGB-D skew %s",
+                     stream.serial, *domains, "comparable" if comparable else "unverified")
             stream.last_domains = domains
         if domains[0] != domains[1]:
             return "timestamp_domain_mismatch"
@@ -515,11 +555,10 @@ class RealSenseCameraBackend:
             domain, last_color_ms, last_depth_ms = stream.last_times
             if domains[0] == domain and (color_ms <= last_color_ms or depth_ms <= last_depth_ms):
                 return "old_timestamp"
-        timestamp_ns = None
-        if domains[0] in stream.host_clock_domains:
-            if abs(color_ms - depth_ms) > self.max_pair_skew_ms:
-                return "timestamp_skew"
-            timestamp_ns = round(color_ms * 1_000_000)
+        skew = abs(color_ms - depth_ms) if domains[0] in stream.comparable_pair_domains else None
+        if skew is not None and skew > self.max_pair_skew_ms:
+            return "timestamp_skew"
+        timestamp_ns = round(color_ms * 1_000_000) if domains[0] in stream.host_clock_domains else None
 
         depth_frame = stream.align.process(frames).get_depth_frame()
         if not depth_frame:
@@ -554,16 +593,15 @@ class RealSenseCameraBackend:
         )
         stream.last_numbers = numbers
         stream.last_times = domains[0], color_ms, depth_ms
+        stream.last_pair_skew_ms = skew
         return frame
 
-    def last_pair_metadata(self) -> tuple[int, int, float | None]:
-        """Return source counters and comparable skew after a read on this thread."""
+    def last_pair_metadata(self) -> tuple[int, int, float | None, str]:
+        """Return source counters, comparable skew and domain after a read on this thread."""
         stream = self._stream
         if stream is None or stream.last_numbers is None or stream.last_times is None:
             raise RuntimeError("no validated RealSense frameset is available")
-        domain, color_ms, depth_ms = stream.last_times
-        skew = abs(color_ms - depth_ms) if domain in stream.host_clock_domains else None
-        return (*stream.last_numbers, skew)
+        return (*stream.last_numbers, stream.last_pair_skew_ms, str(stream.last_times[0]))
 
     def stop(self) -> None:
         self._stop_requested.set()

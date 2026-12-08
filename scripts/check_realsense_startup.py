@@ -5,6 +5,7 @@ import argparse
 import json
 import logging
 import sys
+from collections import Counter
 from pathlib import Path
 from statistics import median
 
@@ -19,15 +20,17 @@ from panda_deployment.perception.sources import LiveFrameSource
 
 def capture_pairs(backend, count: int, timeout_s: float, report: dict) -> None:
     rgb_numbers, depth_numbers, skews = set(), set(), []
+    domains: Counter[str] = Counter()
     coverage_sum = 0.0
     backend.start()
     for _ in range(count):
         frame = backend.read(timeout_s)
         if frame is None:
             raise TimeoutError(f"received {report['received']}/{count} RGB-D pairs; no next valid pair within {timeout_s:g} s")
-        rgb_number, depth_number, skew = backend.last_pair_metadata()
+        rgb_number, depth_number, skew, domain = backend.last_pair_metadata()
         rgb_numbers.add(rgb_number)
         depth_numbers.add(depth_number)
+        domains[domain] += 1
         if skew is not None:
             skews.append(skew)
         coverage_sum += np.count_nonzero(frame.depth_m) / frame.depth_m.size
@@ -36,7 +39,10 @@ def capture_pairs(backend, count: int, timeout_s: float, report: dict) -> None:
                       aligned_depth_shape=list(frame.depth_m.shape),
                       unique_rgb_frames=len(rgb_numbers), unique_depth_frames=len(depth_numbers),
                       mean_nonzero_depth_coverage=coverage_sum / received)
-    report.update(comparable_pairs=len(skews), median_skew_ms=median(skews) if skews else None,
+    validation = "verified" if len(skews) == count else "partial" if skews else "unverified"
+    report.update(timestamp_domains=dict(domains), sync_validation=validation,
+                  comparable_pairs=len(skews), unverified_pairs=count - len(skews),
+                  median_skew_ms=median(skews) if skews else None,
                   max_skew_ms=max(skews, default=None), max_pair_skew_ms=backend.max_pair_skew_ms,
                   pairs_within_threshold=sum(skew <= backend.max_pair_skew_ms for skew in skews))
 
@@ -47,6 +53,8 @@ def main(argv=None) -> int:
     parser.add_argument("--camera", choices=("d455", "l515"), help="validate that the YAML matches the selected camera")
     parser.add_argument("--serial", help="override live.camera.serial, for example with CAMERA_SERIAL from lab.env")
     parser.add_argument("--frames", type=int, default=0, help="collect N additional pairs in the same session")
+    parser.add_argument("--enable-global-time", action="store_true",
+                        help="request SDK Global Time on both sensors for this session")
     args = parser.parse_args(argv)
     if args.frames < 0:
         parser.error("--frames must be nonnegative")
@@ -65,6 +73,8 @@ def main(argv=None) -> int:
             raise ValueError("--camera d455 requires the D455 profile and the active Python SDK")
         if args.serial is not None:
             options["serial"] = args.serial
+        if args.enable_global_time:
+            options["enable_global_time"] = True
         backend = create_camera(options)
         limits = live.get("source", {})
         if capture is not None:

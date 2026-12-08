@@ -156,7 +156,7 @@ def test_watchdog_and_measurement_supervision_without_new_commands(sample, limit
         assert backend.target is None and backend.stop_count == 1
 
 
-def test_context_exit_releases_mock_on_interrupt_and_real_backend_cannot_open(sample, limits):
+def test_context_exit_releases_mock_on_interrupt_and_rejects_unknown_backends(sample, limits):
     backend = MockRobotBackend(sample)
     with pytest.raises(KeyboardInterrupt):
         with PandaController(backend, limits) as controller:
@@ -165,9 +165,9 @@ def test_context_exit_releases_mock_on_interrupt_and_real_backend_cannot_open(sa
     assert backend.closed and backend.stop_count == 1
     controller.close()
     assert backend.stop_count == 1
-    with pytest.raises(RuntimeError, match="unavailable"):
-        FrankyRobotBackend()
-    with pytest.raises(ValueError, match="only Mock"):
+    with pytest.raises(ValueError, match="must be confirmed"):
+        FrankyRobotBackend.connect(None, "mock-address")
+    with pytest.raises(ValueError, match="expected a MockRobotBackend"):
         PandaController(object(), limits)
     with pytest.raises(AttributeError):
         controller.backend = object()

@@ -9,7 +9,7 @@ SCHEMA_VERSION = 1
 ROBOT_BASE = "robot_base"
 POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
-CONTROLLER_STATES = ("disarmed", "mock_active", "stopped", "fault", "closed")
+CONTROLLER_STATES = ("disarmed", "mock_active", "armed", "moving", "stopped", "fault", "closed")
 
 XYZ = Tuple[float, float, float]
 Quaternion = Tuple[float, float, float, float]
@@ -62,8 +62,10 @@ class RobotMeasurement:
     joint_positions_rad: Tuple[float, ...]
     joint_velocities_rad_s: Tuple[float, ...]
     cartesian_velocity_base: Tuple[float, ...]  # linear XYZ m/s, angular XYZ rad/s
-    gripper_width_m: float
+    gripper_width_m: Optional[float]
     valid: bool = True
+    robot_mode: Optional[str] = None
+    commanded_ee_quaternion_base_xyzw: Optional[Quaternion] = None
 
     def __post_init__(self):
         positive_int(self.timestamp_ns, "measurement timestamp_ns")
@@ -72,10 +74,16 @@ class RobotMeasurement:
             object.__setattr__(self, field, finite_vector(getattr(self, field), count, field))
         field = "ee_quaternion_base_xyzw"
         object.__setattr__(self, field, unit_quaternion(getattr(self, field), field))
-        width = finite_number(self.gripper_width_m, "gripper_width_m")
-        if width < 0 or type(self.valid) is not bool:
-            raise ValueError("invalid gripper width or measurement validity")
-        object.__setattr__(self, "gripper_width_m", width)
+        if self.gripper_width_m is not None:
+            width = finite_number(self.gripper_width_m, "gripper_width_m")
+            if width < 0:
+                raise ValueError("invalid gripper width")
+            object.__setattr__(self, "gripper_width_m", width)
+        if type(self.valid) is not bool or (self.robot_mode is not None and not isinstance(self.robot_mode, str)):
+            raise ValueError("invalid measurement validity or robot mode")
+        field = "commanded_ee_quaternion_base_xyzw"
+        if getattr(self, field) is not None:
+            object.__setattr__(self, field, unit_quaternion(getattr(self, field), field))
 
 
 @dataclass(frozen=True)
@@ -150,17 +158,43 @@ class CommandReceipt:
                 or self.motion_completion != "not_reported"
                 or (self.accepted and (self.command_sequence is None or self.reason is not None))
                 or (not self.accepted and (not isinstance(self.reason, str) or not self.reason))):
-            raise ValueError("invalid Mock command receipt")
+            raise ValueError("invalid command receipt")
         if self.tracking_error_m is not None and finite_number(self.tracking_error_m, "tracking_error_m") < 0:
             raise ValueError("tracking_error_m must be nonnegative")
 
 
+@dataclass(frozen=True)
+class MotionResult:
+    session_id: str
+    command_sequence: int
+    timestamp_ns: int
+    status: str
+    reason: Optional[str] = None
+    final_error_m: Optional[float] = None
+
+    def __post_init__(self):
+        check_header(self.session_id, self.command_sequence, self.timestamp_ns, ROBOT_BASE)
+        if self.status not in ("completed", "stopped", "failed"):
+            raise ValueError("invalid motion result status")
+        if (self.status == "completed" and self.reason is not None
+                or self.status != "completed" and not isinstance(self.reason, str)):
+            raise ValueError("invalid motion result reason")
+        if self.final_error_m is not None and finite_number(self.final_error_m, "final_error_m") < 0:
+            raise ValueError("final_error_m must be nonnegative")
+
+
 def encode(message):
-    kinds = {RobotState: "robot_state", RobotCommand: "robot_command", CommandReceipt: "command_receipt"}
+    kinds = {RobotState: "robot_state", RobotCommand: "robot_command",
+             CommandReceipt: "command_receipt", MotionResult: "motion_result"}
     kind = kinds.get(type(message))
     if kind is None:
         raise ValueError("unsupported control message")
-    return json.dumps({"schema_version": SCHEMA_VERSION, "kind": kind, "payload": asdict(message)},
+    payload = asdict(message)
+    if kind == "robot_state" and payload["measurement"] is not None:
+        for field in ("robot_mode", "commanded_ee_quaternion_base_xyzw"):
+            if payload["measurement"][field] is None:
+                del payload["measurement"][field]
+    return json.dumps({"schema_version": SCHEMA_VERSION, "kind": kind, "payload": payload},
                       separators=(",", ":"), allow_nan=False)
 
 
@@ -190,6 +224,8 @@ def decode(text):
             return RobotCommand(**payload)
         if envelope["kind"] == "command_receipt":
             return CommandReceipt(**payload)
+        if envelope["kind"] == "motion_result":
+            return MotionResult(**payload)
     except TypeError as exc:
         raise ValueError("invalid control message fields") from exc
     raise ValueError("unsupported control message kind")

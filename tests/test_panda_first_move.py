@@ -9,6 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from panda_deployment import franky_motion
+
 START = (0.25, 0.125, 0.5)
 DELTA_MM = (1, 0, 0)
 
@@ -191,7 +193,7 @@ def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits
         cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
     robot.move.assert_called_once()
     robot.stop.assert_called_once()
-    robot.join_motion.assert_called_once_with(timeout=cli.STOP_WAIT_S)
+    robot.join_motion.assert_called_once_with(timeout=franky_motion.STOP_WAIT_S)
 
 
 def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):
@@ -205,7 +207,7 @@ def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):
 def test_sdk_gate_and_exact_existing_collision_settings(cli, limits, monkeypatch):
     construct = Mock()
     check = Mock(return_value={"matches_target_python_abi_and_versions": False})
-    monkeypatch.setitem(sys.modules, "check_franky_readonly", SimpleNamespace(check_sdk=check))
+    monkeypatch.setattr(franky_motion, "check_sdk", check)
     monkeypatch.setitem(sys.modules, "franky", SimpleNamespace(
         Robot=construct, RealtimeConfig=SimpleNamespace(Enforce="enforce"),
     ))

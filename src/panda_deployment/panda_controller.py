@@ -1,14 +1,16 @@
-"""Independent Panda controller with a deterministic, mock-only execution path."""
+"""Independent Panda safety state machine for Mock and one-shot Franky motion."""
 
 import math
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Optional
 
 from .control_protocol import (
-    PERIOD_NS, RobotCommand, RobotMeasurement, RobotState, XYZ,
+    PERIOD_NS, MotionResult, RobotCommand, RobotMeasurement, RobotState, XYZ,
     finite_number, finite_vector, positive_int,
 )
+from .franky_backend import FrankyRobotBackend
 
 
 @dataclass(frozen=True)
@@ -68,13 +70,6 @@ class MockRobotBackend:
         self.closed = True
 
 
-class FrankyRobotBackend:
-    """Reserved backend name. Construction is disabled in this release."""
-
-    def __init__(self):
-        raise RuntimeError("Franky backend is unavailable in the offline controller")
-
-
 @dataclass(frozen=True)
 class CommandDecision:
     accepted: bool
@@ -85,14 +80,16 @@ class CommandDecision:
 class PandaController:
     """Single-owner controller; its event loop calls tick even without commands."""
 
-    def __init__(self, backend, limits: SafetyLimits, *, publish_state=None):
-        if type(backend) is not MockRobotBackend:
-            raise ValueError("the controller accepts only MockRobotBackend in this release")
+    def __init__(self, backend, limits: SafetyLimits, *, publish_state=None, publish_result=None):
+        if type(backend) not in (MockRobotBackend, FrankyRobotBackend):
+            raise ValueError("expected a MockRobotBackend or FrankyRobotBackend")
         if not isinstance(limits, SafetyLimits):
-            raise ValueError("explicit mock safety limits are required")
+            raise ValueError("explicit safety limits are required")
         self._backend = backend
+        self._hardware = type(backend) is FrankyRobotBackend
         self.limits = limits
         self.publish_state = publish_state
+        self.publish_result = publish_result
         self.session_id = uuid.uuid4().hex
         self.status = "disarmed"
         self.fault_reason = None
@@ -104,9 +101,11 @@ class PandaController:
         self._watchdog_anchor_ns = None
         self._target = None
         self._stop_requested = False
+        self._armed_at_ns = None
+        self._active_command = None
 
     @property
-    def backend(self) -> MockRobotBackend:
+    def backend(self):
         return self._backend
 
     def __enter__(self):
@@ -127,17 +126,29 @@ class PandaController:
             finally:
                 self._target = None
 
-    def _fault(self, reason):
+    def _fault(self, reason, final_error=None):
         if self.fault_reason is None:
             self.fault_reason = reason
         self.status = "fault"
         self._stop_backend()
+        self._report_motion("failed", reason, final_error)
+
+    def _report_motion(self, status, reason=None, final_error=None):
+        command = self._active_command
+        self._active_command = None
+        if command is not None and self.publish_result is not None:
+            self.publish_result(MotionResult(self.session_id, command.sequence, time.time_ns(),
+                                             status, reason, final_error))
 
     def stop(self):
         if self.status not in ("fault", "closed"):
             self.status = "stopped"
         if self.status != "closed":
             self._stop_backend()
+            if self.status == "fault":
+                self._report_motion("failed", self.fault_reason)
+            else:
+                self._report_motion("stopped", "stop_requested")
 
     def close(self):
         if self.status == "closed":
@@ -165,17 +176,24 @@ class PandaController:
         if self.status != "closed":
             try:
                 measurement = self.backend.read_measurement()
-            except Exception:
-                if self.status == "mock_active":
-                    self._fault("backend_state_failed")
+            except Exception as exc:
+                if self.status in ("mock_active", "armed", "moving"):
+                    reason = "motion_completion_timeout" if isinstance(exc, TimeoutError) else "backend_state_failed"
+                    self._fault(reason)
+        if self._hardware:
+            now_ns = time.time_ns()
         if not isinstance(measurement, RobotMeasurement):
             measurement = None
         valid = (measurement is not None and measurement.valid
                  and 0 <= now_ns - measurement.timestamp_ns <= self.limits.max_state_age_ns)
-        if self.status == "mock_active":
+        if self.status == "armed" and monotonic_ns - self._watchdog_anchor_ns >= self.limits.watchdog_timeout_ns:
+            self.status = "disarmed"
+            self._target = None
+        if self.status in ("mock_active", "armed", "moving"):
             if not valid:
                 self._fault("invalid_or_stale_robot_state")
-            elif monotonic_ns - self._watchdog_anchor_ns >= self.limits.watchdog_timeout_ns:
+            elif (self.status == "mock_active"
+                  and monotonic_ns - self._watchdog_anchor_ns >= self.limits.watchdog_timeout_ns):
                 self._fault("command_watchdog_timeout")
             else:
                 reason = self._motion_fault(measurement)
@@ -184,6 +202,16 @@ class PandaController:
                     reason = "tracking_error_limit"
                 if reason is not None:
                     self._fault(reason)
+                elif self.status == "moving":
+                    finished = self.backend.motion_result()
+                    if finished is not None:
+                        reached, error = finished
+                        self._target = None
+                        if reached:
+                            self.status = "disarmed"
+                            self._report_motion("completed", final_error=error)
+                        else:
+                            self._fault("target_not_reached", final_error=error)
         self._state_sequence += 1
         state = RobotState(self.session_id, self._state_sequence,
                            measurement.timestamp_ns if measurement is not None else now_ns,
@@ -192,12 +220,25 @@ class PandaController:
             try:
                 self.publish_state(state)
             except Exception:
-                if self.status == "mock_active":
+                if self.status in ("mock_active", "armed", "moving"):
                     self._fault("state_publication_failed")
                 raise
         return state
 
+    def arm_hardware(self, *, now_ns, monotonic_ns) -> CommandDecision:
+        if not self._hardware:
+            return CommandDecision(False, "requires_franky_backend")
+        if self.status != "disarmed":
+            return CommandDecision(False, "controller_not_disarmed")
+        state = self.tick(now_ns=now_ns, monotonic_ns=monotonic_ns)
+        decision = self._arm_from_state(state, monotonic_ns)
+        if decision.accepted:
+            self._armed_at_ns = time.time_ns()
+        return decision
+
     def arm_mock(self, *, now_ns, monotonic_ns) -> CommandDecision:
+        if self._hardware:
+            return CommandDecision(False, "hardware_requires_explicit_arm")
         if self.status != "disarmed":
             return CommandDecision(False, "controller_not_disarmed")
         state = self.tick(now_ns=now_ns, monotonic_ns=monotonic_ns)
@@ -213,14 +254,23 @@ class PandaController:
             return CommandDecision(False, reason)
         self._target = state.measurement.ee_position_base_m
         self._watchdog_anchor_ns = monotonic_ns
-        self.status = "mock_active"
+        self.status = "armed" if self._hardware else "mock_active"
         return CommandDecision(True)
 
     def submit(self, command: RobotCommand, *, now_ns, monotonic_ns, arm_first_mock_command=False) -> CommandDecision:
-        state = self.tick(now_ns=now_ns, monotonic_ns=monotonic_ns)
-        arm = arm_first_mock_command is True and self.status == "disarmed"
-        if self.status != "mock_active" and not arm:
+        # A second hardware command cannot poll, replace or queue the active motion.
+        if self._hardware and self.status != "armed":
             return CommandDecision(False, self.fault_reason or f"controller_{self.status}")
+        state = self.tick(now_ns=now_ns, monotonic_ns=monotonic_ns)
+        arm = not self._hardware and arm_first_mock_command is True and self.status == "disarmed"
+        expected = "armed" if self._hardware else "mock_active"
+        if self.status != expected and not arm:
+            return CommandDecision(False, self.fault_reason or f"controller_{self.status}")
+        if self._hardware:
+            now_ns = time.time_ns()
+            if time.monotonic_ns() - self._watchdog_anchor_ns >= self.limits.watchdog_timeout_ns:
+                self.status, self._target = "disarmed", None
+                return CommandDecision(False, "arm_window_expired")
         if not isinstance(command, RobotCommand):
             return CommandDecision(False, "invalid_command")
         if command.session_id != self.session_id:
@@ -232,10 +282,12 @@ class PandaController:
             return CommandDecision(False, "command_validity_limit")
         if not 0 <= now_ns - command.timestamp_ns < command.valid_for_ns:
             return CommandDecision(False, "expired_or_future_command")
+        if self._hardware and command.timestamp_ns < self._armed_at_ns:
+            return CommandDecision(False, "command_predates_arm")
         if command.timestamp_ns <= self._last_source_ns:
             return CommandDecision(False, "out_of_order_command_timestamp")
         self._last_source_ns = command.timestamp_ns
-        if self._last_accepted_ns is not None and monotonic_ns - self._last_accepted_ns < PERIOD_NS:
+        if not self._hardware and self._last_accepted_ns is not None and monotonic_ns - self._last_accepted_ns < PERIOD_NS:
             return CommandDecision(False, "command_rate_limit")
         if command.target_gripper_width_m is not None:
             return CommandDecision(False, "gripper_mapping_unverified")
@@ -251,7 +303,7 @@ class PandaController:
             reason = "target_outside_workspace"
         elif step > self.limits.max_step_m:
             reason = "target_step_limit"
-        elif step > self.limits.max_speed_m_s * PERIOD_NS / 1e9:
+        elif not self._hardware and step > self.limits.max_speed_m_s * PERIOD_NS / 1e9:
             reason = "target_speed_limit"
         elif error > self.limits.max_tracking_error_m:
             reason = "tracking_error_limit"
@@ -264,5 +316,7 @@ class PandaController:
             self._fault("backend_apply_failed")
             return CommandDecision(False, "backend_apply_failed", error)
         self._target = target
+        if self._hardware:
+            self._active_command, self.status = command, "moving"
         self._last_accepted_ns = self._watchdog_anchor_ns = monotonic_ns
         return CommandDecision(True, tracking_error_m=error)

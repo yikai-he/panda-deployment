@@ -10,6 +10,8 @@ from unittest.mock import PropertyMock
 
 import pytest
 
+from panda_deployment import franky_sdk
+
 from panda_deployment.franky_readonly import (
     FrankyReadOnlyBackend,
     FrankyStateReadError,
@@ -208,13 +210,13 @@ def test_echo_cli_fails_incomplete_or_invalid_recordings(cli):
 
 
 def test_sdk_probe_identifies_actual_loaded_libraries(cli):
-    assert cli._loaded_libfranka_versions(
+    assert franky_sdk._loaded_libfranka_versions(
         "aa-bb r-xp 0 00:01 1 /pkg/libfranka-123.so.0.13.3\n"
         "cc-dd r-xp 0 00:01 1 /pkg with spaces/libfranka.so.0.9.2\n"
         "cc-ee rw-p 0 00:01 1 /pkg with spaces/libfranka.so.0.9.2\n"
         "ee-ff rw-p 0 00:01 0 [stack]\n"
     ) == ["0.13.3", "0.9.2"]
-    assert cli._loaded_libfranka_versions(
+    assert franky_sdk._loaded_libfranka_versions(
         "aa-bb r-xp 0 00:01 1 /pkg/libfranka.so.0.9\n"
     ) == ["unknown"]
 
@@ -239,8 +241,8 @@ def test_sdk_check_introspects_robot_without_constructing_reading_or_opening_soc
         Robot=Robot, RobotState=state_type, Duration=duration_type,
     ))
     monkeypatch.setattr(socket, "socket", forbidden)
-    monkeypatch.setattr(cli.importlib.metadata, "version", lambda _: "0.9.1")
-    monkeypatch.setattr(cli, "_loaded_libfranka_versions", lambda _: ["0.9.2"])
+    monkeypatch.setattr(franky_sdk.importlib.metadata, "version", lambda _: "0.9.1")
+    monkeypatch.setattr(franky_sdk, "_loaded_libfranka_versions", lambda _: ["0.9.2"])
 
     assert cli.main(["--check-sdk"]) == (0 if sys.version_info[:2] == (3, 8) else 1)
     report = json.loads(capsys.readouterr().out)

@@ -2,7 +2,8 @@
 
 当前发布范围是 Action Adapter、20 Hz 离线回放、版本化协议和 Mock Controller。
 日常感知和 Policy 入口继续输出 `inference_only`。离线回放读取日志并生成候选数据。
-Controller 只接受 Mock，`FrankyRobotBackend` 构造时拒绝启用。
+SAC ROS 入口使用 Mock。独立的 [Franky 单次实机入口](PANDA_HARDWARE_ROS.md)
+复用同一安全状态机，并使用本机 ROS Master。
 
 ## 动作来源与坐标
 
@@ -78,13 +79,14 @@ python scripts/dry_run_sac_control.py \
   命令速度和位姿估计速度，并保留夹爪原始输入反馈。现场版本检查、独立采样、控制权交接及
   后续运动接口见[只读验收指南](FRANKY_READONLY.md)。
   单次基座平移的独立入口见[首次单步运动验收](PANDA_FIRST_MOVE.md)。
+  真实 Backend 与 ROS 手动验收见[硬件节点指南](PANDA_HARDWARE_ROS.md)。
 - **部署**。4090 上的 Python 3.11 进程保留感知和推理，通过有界、最新值的本机 IPC
   与系统 Noetic 通信进程隔离。机器人控制电脑以 Python 3.8 运行独立控制进程和其 ROS
   桥接，设备操作归单一所有者。ROS 回调只提交最新输入或停止事件。所有者优先处理停止，
   原子关闭接纳并清空待发目标，再以有界等待退出。独立监督机制需验证 SDK 调用阻塞时
   也能触发安全停止。控制协议和 Mock 模块只用标准库，可作为 Noetic 包的源码依赖。
   感知项目继续使用 4090 上的推理环境。
-  Mock ROS 节点和薄启动入口可用于隔离验收。真实设备连接属后续阶段。
+  Mock ROS 节点和薄启动入口用于隔离验收。真实设备使用独立硬件节点。
 
 首次允许实机运动前完成并记录以下验收。
 

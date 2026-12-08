@@ -54,7 +54,7 @@ def advance_mock(backend, now_ns, elapsed_ns, follow_targets):
                                            previous.gripper_width_m)
 
 
-def command_receipt(controller, raw, *, now_ns, monotonic_ns, enable_mock):
+def command_receipt(controller, raw, *, now_ns, monotonic_ns, enable_mock=False):
     try:
         command = decode(raw)
         if not isinstance(command, RobotCommand):

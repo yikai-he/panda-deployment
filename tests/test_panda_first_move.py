@@ -1,4 +1,4 @@
-import importlib.util
+import importlib
 import json
 import math
 import sys
@@ -14,12 +14,15 @@ DELTA_MM = (1, 0, 0)
 
 
 @pytest.fixture
-def cli():
-    path = Path(__file__).resolve().parents[1] / "scripts" / "panda_first_move.py"
-    spec = importlib.util.spec_from_file_location("panda_first_move", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def cli(monkeypatch):
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    return importlib.import_module("panda_cartesian_move")
+
+
+@pytest.fixture
+def first_move(cli):
+    return importlib.import_module("panda_first_move")
 
 
 CONFIG = {
@@ -34,13 +37,13 @@ CONFIG = {
 def limits(cli, tmp_path):
     path = tmp_path / "limits.json"
     path.write_text(json.dumps(CONFIG))
-    return cli.Limits.load(path)
+    return cli.Limits.load(path, first_move=True)
 
 
-def state(ms, dx=0, mode="Idle", command_gap=0):
+def state(ms, dx=0, mode="Idle", command_gap=0, *, dy=0, dz=0):
     x, y, z = START
     # Deliberately use a 90 degree rotation so base X is distinct from EE X.
-    pose = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, x + dx, y, z, 1]
+    pose = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, x + dx, y + dy, z + dz, 1]
     command = pose.copy()
     command[12] += command_gap
     return SimpleNamespace(
@@ -91,15 +94,15 @@ def args_for(tmp_path):
     ]
 
 
-def test_cli_default_only_previews_and_execute_needs_confirmation(cli, tmp_path, monkeypatch, capsys):
+def test_cli_default_only_previews_and_execute_needs_confirmation(cli, first_move, tmp_path, monkeypatch, capsys):
     open_robot = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", open_robot)
     args = args_for(tmp_path)
-    assert cli.main(args) == 0
+    assert first_move.main(args) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["execution_disabled"] is True
     assert preview["preview_target_base_m"] == pytest.approx((0.251, 0.125, 0.5))
-    assert cli.main(args + ["--execute", "--log", str(tmp_path / "move.jsonl")]) == 1
+    assert first_move.main(args + ["--execute", "--log", str(tmp_path / "move.jsonl")]) == 1
     assert not (tmp_path / "move.jsonl").exists()
     open_robot.assert_not_called()
 
@@ -126,14 +129,14 @@ def test_legacy_config_keeps_stricter_relevant_limits(cli, tmp_path, limits):
     path.write_text(json.dumps(dict(CONFIG, safety=dict(CONFIG, max_speed_m_s=0.004,
                                                          max_step_m=0.0015),
                                     max_acceleration_m_s2=0.05, position_tolerance_m=0.0002)))
-    legacy = cli.Limits.load(path)
+    legacy = cli.Limits.load(path, first_move=True)
     assert legacy.max_speed == 0.004
     assert legacy.max_step == 0.0015
     assert legacy.preview_tolerance == 0.0002
     assert legacy.dynamics_factors[1:] == limits.dynamics_factors[1:]
 
 
-def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, limits, sdk, tmp_path, monkeypatch):
+def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, first_move, limits, sdk, tmp_path, monkeypatch):
     gap = 0.000605
     robot = Robot([state(100, command_gap=gap), state(150, command_gap=gap)] + [
         state(150 + i * 50, dx=i * 0.00015, mode="Move" if i < 4 else "Idle")
@@ -146,7 +149,7 @@ def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, limits, sdk,
     args = args_for(tmp_path) + [
         "--execute", "--confirm-fci-and-collision-settings", "--log", str(log),
     ]
-    assert cli.main(args) == 0
+    assert first_move.main(args) == 0
     robot.move.assert_called_once_with("motion", asynchronous=True)
     robot.stop.assert_not_called()
     sdk.Affine.assert_called_once()
@@ -162,7 +165,7 @@ def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, limits, sdk,
     assert events[1]["displacement_base_mm"] == pytest.approx((0.6, 0, 0))
     assert events[1]["endpoint_error_mm"] == pytest.approx(1.005)
     assert log.stat().st_mode & 0o777 == 0o600
-    assert cli.main(args) == 1
+    assert first_move.main(args) == 1
     open_robot.assert_called_once()
     robot.move.assert_called_once()
 
@@ -278,5 +281,97 @@ def test_measured_step_limit_stops_even_at_low_speed(cli, limits, sdk):
     robot = Robot(states, [False] * 5)
     with pytest.raises(RuntimeError, match="measured EE displacement"):
         cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
+    robot.move.assert_called_once()
+    robot.stop.assert_called_once()
+
+
+def manual_args(tmp_path, delta, max_step=0.05, **config):
+    path = tmp_path / "manual.json"
+    values = dict(CONFIG, **config)
+    if max_step is not None:
+        values["max_step_m"] = max_step
+    path.write_text(json.dumps(values))
+    return [
+        "--limits", str(path), "--start-base-m", *map(str, START),
+        "--delta-mm", *map(str, delta),
+    ]
+
+
+@pytest.mark.parametrize("delta, target", [
+    ((0, 0, 40), (0.25, 0.125, 0.54)),
+    ((-12, 16, 0), (0.238, 0.141, 0.5)),
+])
+def test_manual_cli_previews_a_base_vector_without_connection(cli, tmp_path, monkeypatch, capsys, delta, target):
+    connect = Mock(side_effect=AssertionError("attempted FCI access"))
+    monkeypatch.setattr(cli, "open_robot", connect)
+    assert cli.main(manual_args(tmp_path, delta)) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["execution_disabled"] is True
+    assert preview["preview_target_base_m"] == pytest.approx(target)
+    assert cli.main(manual_args(tmp_path, delta) + ["--execute"]) == 1
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("delta, max_step, workspace_max", [
+    ((0, 0, 40), None, [1, 1, 1]),
+    ((30, 40, 0), 0.049, [1, 1, 1]),
+    ((0, 0, 40), 0.05, [1, 1, 0.53]),
+    ((0, 0, 0), 0.05, [1, 1, 1]),
+])
+def test_manual_cli_requires_approved_distance_and_workspace(cli, tmp_path, monkeypatch, delta, max_step, workspace_max):
+    connect = Mock(side_effect=AssertionError("attempted FCI access"))
+    monkeypatch.setattr(cli, "open_robot", connect)
+    assert cli.main(manual_args(tmp_path, delta, max_step, workspace_max_base_m=workspace_max)) == 1
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("delta", [(0, 0, 40), (1, 0, 1)])
+def test_first_move_cannot_use_manual_distance_or_multiple_axes(
+    cli, first_move, tmp_path, monkeypatch, delta,
+):
+    connect = Mock(side_effect=AssertionError("attempted FCI access"))
+    monkeypatch.setattr(cli, "open_robot", connect)
+    assert first_move.main(manual_args(tmp_path, delta)) == 1
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("travel_fraction", [1.0, 0.5])
+def test_manual_move_uses_shared_sdk_path_and_verifies_displacement(
+    cli, sdk, tmp_path, monkeypatch, travel_fraction,
+):
+    monkeypatch.setattr(cli, "POLL_S", 0)
+    requested = (0, 24, 32)
+    actual = tuple(value * travel_fraction for value in requested)
+    states = [state(100), state(150)] + [
+        state(150 + i * 100, dy=actual[1] * i / 100_000, dz=actual[2] * i / 100_000,
+              mode="Move" if i < 100 else "Idle")
+        for i in range(1, 101)
+    ]
+    robot = Robot(states, [False] * 99 + [True])
+    connect = Mock(return_value=(sdk, robot))
+    monkeypatch.setattr(cli, "open_robot", connect)
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
+    log = tmp_path / "manual-move.jsonl"
+    args = manual_args(tmp_path, requested) + ["--execute", "--confirm-fci-and-collision-settings", "--log", str(log)]
+    assert cli.main(args) == (0 if travel_fraction == 1 else 1)
+    connect.assert_called_once()
+    assert connect.call_args.args[0].timeout == 60
+    robot.move.assert_called_once_with("motion", asynchronous=True)
+    robot.stop.assert_not_called()
+    assert sdk.Affine.call_args.kwargs["translation"] == pytest.approx((0.25, 0.149, 0.532))
+    assert sdk.Affine.call_args.kwargs["quaternion"] == pytest.approx((0, 0, math.sqrt(0.5), math.sqrt(0.5)))
+    assert sdk.CartesianMotion.call_args.args[1] == "absolute"
+    events = [json.loads(row) for row in log.read_text().splitlines()]
+    assert events[1]["displacement_base_mm"] == pytest.approx(actual)
+    assert events[-1]["event"] == ("completed" if travel_fraction == 1 else "failed")
+
+
+def test_manual_move_stops_on_measured_workspace_exit(cli, sdk, tmp_path, monkeypatch):
+    args = manual_args(tmp_path, (0, 0, 40), workspace_max_base_m=[1, 0.1251, 1])
+    limits = cli.Limits.load(Path(args[1]))
+    robot = Robot([state(100), state(150), state(250, dy=0.0002, mode="Move")], [False])
+    monkeypatch.setattr(cli, "POLL_S", 0)
+    with pytest.raises(RuntimeError, match="actual EE is outside"):
+        cli.run_once(sdk, robot, limits, START, (0, 0, 40), Mock())
     robot.move.assert_called_once()
     robot.stop.assert_called_once()

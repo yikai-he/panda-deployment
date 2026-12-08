@@ -61,3 +61,46 @@ move_args=(--limits configs/local/panda_first_move.json
 终点误差作为诊断字段。停止或异常时保留日志。Ctrl+C、超时或运行中安全检查失败会在
 动作可能仍活动时发出 `StopMove`；软件停止依赖 SDK 和通信，现场须具备物理停止手段。
 [libfranka 0.9.2 Stop API](https://github.com/frankarobotics/libfranka/blob/0.9.2/include/franka/robot.h#L651-L659)
+
+## 手动笛卡尔平移
+
+`scripts/panda_cartesian_move.py` 用于首次运动验收后的单次手动平移。三个 `--delta-mm`
+分量均沿 Robot Base 轴，也可指定斜向位移。`0 0 40` 表示沿基座 +Z 平移 40 mm。
+指令从当前命令位姿构造基座下的绝对目标，并保持命令姿态。两个入口共用 Franky 状态检查、
+运动执行和停止路径。首次诊断入口仍只允许单轴且最多 2 mm。
+
+在 `configs/local/panda_cartesian_move.json` 填写以下现场批准值。位置及欧氏距离均用米。
+请求距离加实测与命令起点的差值必须在 `max_step_m` 内。运行中检查实测 EE、姿态、
+速度、接触和故障。工作区约束 EE，整臂扫掠净空由现场确认。名义速度预算仍以 5 mm/s
+为上限。手动入口默认超时 60 秒，可用 `motion_timeout_s` 指定获批的其他时限。
+
+```json
+{
+  "workspace_min_base_m": [null, null, null],
+  "workspace_max_base_m": [null, null, null],
+  "max_step_m": null,
+  "existing_uniform_torque_threshold_nm": null,
+  "existing_uniform_force_threshold_n": null
+}
+```
+
+从项目根目录执行。以下以已获批的基座 +Z 和 40 mm 请求为例。在提示符输入已核对的
+实测 EE 基座位置，单位为米。
+
+```bash
+read -r -p 'Robot Base EE start XYZ (m): ' START_X START_Y START_Z
+manual_args=(--limits configs/local/panda_cartesian_move.json
+  --start-base-m "$START_X" "$START_Y" "$START_Z" --delta-mm 0 0 40)
+/usr/bin/python3 -B scripts/panda_cartesian_move.py "${manual_args[@]}"
+```
+
+完成 FCI 交接、碰撞阈值及路径确认后，设置本机私有的 `PANDA_ROBOT_ADDRESS` 和新的
+`PANDA_CARTESIAN_MOVE_LOG`，由操作者现场运行一次。
+
+```bash
+/usr/bin/python3 -B scripts/panda_cartesian_move.py "${manual_args[@]}" \
+  --execute --confirm-fci-and-collision-settings --log "${PANDA_CARTESIAN_MOVE_LOG:?}"
+```
+
+日志中的 `displacement_base_mm` 是相对实测起点的位移。手动入口还要求它与请求向量的
+差值不超过 1 mm 与请求距离 5% 中的较大者。SDK 或网络阻塞时仍使用现场物理停止装置。

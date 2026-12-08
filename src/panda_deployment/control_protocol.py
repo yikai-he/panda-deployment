@@ -128,8 +128,35 @@ class RobotCommand:
             object.__setattr__(self, "target_gripper_width_m", width)
 
 
+@dataclass(frozen=True)
+class CommandReceipt:
+    session_id: str
+    timestamp_ns: int
+    command_session_id: Optional[str]
+    command_sequence: Optional[int]
+    accepted: bool
+    controller_status: str
+    reason: Optional[str] = None
+    tracking_error_m: Optional[float] = None
+    motion_completion: str = "not_reported"
+
+    def __post_init__(self):
+        check_header(self.session_id, 1, self.timestamp_ns, ROBOT_BASE)
+        if (self.command_session_id is None) != (self.command_sequence is None):
+            raise ValueError("receipt requires both command identity fields or neither")
+        if self.command_session_id is not None:
+            check_header(self.command_session_id, self.command_sequence, self.timestamp_ns, ROBOT_BASE)
+        if (type(self.accepted) is not bool or self.controller_status not in CONTROLLER_STATES
+                or self.motion_completion != "not_reported"
+                or (self.accepted and (self.command_sequence is None or self.reason is not None))
+                or (not self.accepted and (not isinstance(self.reason, str) or not self.reason))):
+            raise ValueError("invalid Mock command receipt")
+        if self.tracking_error_m is not None and finite_number(self.tracking_error_m, "tracking_error_m") < 0:
+            raise ValueError("tracking_error_m must be nonnegative")
+
+
 def encode(message):
-    kinds = {RobotState: "robot_state", RobotCommand: "robot_command"}
+    kinds = {RobotState: "robot_state", RobotCommand: "robot_command", CommandReceipt: "command_receipt"}
     kind = kinds.get(type(message))
     if kind is None:
         raise ValueError("unsupported control message")
@@ -161,6 +188,8 @@ def decode(text):
             return RobotState(**payload)
         if envelope["kind"] == "robot_command":
             return RobotCommand(**payload)
+        if envelope["kind"] == "command_receipt":
+            return CommandReceipt(**payload)
     except TypeError as exc:
         raise ValueError("invalid control message fields") from exc
     raise ValueError("unsupported control message kind")

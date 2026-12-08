@@ -68,7 +68,7 @@ class ActionAdapter:
             desired_orientation = desired_orientation or measurement.ee_quaternion_base_xyzw
             if self.tcp_offset_in_ee is not None:
                 R = rotation_matrix_xyzw(measurement.ee_quaternion_base_xyzw)
-                actual_tcp = tuple(np.asarray(actual_ee) + R @ self.tcp_offset_in_ee)
+                actual_tcp = tuple((np.asarray(actual_ee) + R @ self.tcp_offset_in_ee).tolist())
                 if not np.isfinite(actual_tcp).all():
                     raise ValueError("measured TCP must be finite")
         seed = self.target_world_m
@@ -83,10 +83,10 @@ class ActionAdapter:
         target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
         target_base = transform_point(self.base_from_world, target_world)
         if self.tcp_offset_in_ee is not None and desired_orientation is not None:
-            ee_target = tuple(target_base - rotation_matrix_xyzw(desired_orientation) @ self.tcp_offset_in_ee)
+            ee_target = tuple((target_base - rotation_matrix_xyzw(desired_orientation) @ self.tcp_offset_in_ee).tolist())
         if not np.isfinite(target_base).all() or (ee_target is not None and not np.isfinite(ee_target).all()):
             raise ValueError("candidate target must be finite")
-        return Candidate(tuple(raw), tuple(delta), tuple(target_world), tuple(target_base),
+        return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), tuple(target_base.tolist()),
                          float(raw[3]), float(0.41 * (1 + raw[3])), bool(np.any(integrated != target_world)),
                          actual_ee, actual_tcp, ee_target, desired_orientation)
 

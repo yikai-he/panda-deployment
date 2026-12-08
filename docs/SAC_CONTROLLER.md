@@ -28,7 +28,8 @@ EE 测量和 `T_ee_tcp` 时，Adapter 可按首次测量的保持姿态算出独
 便于给 ROS 工具展示，但需要额外协议把会话、时效及同一状态样本关联起来。小型
 catkin 消息包能提供强类型、固定数组和 ROS 端反序列化检查，后续可在接口稳定后评估，
 代价是在两台机器生成并维护消息包。本阶段实现 JSON codec、Mock 发布回调和命令接纳
-接口。ROS 传输接入留给独立验收阶段。
+接口。独立命名空间的 ROS1 传输可用于 Mock 验收。
+[Mock ROS1 部署](SAC_MOCK_ROS.md)
 [ROS1 JointState 定义](https://github.com/ros/common_msgs/blob/noetic-devel/sensor_msgs/msg/JointState.msg)
 
 | Payload | 内容 |
@@ -92,7 +93,7 @@ python scripts/dry_run_sac_control.py \
   原子关闭接纳并清空待发目标，再以有界等待退出。独立监督机制需验证 SDK 调用阻塞时
   也能触发安全停止。控制协议和 Mock 模块只用标准库，可作为 Noetic 包的源码依赖。
   感知项目继续使用 4090 上的推理环境。
-  实际 ROS 节点、启动编排和设备连接均属后续阶段。
+  Mock ROS 节点和薄启动入口可用于隔离验收。真实设备连接属后续阶段。
 
 首次允许实机运动前完成并记录以下验收。
 

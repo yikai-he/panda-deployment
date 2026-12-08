@@ -201,6 +201,9 @@ class PandaController:
         if self.status != "disarmed":
             return CommandDecision(False, "controller_not_disarmed")
         state = self.tick(now_ns=now_ns, monotonic_ns=monotonic_ns)
+        return self._arm_from_state(state, monotonic_ns)
+
+    def _arm_from_state(self, state, monotonic_ns):
         if self.status != "disarmed":
             return CommandDecision(False, self.fault_reason)
         if not state.valid:
@@ -213,9 +216,10 @@ class PandaController:
         self.status = "mock_active"
         return CommandDecision(True)
 
-    def submit(self, command: RobotCommand, *, now_ns, monotonic_ns) -> CommandDecision:
+    def submit(self, command: RobotCommand, *, now_ns, monotonic_ns, arm_first_mock_command=False) -> CommandDecision:
         state = self.tick(now_ns=now_ns, monotonic_ns=monotonic_ns)
-        if self.status != "mock_active":
+        arm = arm_first_mock_command is True and self.status == "disarmed"
+        if self.status != "mock_active" and not arm:
             return CommandDecision(False, self.fault_reason or f"controller_{self.status}")
         if not isinstance(command, RobotCommand):
             return CommandDecision(False, "invalid_command")
@@ -235,6 +239,10 @@ class PandaController:
             return CommandDecision(False, "command_rate_limit")
         if command.target_gripper_width_m is not None:
             return CommandDecision(False, "gripper_mapping_unverified")
+        if arm:
+            decision = self._arm_from_state(state, monotonic_ns)
+            if not decision.accepted:
+                return decision
         target = command.target_ee_position_base_m
         step = math.dist(target, self._target)
         error = math.dist(target, state.measurement.ee_position_base_m)
@@ -249,7 +257,7 @@ class PandaController:
             reason = "tracking_error_limit"
         if reason is not None:
             self._fault(reason)
-            return CommandDecision(False, reason, error)
+            return CommandDecision(False, reason, error if math.isfinite(error) else None)
         try:
             self.backend.apply_target(command)
         except Exception:

@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 SCHEMA_VERSION = 1
 ROBOT_BASE = "robot_base"
 HARDWARE_STATE_TOPIC = "/panda_hardware/state"
+HARDWARE_RESULT_TOPIC = "/panda_hardware/result"
 ACTION_PREVIEW_TOPIC = "/panda_hardware/action_preview"
 ACTION_PREVIEW_RESULT_TOPIC = "/panda_hardware/action_preview_result"
 ACTION_PREVIEW_TTL_NS = 1_000_000_000
@@ -161,6 +162,7 @@ class ActionPreview:
     state_sequence: int
     request_id: str
     action: Tuple[float, float, float, float]
+    execute_xyz: bool = False
 
     def __post_init__(self):
         check_session_id(self.session_id)
@@ -169,6 +171,8 @@ class ActionPreview:
                 or any(c not in "0123456789abcdef" for c in self.request_id)):
             raise ValueError("request_id must be a UUID hex string")
         object.__setattr__(self, "action", finite_vector(self.action, 4, "action"))
+        if type(self.execute_xyz) is not bool:
+            raise ValueError("execute_xyz must be boolean")
 
 
 @dataclass(frozen=True)
@@ -225,6 +229,8 @@ def encode(message):
     if kind is None:
         raise ValueError("unsupported control message")
     payload = asdict(message)
+    if kind == "action_preview" and not payload["execute_xyz"]:
+        del payload["execute_xyz"]
     if kind == "robot_state" and payload["measurement"] is not None:
         for field in ("robot_mode", "commanded_ee_quaternion_base_xyzw"):
             if payload["measurement"][field] is None:

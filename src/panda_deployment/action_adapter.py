@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .control_protocol import PERIOD_NS, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int
+from .control_protocol import PERIOD_NS, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
 from .policy import NATIVE_CONTRACT, checked_action
 
@@ -64,10 +64,13 @@ class ActionAdapter:
         self.target_world_m: XYZ | None = None
         self.held_ee_quaternion: Quaternion | None = None
 
-    def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None) -> Candidate:
+    def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
+                commanded_orientation=None, require_seed_in_bounds=False) -> Candidate:
         raw = action_vector(action)
         actual_ee = actual_tcp = ee_target = None
         desired_orientation = self.held_ee_quaternion
+        if desired_orientation is None and commanded_orientation is not None:
+            desired_orientation = unit_quaternion(commanded_orientation, "commanded EE orientation")
         if measurement is not None:
             if not isinstance(measurement, RobotMeasurement) or not measurement.valid:
                 raise ValueError("a valid robot measurement is required")
@@ -85,9 +88,13 @@ class ActionAdapter:
             seed = np.asarray(seed_tcp_world_m, dtype=np.float64)
             if seed.shape != (3,) or not np.isfinite(seed).all():
                 raise ValueError("initial TCP target must be a finite policy-world XYZ")
+            if require_seed_in_bounds and (np.any(seed < TRAINING_TARGET_MIN_M) or np.any(seed > TRAINING_TARGET_MAX_M)):
+                raise ValueError("initial measured TCP is outside the training target bounds")
         delta = raw[:3] * ACTION_SCALE_M
         integrated = seed + delta
         target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
+        if require_seed_in_bounds and np.array_equal(target_world, seed):
+            raise ValueError("policy XYZ target does not advance inside the training bounds")
         target_base = transform_point(self.base_from_world, target_world)
         if self.tcp_offset_in_ee is not None and desired_orientation is not None:
             ee_target = tuple((target_base - rotation_matrix_xyzw(desired_orientation) @ self.tcp_offset_in_ee).tolist())

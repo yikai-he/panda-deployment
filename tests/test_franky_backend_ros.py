@@ -4,6 +4,9 @@ import logging
 import sys
 import threading
 import time
+import uuid
+from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
@@ -168,16 +171,40 @@ def setup(tmp_path, monkeypatch, request):
     ros = FakeRos()
     errors = []
     preview_adapter = None
-    if param == "preview":
+    if param in ("preview", "xyz"):
         config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_push_cube_ros_smoke.yaml"
         preview_adapter = hardware.load_preview_adapter(config)
+        if param == "xyz":
+            monkeypatch.setattr(hardware, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
+            local_requests = deque()
+            channel = Mock()
+            client = Mock()
+
+            def receive(_):
+                try:
+                    return local_requests.popleft()
+                except IndexError:
+                    raise BlockingIOError from None
+
+            def send(data, address):
+                channel.bind.assert_called_once_with(address)
+                local_requests.append(data)
+
+            channel.recv.side_effect = receive
+            client.sendto.side_effect = send
+            connection = Mock()
+            connection.__enter__ = Mock(return_value=client)
+            connection.__exit__ = Mock(return_value=False)
+            monkeypatch.setattr(hardware, "socket", SimpleNamespace(
+                AF_UNIX=object(), SOCK_DGRAM=object(), socket=Mock(side_effect=[channel] + [connection] * 4),
+            ))
 
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview"),
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "xyz"),
                            robotiq_message_type=SimpleNamespace if param == "robotiq" else None,
-                           preview_adapter=preview_adapter)
+                           preview_adapter=preview_adapter, execute_xyz=param == "xyz")
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -194,7 +221,8 @@ def setup(tmp_path, monkeypatch, request):
         yield ros, robot, initial
     finally:
         ros.closed = True
-        ros.shutdown()
+        if hasattr(ros, "shutdown"):
+            ros.shutdown()
         thread.join(timeout=2)
         assert not thread.is_alive()
         assert not errors
@@ -383,6 +411,91 @@ def test_action_preview_rejects_wrong_session_old_state_invalid_action_and_step_
     assert "step limit" in preview["rejection_reason"]
     assert preview["candidate_ee_target_base_m"] == pytest.approx([0.25, 0.1025, 0.5])
     assert not robot.moves and robot.stops == 0
+
+
+def xyz_access(flag):
+    assert hardware.main(["xyz-access", flag]) == 0
+
+
+def publish_action_request(ros, request):
+    ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(request)))
+    return wait(lambda: next((row for topic, value in reversed(ros.messages) if topic == ACTION_PREVIEW_RESULT_TOPIC
+                              for row in [json.loads(value)] if row["request_id"] == request.request_id), None))
+
+
+@pytest.mark.parametrize("setup", ["xyz"], indirect=True)
+def test_xyz_uses_local_authorization_new_action_and_separate_executed_targets(setup):
+    ros, robot, initial = setup
+    ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
+    preview = ActionPreview(initial.session_id, initial.sequence, uuid.uuid4().hex, [0, 1, 0, 1])
+    assert publish_action_request(ros, preview)["preview_accepted"]
+    unarmed = replace(preview, request_id=uuid.uuid4().hex, execute_xyz=True)
+    assert publish_action_request(ros, unarmed)["rejection_reason"] == "local_xyz_authorization_required"
+    assert not robot.moves and not ros.services
+    assert not {COMMAND, ARM, STOP, ROBOTIQ_OUTPUT}.intersection(ros.publishers + ros.subscriptions)
+
+    def authorize_from(x):
+        robot.x = x
+        before = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "disarmed"
+                                       and state.measurement.ee_position_base_m[0] == x
+                                       and state.measurement.cartesian_velocity_base == (0,) * 6))
+        xyz_access("--authorize-xyz")
+        return wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed" and state.valid
+                                     and state.sequence > before.sequence))
+
+    fresh = authorize_from(0.251)
+    old = replace(unarmed, request_id=uuid.uuid4().hex)
+    assert publish_action_request(ros, old)["rejection_reason"] == "xyz_action_must_follow_local_authorization"
+    valid = ActionPreview(fresh.session_id, fresh.sequence, uuid.uuid4().hex, [0, 0.4, 0, 1], execute_xyz=True)
+    receipt = publish_action_request(ros, valid)
+    assert receipt["xyz_receipt"] and receipt["accepted"] and receipt["gripper_execution_disabled"], receipt
+    assert receipt["target_ee_position_base_m"] == pytest.approx((0.253, 0.125, 0.5))
+    wait(lambda: matching(ros, RESULT, lambda result: result.status == "completed" and
+                          result.command_sequence == valid.state_sequence))
+    disarmed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
+                    and state.sequence > valid.state_sequence))
+    not_authorized = replace(valid, state_sequence=disarmed.sequence, request_id=uuid.uuid4().hex)
+    assert publish_action_request(ros, not_authorized)["rejection_reason"] == "local_xyz_authorization_required"
+
+    fresh = authorize_from(0.2534)
+    next_action = replace(valid, state_sequence=fresh.sequence, request_id=uuid.uuid4().hex)
+    receipt = publish_action_request(ros, next_action)
+    assert receipt["accepted"], receipt
+    assert receipt["target_ee_position_base_m"] == pytest.approx((0.255, 0.125, 0.5))
+    wait(lambda: matching(ros, RESULT, lambda result: result.status == "completed" and
+                          result.command_sequence == next_action.state_sequence))
+    assert len(robot.moves) == 2 and not robot.stops
+
+
+@pytest.mark.parametrize("setup", ["xyz"], indirect=True)
+@pytest.mark.parametrize("end", ["local_stop", "disconnect", "silence"])
+def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup, monkeypatch, end):
+    ros, robot, _ = setup
+    pub = ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
+    xyz_access("--authorize-xyz")
+    fresh = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "armed"))
+    request = ActionPreview(fresh.session_id, fresh.sequence, uuid.uuid4().hex, [0, 0.4, 0, 1], execute_xyz=True)
+    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", 0)
+    assert publish_action_request(ros, request)["rejection_reason"] == "expired_or_unknown_xyz_state"
+    assert not robot.moves
+    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
+    robot.hold = True
+    request = replace(request, request_id=uuid.uuid4().hex)
+    assert publish_action_request(ros, request)["accepted"]
+    if end == "local_stop":
+        xyz_access("--stop")
+    elif end == "disconnect":
+        ros.publishers.remove(ACTION_PREVIEW_TOPIC)
+    else:
+        monkeypatch.setattr(hardware, "XYZ_HEARTBEAT_TIMEOUT_NS", 100_000_000)
+        for _ in range(5):
+            pub.publish(encode(request))
+            time.sleep(0.03)
+        assert robot.stops == 0 and len(robot.moves) == 1
+    result = wait(lambda: matching(ros, RESULT, lambda result: result.command_sequence == fresh.sequence))
+    assert result.status == ("stopped" if end == "local_stop" else "failed")
+    assert result.reason == ("stop_requested" if end == "local_stop" else "xyz_action_sender_disconnected")
+    assert robot.stops == 1 and len(robot.moves) == 1
 
 
 @pytest.fixture
@@ -748,5 +861,6 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     connect.assert_called_once_with(load.return_value, "mock-address")
     hardware.check_ros_transport.assert_called_once_with(networked=mode == "state-only")
     run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
-                                state_only=mode == "state-only", robotiq_message_type=message_type, preview_adapter=None)
+                                state_only=mode == "state-only", robotiq_message_type=message_type,
+                                preview_adapter=None, execute_xyz=False)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

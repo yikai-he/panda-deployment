@@ -233,9 +233,45 @@ read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
 采到的关联状态。首步用该状态的实测 TCP 初始化，后续通过预览的步骤累加到上一 TCP 目标。
 候选目标依赖未验证的坐标变换和 TCP 偏移，重启 Launch 可从当前实测 TCP 重新开始预览。
 
-预览接口只在 `state-only` 下显式开启。它仅发布诊断结果，`/arm`、机械臂运动命令和 Robotiq
+在 `state-only` 下显式开启的预览只发布诊断结果，`/arm`、机械臂运动命令和 Robotiq
 输出均未接入。现场完成方向和标定确认后，实机验收沿用上文独立回环 Master **本机模式**的
-显式运动授权和停止流程。预览结果没有运动授权。
+显式运动授权和停止流程，或使用下方的单步 Policy XYZ 模式。预览结果没有运动授权。
+
+## 单步 Policy XYZ 执行
+
+在实验室批准的隔离网络使用 `action-xyz`，确保只有授权节点能发布到现有 Action Topic。
+上电启动后保持 `disarmed`。OptiPlex 端本地授权一次后，10 秒内可接纳一条关联新状态的
+Action，状态有效期为 1 秒。第一步从最新实测 TCP 起算，`completed` 后才更新执行累计目标。
+第四维仍仅用于记录，夹爪保持原状态。
+
+先用上节预览核对方向，并由现场负责人确认允许的工作区、步长、碰撞设置和物理停止装置。
+现有变换仍标记为未验证。**OptiPlex** 退出原有 Launch，在同一授权 ROS 环境启动：
+
+```bash
+roslaunch panda_deployment panda_hardware_controller.launch \
+  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  confirm_fci_and_collision_settings:=true ros_mode:=action-xyz \
+  robotiq_feedback:=true action_preview_config:="$(realpath -- "$PREVIEW_YAML")"
+```
+
+**4090** 保持 ROS Reader 和实时推理运行。沿用预览终端的 ROS 环境、`ROS_STATE_DIR` 及当前
+`ACTION_LOG`，启动发送端并保持运行。
+
+```bash
+/usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" \
+  --execute-xyz-log "$ACTION_LOG"
+```
+
+看到 4090 等待授权的提示后，由 **OptiPlex** 上运行 Launch 的同一用户授权一次：
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-xyz
+```
+
+4090 输出 `accepted` 和独立的 `motion_result`，核对结果为 `completed`，再确认机械臂回到
+`disarmed` 和 `Idle`。发送端在运动完成前维持同一请求的保活。ROS 断连或控制端连续
+500 ms 收不到保活时，控制器请求受控停止并锁定故障。需要手动停止时，在 OptiPlex 上把
+授权命令的 `--authorize-xyz` 换为 `--stop`，或在节点终端按 Ctrl+C。
 
 ## 人工夹爪单次验收
 

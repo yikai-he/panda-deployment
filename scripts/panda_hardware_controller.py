@@ -7,11 +7,13 @@ import json
 import logging
 import math
 import os
+import socket
 import sys
 import threading
 import time
 import uuid
 from collections import deque
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlparse
@@ -19,7 +21,7 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import (
-    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_STATE_TOPIC,
+    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode, finite_vector,
 )
 from panda_deployment.franky_motion import (
@@ -28,13 +30,14 @@ from panda_deployment.franky_motion import (
     orientation_error, planner_start, stationary_issue, stop_motion,
 )
 from panda_deployment.franky_readonly import FrankyReadOnlyBackend, read_robotiq_registers
+from panda_deployment.robot_state import private_directory
 
 
 NAMESPACE = "/panda_hardware"
 STATE = HARDWARE_STATE_TOPIC
 COMMAND = NAMESPACE + "/command"
 RECEIPT = NAMESPACE + "/receipt"
-RESULT = NAMESPACE + "/result"
+RESULT = HARDWARE_RESULT_TOPIC
 ARM = NAMESPACE + "/arm"
 STOP = NAMESPACE + "/stop"
 ROBOTIQ_INPUT = "/Robotiq2FGripperRobotInput"
@@ -46,6 +49,8 @@ ROBOTIQ_POSITION_TOLERANCE = 3  # Encoder counts, including the observed open en
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
 SEND_WAIT_S = 3.0
+XYZ_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock"
+XYZ_HEARTBEAT_TIMEOUT_NS = 500_000_000
 
 
 def check_ros_transport(environ=None, *, networked=False):
@@ -89,6 +94,19 @@ def load_preview_adapter(path):
     ee_from_tcp = np.eye(4)
     ee_from_tcp[:3, 3] = finite_vector(state.get("tcp_offset_ee_m"), 3, "robot_state.tcp_offset_ee_m")
     return ActionAdapter(config["calibration"]["T_policy_world_base"], ee_from_tcp=ee_from_tcp)
+
+
+def poll_xyz_access(channel, arm, stop):
+    for _ in range(16):
+        try:
+            data = channel.recv(128)
+        except BlockingIOError:
+            return
+        if data == b"stop":
+            stop.set()
+            return
+        if arm is not None and data.isdigit() and 0 <= time.monotonic_ns() - int(data) < COMMAND_TTL_NS:
+            arm.set()
 
 
 class Controller:
@@ -201,7 +219,7 @@ class Controller:
                               None if command is None else command.sequence,
                               False, self.status, reason, error)
 
-    def submit(self, wire, interrupted):
+    def submit(self, wire, interrupted, *, expires_ns=None):
         try:
             command = decode(wire)
             if not isinstance(command, RobotCommand):
@@ -257,7 +275,8 @@ class Controller:
             now = time.monotonic_ns()
             if now >= self.arm_until_ns:
                 return self._rejected(command, "arm_window_expired", error)
-            if not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns:
+            if ((expires_ns is not None and now >= expires_ns)
+                    or not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns):
                 return self._rejected(command, "expired_or_future_command", error)
             if now - self.sample.host_observed_monotonic_ns > self.limits.state_age_ns:
                 return self._rejected(command, "invalid_or_stale_robot_state", error)
@@ -376,30 +395,96 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
     return result, last_sequence
 
 
+def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, interrupted):
+    reply = {"request_id": request.request_id, "session_id": request.session_id, "state_sequence": request.state_sequence,
+             "xyz_receipt": True, "accepted": False, "gripper_execution_disabled": True,
+             "tcp_validation_status": "unverified", "rejection_reason": None}
+    if request.session_id != controller.session_id:
+        reply["rejection_reason"] = "controller_session_mismatch"
+    elif controller.status != "armed" or time.monotonic_ns() >= controller.arm_until_ns:
+        reply["rejection_reason"] = "local_xyz_authorization_required"
+    elif request.state_sequence <= arm_sequence:
+        reply["rejection_reason"] = "xyz_action_must_follow_local_authorization"
+    else:
+        anchor = next(((stamp, measurement) for sequence, stamp, measurement in reversed(measurements)
+                       if sequence == request.state_sequence), None)
+        now = time.monotonic_ns()
+        if anchor is None or not 0 <= now - anchor[0] < ACTION_PREVIEW_TTL_NS:
+            reply["rejection_reason"] = "expired_or_unknown_xyz_state"
+            return reply, None
+        try:
+            if not any(request.action[:3]):
+                raise ValueError("a nonzero XYZ policy action is required")
+            if controller.measurement is None:
+                raise ValueError("fresh_state_and_velocity_required")
+            candidate = adapter.preview(request.action, measurement=controller.measurement,
+                                        commanded_orientation=controller.measurement.commanded_ee_quaternion_base_xyzw,
+                                        require_seed_in_bounds=True)
+            command = RobotCommand(controller.session_id, request.state_sequence, anchor[1].timestamp_ns, COMMAND_TTL_NS,
+                                   candidate.candidate_ee_target_base_m, candidate.candidate_ee_quaternion_base_xyzw)
+        except ValueError as exc:
+            reply["rejection_reason"] = str(exc)
+        else:
+            receipt = controller.submit(encode(command), interrupted, expires_ns=anchor[0] + ACTION_PREVIEW_TTL_NS)
+            reply.update(accepted=receipt.accepted, rejection_reason=receipt.reason, command_sequence=command.sequence,
+                         target_ee_position_base_m=command.target_ee_position_base_m,
+                         target_tcp_world_m=candidate.accumulated_target_world_m)
+            if receipt.accepted:
+                return reply, candidate
+        if controller.status == "armed":
+            controller.status = "disarmed"  # An eligible submission consumes the local authorization even on refusal.
+    return reply, None
+
+
 def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
-                   state_only=True, robotiq_message_type=None, preview_adapter=None):
+                   state_only=True, robotiq_message_type=None, preview_adapter=None, execute_xyz=False):
     check_names(ros)
     if preview_adapter is not None and not state_only:
         raise ValueError("action preview requires state-only mode")
+    if execute_xyz and (not state_only or preview_adapter is None):
+        raise ValueError("XYZ execution requires the network preview interface")
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     resources = []
     controller = None
+    xyz_channel = xyz_candidate = xyz_request = None
+    arm_sequence = last_xyz_message_ns = 0
 
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
 
+    def xyz_interrupted():
+        poll_xyz_access(xyz_channel, None, stop)
+        return interrupted() or preview_sub.get_num_connections() != 1
+
     try:
+        if execute_xyz:
+            xyz_adapter = deepcopy(preview_adapter)
+            xyz_adapter.reset()
+            private_directory(XYZ_SOCKET.parent)
+            xyz_channel = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            resources.append(xyz_channel.close)
+            xyz_channel.bind(str(XYZ_SOCKET))
+            resources.append(lambda: XYZ_SOCKET.unlink(missing_ok=True))
+            xyz_channel.setblocking(False)
         publishers = []
-        for name in ((STATE,) if state_only else (STATE, RECEIPT, RESULT)):
+        topics = (STATE, RECEIPT, RESULT) if not state_only else (STATE,)
+        if execute_xyz:
+            topics += (RESULT,)
+        for name in topics:
             publisher = ros.Publisher(name, string_type, queue_size=1 if name == STATE else 8)
             publishers.append(publisher)
             resources.append(publisher.unregister)
         state_pub = publishers[0]
-        publish_result = None
-        if not state_only:
-            _, receipt_pub, result_pub = publishers
-            publish_result = lambda result: result_pub.publish(encode(result))
+
+        def publish_result(result):
+            nonlocal xyz_candidate
+            if xyz_candidate is not None:
+                if result.status == "completed":
+                    xyz_adapter.accept(xyz_candidate)
+                xyz_candidate = None
+            publishers[-1].publish(encode(result))
+
         controller = Controller(sdk, robot, limits, publish_result)
 
         def request_arm(_):
@@ -422,9 +507,10 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             last_preview_sequence = 0
             preview_pub = ros.Publisher(ACTION_PREVIEW_RESULT_TOPIC, string_type, queue_size=1)
             resources.append(preview_pub.unregister)
-            resources.append(ros.Subscriber(
+            preview_sub = ros.Subscriber(
                 ACTION_PREVIEW_TOPIC, string_type, lambda msg: pending.append(msg.data), queue_size=1,
-            ).unregister)
+            )
+            resources.append(preview_sub.unregister)
         if not state_only:
             resources.append(ros.Subscriber(
                 COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
@@ -432,20 +518,31 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             for name, handler in ((ARM, request_arm), (STOP, request_stop)):
                 resources.append(ros.Service(name, trigger_type, handler).shutdown)
         while not shutdown.is_set() and not ros.is_shutdown():
+            if xyz_channel is not None:
+                poll_xyz_access(xyz_channel, arm if controller.status == "disarmed" else None, stop)
             if stop.is_set():
                 controller.stop()
                 arm.clear()
                 stop.clear()
             controller.read()
-            if not state_only and not interrupted():
+            if execute_xyz and controller.status == "moving" and (
+                    preview_sub.get_num_connections() != 1
+                    or time.monotonic_ns() - last_xyz_message_ns >= XYZ_HEARTBEAT_TIMEOUT_NS):
+                controller.stop("xyz_action_sender_disconnected")
+            if (not state_only or execute_xyz) and not interrupted():
                 controller.supervise()
                 if arm.is_set():
                     arm.clear()
                     issue = controller.arm()
                     if issue is not None:
                         ros.logwarn(f"Panda arm refused: {issue}")
-                elif pending:
-                    receipt_pub.publish(encode(controller.submit(pending.popleft(), interrupted)))
+                    elif execute_xyz:
+                        arm_sequence = controller.sequence
+                        # The sample read on this tick predates the grant. Publish armed with the next sample.
+                        shutdown.wait(POLL_S)
+                        continue
+                elif not state_only and pending:
+                    publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
             state = controller.state()
             if preview_adapter is not None:
                 if state.valid and state.measurement.robot_mode == "Idle":
@@ -453,6 +550,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 else:
                     recent.clear()
                     preview_adapter.reset()
+                    if execute_xyz and controller.status == "disarmed":
+                        xyz_adapter.reset()
                 if pending and not interrupted():
                     try:
                         request = decode(pending.popleft())
@@ -461,10 +560,23 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     except (ValueError, RecursionError, OverflowError) as exc:
                         ros.logwarn(f"Panda preview: {exc}")
                     else:
-                        reply, last_preview_sequence = preview_action(
-                            controller, preview_adapter, request, recent, last_preview_sequence,
-                        )
-                        preview_pub.publish(json.dumps(reply, allow_nan=False))
+                        if not request.execute_xyz:
+                            reply, last_preview_sequence = preview_action(
+                                controller, preview_adapter, request, recent, last_preview_sequence,
+                            )
+                        elif execute_xyz and request == xyz_request:
+                            last_xyz_message_ns = time.monotonic_ns()
+                            reply = None
+                        elif execute_xyz:
+                            reply, candidate = submit_xyz_action(controller, xyz_adapter, request, recent,
+                                                                 arm_sequence, xyz_interrupted)
+                            if candidate is not None:
+                                xyz_candidate = candidate
+                                xyz_request, last_xyz_message_ns = request, time.monotonic_ns()
+                        else:
+                            reply = None
+                        if reply is not None:
+                            preview_pub.publish(json.dumps(reply, allow_nan=False))
             state_pub.publish(encode(state))
             shutdown.wait(POLL_S)
     finally:
@@ -647,9 +759,13 @@ def main(argv=None):
     serve = modes.add_parser("serve")
     serve.add_argument("--limits", required=True, type=Path)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
-    serve.add_argument("--ros-mode", choices=("local", "state-only"), default="state-only")
+    serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
-    serve.add_argument("--action-preview-config", help="enable preview only using the existing ROS policy YAML")
+    serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
+    access = modes.add_parser("xyz-access", help="authorize or stop one Policy XYZ move locally")
+    operation = access.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--authorize-xyz", action="store_true", help="confirm site approval for this XYZ trial")
+    operation.add_argument("--stop", action="store_true", help="request a stop and revoke the authorization")
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
     send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
@@ -665,28 +781,40 @@ def main(argv=None):
     )):
         parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
+        if args.mode == "xyz-access":
+            private_directory(XYZ_SOCKET.parent)
+            data = b"stop" if args.stop else str(time.monotonic_ns()).encode("ascii")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+                channel.settimeout(1.0)
+                channel.sendto(data, str(XYZ_SOCKET))
+            print("Local stop requested" if args.stop else "Local XYZ authorization requested; wait for armed state")
+            return 0
         manual_gripper = args.mode == "gripper"
         if manual_gripper and not args.execute:
             print(f"Dry run: Robotiq rPR={args.position}, rSP={args.speed}, rFR={args.force}")
             return 0
-        state_only = args.mode == "serve" and args.ros_mode == "state-only"
+        networked = args.mode == "serve" and args.ros_mode != "local"
+        execute_xyz = args.mode == "serve" and args.ros_mode == "action-xyz"
         preview_adapter = None
-        if args.mode == "serve" and args.action_preview_config:
-            if not state_only:
-                raise ValueError("action preview requires state-only mode")
-            preview_adapter = load_preview_adapter(Path(args.action_preview_config))
+        if args.mode == "serve":
+            if args.action_preview_config:
+                if not networked:
+                    raise ValueError("action preview requires a network ROS mode")
+                preview_adapter = load_preview_adapter(Path(args.action_preview_config))
+            if execute_xyz and preview_adapter is None:
+                raise ValueError("action-xyz requires the existing Policy YAML")
         robotiq_message_type = None
         serve_feedback = args.mode == "serve" and args.robotiq_feedback == "true"
         if manual_gripper or serve_feedback:
-            if serve_feedback and not state_only:
-                raise ValueError("Robotiq feedback requires --ros-mode state-only")
+            if serve_feedback and not networked:
+                raise ValueError("Robotiq feedback requires a network ROS mode")
             try:
                 from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as robotiq_message_type
                 if manual_gripper:
                     from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_output
             except ImportError as exc:
                 raise RuntimeError("source the existing Robotiq driver Catkin setup to load its messages") from exc
-        check_ros_transport(networked=state_only or manual_gripper)
+        check_ros_transport(networked=networked or manual_gripper)
         import rospy
         if manual_gripper:
             rospy.init_node("panda_manual_gripper", argv=[sys.argv[0]], anonymous=True,
@@ -710,8 +838,8 @@ def main(argv=None):
                 raise ValueError("set PANDA_ROBOT_ADDRESS locally")
             sdk, robot = open_robot(limits, address)
             run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
-                           state_only=state_only, robotiq_message_type=robotiq_message_type,
-                           preview_adapter=preview_adapter)
+                           state_only=networked, robotiq_message_type=robotiq_message_type,
+                           preview_adapter=preview_adapter, execute_xyz=execute_xyz)
         else:
             request_arm = None
             if args.arm:

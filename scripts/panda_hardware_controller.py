@@ -514,8 +514,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     if not 4 <= policy_hz <= 20:
         raise ValueError("policy_hz must be between 4 and 20")
     task_period_ns = round(1e9 / policy_hz)
-    # Respect Franky's configured single-axis speed for any direction of the TCP increment.
-    max_increment_m = limits.planner_axis_speed * task_period_ns / 1e9
+    max_increment_m = limits.task_target_speed_m_s * task_period_ns / 1e9
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     resources = []

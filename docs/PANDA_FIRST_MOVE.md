@@ -71,8 +71,10 @@ move_args=(--limits configs/local/panda_first_move.json
 
 在 `configs/local/panda_cartesian_move.json` 填写以下现场批准值。位置及欧氏距离均用米。
 请求距离加实测与命令起点的差值必须在 `max_step_m` 内。运行中检查实测 EE、姿态、
-速度、接触和故障。工作区约束 EE，整臂扫掠净空由现场确认。名义速度预算仍以 5 mm/s
-为上限。手动入口默认超时 60 秒，可用 `motion_timeout_s` 指定获批的其他时限。
+速度、接触和故障。工作区约束 EE，整臂扫掠净空由现场确认。默认的合速度预算为 5 mm/s。
+同一文件中的 `approved_dynamics` 也适用于此手动入口。手动入口默认超时 60 秒，可用
+`motion_timeout_s` 指定获批的其他时限。
+[私有动力学配置](PANDA_HARDWARE_ROS.md#私有动力学配置)
 
 ```json
 {

@@ -279,6 +279,30 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 物理停止装置和 Robotiq 指令权。夹爪保持已激活状态，任务授权时填写现场批准的速度和力字节。
 现有标定继续标记为未验证。
 
+### 私有动力学配置
+
+在现有的 `configs/local/panda_cartesian_move.json` 中填写 `approved_dynamics`。如果文件
+使用了 `safety` 对象，将这一项放进 `safety`，否则放在根对象。只合并这个字段，保留原工作区、
+步长和碰撞设置。下例是计算示例，三个数都须现场批准后才可使用。
+
+```json
+{
+  "approved_dynamics": {
+    "max_speed_m_s": 0.010,
+    "max_acceleration_m_s2": 0.025,
+    "max_jerk_m_s3": 0.25
+  }
+}
+```
+
+三项均为笛卡尔平移的合量上限。显式配置时用 Franky 0.9.1 Cartesian 规划器的单轴基准
+`(0.68 m/s, 1.6 m/s², 416 m/s³)` 换算，每个因子等于合量上限除以 `√3 × 单轴基准`。
+完整三项会替代旧的保守动力学限幅。未填写该对象时，旧 JSON 的限幅和原 SDK 因子继续生效。
+首次单轴诊断继续使用首动限制。相同 JSON 用于其他普通笛卡尔入口时也会应用其批准值。
+[Franky 0.9.1 Cartesian 规划器](https://raw.githubusercontent.com/timschneider42/franky/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/cartesian_waypoint_motion.cpp)
+
+### 启动与授权
+
 **OptiPlex** 退出原有 Launch，在同一个项目和 ROS 环境运行：
 
 ```bash
@@ -305,11 +329,12 @@ read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
   --authorize-task 3 "$GRIPPER_SPEED" "$GRIPPER_FORCE"
 ```
 
-首步从实测 TCP 起算，后续动作以最近接纳的绝对 TCP 目标为基准。先应用训练的 5 mm 尺度，再把
-每次 XYZ 增量限制为 Franky 配置的单轴规划速度乘以决策周期。当前 5 mm/s 合速度上限对应单轴
-约 2.89 mm/s，8 Hz 每步最多约 0.361 mm，20 Hz 每步最多约 0.144 mm。被限幅余量会丢弃。
-SDK 的速度、加速度和 jerk 限制仍然生效，
-当前实测和命令位姿、累计目标偏差及工作空间也继续受检查。
+首步从实测 TCP 起算，后续动作以最近接纳的绝对 TCP 目标为基准。先应用训练的 5 mm 尺度，
+再用 `合速度上限 ÷ √3 × 决策周期` 限制每次 XYZ 目标增量，超出部分丢弃。默认 8 Hz
+的目标增量上限仍约为 0.361 mm。旧默认因子在 Franky 内部的实际单轴规划速度上限约为
+1.155 mm/s。显式配置 10 mm/s 合速度时，目标增量上限约为 0.722 mm，SDK 单轴规划速度
+上限约为 5.774 mm/s。实际位移受加速度、jerk、跟踪状态和工作区约束。独立的实测速率检查
+持续使用 JSON 解析后的合速度上限。
 
 Franky 0.9.1 在同一 Cartesian Pose 控制流中接纳最新绝对目标。每条新指令使用原生异步
 `CartesianMotion`，抵达目标后保持，允许途中更新。Robotiq 独立以不超过 8 Hz 提交最新目标，

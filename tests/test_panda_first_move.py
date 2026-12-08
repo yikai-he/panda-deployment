@@ -138,6 +138,40 @@ def test_legacy_config_keeps_stricter_relevant_limits(cli, tmp_path, limits):
     assert legacy.dynamics_factors[1:] == limits.dynamics_factors[1:]
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_approved_dynamics_use_cartesian_sdk_limits_without_changing_first_move(tmp_path, limits, nested):
+    profile = {"max_speed_m_s": 0.02, "max_acceleration_m_s2": 0.05, "max_jerk_m_s3": 0.5}
+    config = dict(CONFIG, max_step_m=0.01)
+    if nested:
+        config["safety"] = dict(config, approved_dynamics=profile)
+    else:
+        config["approved_dynamics"] = profile
+    path = tmp_path / "limits.json"
+    path.write_text(json.dumps(config))
+
+    hardware = franky_motion.Limits.load(path)
+    assert hardware.max_speed == 0.02
+    assert hardware.max_step == 0.01
+    assert hardware.task_target_speed_m_s / 8 == pytest.approx(0.02 / (math.sqrt(3) * 8))
+    assert hardware.dynamics_factors == pytest.approx(tuple(
+        value / (base * math.sqrt(3)) for value, base in zip((0.02, 0.05, 0.5), (0.68, 1.6, 416.0))
+    ))
+    original = franky_motion.Limits.load(path, first_move=True)
+    assert original.dynamics_factors == limits.dynamics_factors
+    assert original.max_speed == limits.max_speed
+    assert original.max_step == limits.max_step
+
+
+@pytest.mark.parametrize("profile", [None, {"max_speed_m_s": 0.02}, {
+    "max_speed_m_s": 2, "max_acceleration_m_s2": 0.05, "max_jerk_m_s3": 0.5,
+}])
+def test_invalid_approved_dynamics_are_rejected(tmp_path, profile):
+    path = tmp_path / "limits.json"
+    path.write_text(json.dumps(dict(CONFIG, max_step_m=0.01, approved_dynamics=profile)))
+    with pytest.raises(ValueError, match="approved_dynamics|relative factor range"):
+        franky_motion.Limits.load(path)
+
+
 def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, first_move, limits, sdk, tmp_path, monkeypatch):
     gap = 0.000605
     robot = Robot([state(100, command_gap=gap), state(150, command_gap=gap)] + [

@@ -10,10 +10,11 @@ from .control_protocol import finite_number, finite_vector, positive_int
 from .franky_sdk import check_sdk
 
 FIRST_MOVE_MAX_STEP_M = 0.002
-MAX_SPEED_M_S = 0.005
-MAX_ACCEL_M_S2 = 0.025
-MAX_JERK_M_S3 = 0.25
-FRANKY_AXIS_SPEED_M_S = 1.7
+DEFAULT_SPEED_M_S = 0.005
+DEFAULT_ACCEL_M_S2 = 0.025
+DEFAULT_JERK_M_S3 = 0.25
+# Franky 0.9.1 CartesianWaypointMotion::getAbsoluteInputLimits(), per translation axis.
+FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
 PREVIEW_TOLERANCE_M = 0.00025
@@ -65,26 +66,38 @@ class Limits:
         else:
             step = capped(safety["max_step_m"], math.inf, "max_step_m")
             timeout = capped(config.get("motion_timeout_s", MANUAL_TIMEOUT_S), math.inf, "motion timeout")
-        speed = capped(safety.get("max_speed_m_s", MAX_SPEED_M_S), MAX_SPEED_M_S, "max_speed_m_s")
-        accel = capped(config.get("max_acceleration_m_s2", MAX_ACCEL_M_S2), MAX_ACCEL_M_S2, "acceleration")
-        jerk = capped(config.get("max_jerk_m_s3", MAX_JERK_M_S3), MAX_JERK_M_S3, "jerk")
+        if not first_move and "approved_dynamics" in safety:
+            approved = safety["approved_dynamics"]
+            if not isinstance(approved, dict):
+                raise ValueError("approved_dynamics must be an object")
+            fields = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
+            speed, accel, jerk = (capped(approved.get(field), math.inf, f"approved_dynamics.{field}")
+                                  for field in fields)
+            reference = FRANKY_CARTESIAN_AXIS_LIMITS
+        else:
+            speed = capped(safety.get("max_speed_m_s", DEFAULT_SPEED_M_S), DEFAULT_SPEED_M_S, "max_speed_m_s")
+            accel = capped(config.get("max_acceleration_m_s2", DEFAULT_ACCEL_M_S2), DEFAULT_ACCEL_M_S2, "acceleration")
+            jerk = capped(config.get("max_jerk_m_s3", DEFAULT_JERK_M_S3), DEFAULT_JERK_M_S3, "jerk")
+            # Preserve the SDK factors used by existing configs and the first-motion diagnostic.
+            reference = (1.7, 13.0, 6500.0)
         preview = capped(config.get("position_tolerance_m", PREVIEW_TOLERANCE_M),
                          PREVIEW_TOLERANCE_M, "preview tolerance")
         state_age = min(MAX_SAMPLE_AGE_NS, *(
             positive_int(safety.get(field, MAX_SAMPLE_AGE_NS), field)
             for field in ("max_state_age_ns", "watchdog_timeout_ns")
         ))
-        # Bound the vector norm using v0.9.1's per-axis reference limits.
-        factors = tuple(value / (bound * math.sqrt(3)) for value, bound in
-                        zip((speed, accel, jerk), (FRANKY_AXIS_SPEED_M_S, 13.0, 6500.0)))
+        # Convert each Cartesian norm budget to a uniform per-axis budget.
+        factors = tuple(value / (bound * math.sqrt(3)) for value, bound in zip((speed, accel, jerk), reference))
+        if any(not 0 < factor <= 1 for factor in factors):
+            raise ValueError("Cartesian dynamics are outside Franky 0.9.1's relative factor range (0, 1]")
         return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move)
 
     def contains(self, point):
         return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))
 
     @property
-    def planner_axis_speed(self):
-        return FRANKY_AXIS_SPEED_M_S * self.dynamics_factors[0]
+    def task_target_speed_m_s(self):
+        return self.max_speed / math.sqrt(3)
 
 
 def plan(actual, delta_mm, limits, commanded=None):

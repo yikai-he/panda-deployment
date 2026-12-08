@@ -630,6 +630,37 @@ def test_l515_uses_independent_stream_profiles_and_dynamic_scale(l515_rs):
     assert fake.pipeline.stops == 1
 
 
+def test_l515_depth_cloud_deprojects_the_unaligned_frame_and_owns_vertices(l515_rs, monkeypatch):
+    fake, options = l515_rs
+    expected_depth = fake.pipeline.queue[2].depth
+    vertices = np.full((480, 640, 3), 0.8, dtype=np.float32)
+    rotation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]], dtype=float)
+    fake.pipeline.extrinsics = SimpleNamespace(rotation=rotation.ravel(order="F"), translation=[0.1, 0.02, 0.03])
+
+    def calculate(raw_depth):
+        assert raw_depth is expected_depth and raw_depth is not fake.aligned
+
+        def get_vertices(dims):
+            assert dims == 3
+            return vertices
+
+        return SimpleNamespace(get_vertices=get_vertices)
+
+    sdk = sys.modules["pyrealsense2"]
+    monkeypatch.setattr(sdk, "pointcloud", lambda: SimpleNamespace(calculate=calculate), raising=False)
+    backend = create_camera(options)
+    try:
+        backend.start()
+        cloud, color_from_depth = backend.read_raw_depth_cloud(0.1)
+    finally:
+        backend.stop()
+    vertices.fill(0)
+    assert cloud.shape == (480, 640, 3) and np.all(cloud == np.float32(0.8))
+    np.testing.assert_allclose(color_from_depth[:3, :3], rotation.T)
+    np.testing.assert_allclose(color_from_depth[:3, 3], [-0.02, 0.1, -0.03])
+    assert fake.pipeline.started_count == fake.pipeline.stops == 1
+
+
 def test_l515_startup_cli_reports_capture_alignment_and_sync(l515_rs, tmp_path, capsys):
     fake, options = l515_rs
     config = tmp_path / "perception.yaml"

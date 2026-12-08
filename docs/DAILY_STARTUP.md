@@ -263,6 +263,45 @@ L515 的 300 对诊断在同一个会话中读取 warm-up 之后的帧。保持�
 `live.camera.enable_global_time: true`，让日常启动也请求同一选项。空间对齐精度
 与 Brown-Conrady 校正仍需用现场标靶和已知距离验证。
 
+## L515 桌面平面验证
+
+`scripts/check_l515_table_plane.py` 沿用 L515 私人 YAML 的 SDK、warm-up 和 Hardware Reset
+设置，从同一会话取一帧。它将原始 Depth Optical Frame 的 Z16 通过 SDK 反投影为米制点云，
+然后释放相机。脚本读取外参并将点云转到机器人基座，在终端报告平面数据，在图窗展示点云及基座
+坐标轴。相机参数来自现有私人 YAML，历史外参文件以只读方式打开。 [SDK 点云实现](https://github.com/realsenseai/librealsense/blob/v2.54.2/src/proc/pointcloud.cpp#L22-L39)
+
+先根据历史标定记录确认矩阵的光学帧、方向和平移单位。TXT 应包含单个按行排列的 3×4 或
+4×4 数值矩阵。支持空白或逗号分隔、方括号、空行和 `#` 注释，也可将矩阵按行展开为
+单行或单列的 12 或 16 个数值。带字段名的历史文件须先导出单个数值矩阵。
+`base-from-depth` 表示历史文件把原始 Depth 点变到基座，反向文件用 `depth-from-base`。
+历史文件使用 Color 光学帧时，选择 `base-from-color` 或 `color-from-base`，脚本会组合
+当前 SDK 的 Depth 到 Color 光学变换。以下示例适用于以米保存的 `base-from-depth` 矩阵。
+
+```bash
+(
+  set -e
+  source configs/local/lab.env
+  unset PYTHONPATH PYTHONHOME
+  source "$CONDA_SH"
+  conda activate "$CONDA_ENV"
+  unset PYTHONPATH PYTHONHOME
+  export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  "$CONDA_PREFIX/bin/python" scripts/check_l515_table_plane.py \
+    --config "$L515_LIVE_CFG" --serial "$L515_CAMERA_SERIAL" \
+    --extrinsic /path/to/extrinsic_L515.txt --transform base-from-depth --translation-unit m
+)
+```
+
+在原始深度预览图中框选一块或多块无遮挡桌面，避开机器人、立方体和桌边。每框选一块后按
+Enter 或空格确认，按 Esc 完成选择。三维图窗使用 Matplotlib，基座 X、Y、Z 分别为红、绿、
+蓝，绿色点为桌面拟合内点。已知原始深度图中的像素坐标时，可重复传入 `--roi X Y W H`，
+并加 `--no-show` 在无桌面环境中输出 JSON。
+
+报告包括基座原点 XY 和内点中心 XY 处的桌面高度、向上的单位法向量、与基座 XY 面的夹角、
+内点残差和点数。默认 RANSAC 内点阈值为 3 mm，可通过 `--threshold-mm` 调整。桌面有倾角
+时，应在同一 XY 位置比较两种方法的高度。若基座原点在 ROI 之外，该处高度由平面外推。
+桌面结果可以检验倾角和法向偏移。完整外参还需要独立几何约束来检验平面内平移和绕法向旋转。
+
 ## 结果与复现
 
 每次启动打印 `Results:` 后的独立结果目录，位于 `$LAB_ROOT/results`。正常结束后

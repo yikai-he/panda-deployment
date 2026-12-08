@@ -42,6 +42,8 @@ class _Stream:
     host_clock_domains: tuple[Any, Any]
     comparable_pair_domains: tuple[Any, Any]
     epoch: int
+    sdk: Any
+    depth_from_color: Any
     last_numbers: tuple[int, int] | None = None
     last_domains: tuple[Any, Any] | None = None
     last_times: tuple[Any, float, float] | None = None
@@ -423,7 +425,7 @@ class RealSenseCameraBackend:
             stream = _Stream(
                 pipeline, device, rs.align(rs.stream.color), serial, K, maps, scale,
                 depth_axis_on_rays, offset, host_clock_domains=host_domains,
-                comparable_pair_domains=host_domains, epoch=epoch,
+                comparable_pair_domains=host_domains, epoch=epoch, sdk=rs, depth_from_color=extrinsics,
             )
             rejects = self._warm_up(stream)
             with self._lock:
@@ -503,6 +505,26 @@ class RealSenseCameraBackend:
             raise RuntimeError(f"RealSense {stream.serial} frame poll failed: {exc}") from exc
 
     def read(self, timeout_s: float) -> RGBDFrame | None:
+        capture = self._read_valid_pair(timeout_s)
+        return capture[0] if capture is not None else None
+
+    def read_raw_depth_cloud(self, timeout_s: float) -> tuple[np.ndarray, np.ndarray] | None:
+        """Return owned depth-optical XYZ metres and the factory color-from-depth transform."""
+        capture = self._read_valid_pair(timeout_s)
+        if capture is None:
+            return None
+        _, stream, frames = capture
+        calculator = stream.sdk.pointcloud()
+        cloud = calculator.calculate(frames.get_depth_frame())
+        vertices = np.array(cloud.get_vertices(3), dtype=np.float32, copy=True)
+        if vertices.shape != (self.depth_height, self.depth_width, 3):
+            raise ValueError("RealSense point cloud dimensions must match the raw depth grid")
+        depth_from_color = np.eye(4)
+        depth_from_color[:3, :3] = np.asarray(stream.depth_from_color.rotation).reshape(3, 3, order="F")
+        depth_from_color[:3, 3] = stream.depth_from_color.translation
+        return vertices, np.linalg.inv(depth_from_color)
+
+    def _read_valid_pair(self, timeout_s: float) -> tuple[RGBDFrame, _Stream, Any] | None:
         if not math.isfinite(timeout_s) or timeout_s < 0:
             raise ValueError("RealSense read timeout must be finite and nonnegative")
         deadline = time.monotonic() + timeout_s
@@ -517,7 +539,7 @@ class RealSenseCameraBackend:
             if frames:
                 frame = self._convert(stream, frames, time.monotonic_ns())
                 if isinstance(frame, RGBDFrame):
-                    return None if self._stop_requested.is_set() else frame
+                    return None if self._stop_requested.is_set() else (frame, stream, frames)
                 if frame == "old_frame_number":
                     raise RuntimeError(f"RealSense {stream.serial} frame numbering restarted")
             remaining = deadline - time.monotonic()

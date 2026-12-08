@@ -20,6 +20,12 @@ from .rgbd import bgr_to_rgb, depth_to_metres
 log = logging.getLogger(__name__)
 
 
+class _WarmupTimeout(TimeoutError):
+    def __init__(self, message: str, *, no_sdk_frames: bool) -> None:
+        super().__init__(message)
+        self.no_sdk_frames = no_sdk_frames
+
+
 @dataclass
 class _Stream:
     pipeline: Any
@@ -97,6 +103,10 @@ class RealSenseCameraBackend:
         startup_frame_timeout_s: float = 5.0,
         startup_attempts: int = 3,
         startup_retry_delay_s: float = 2.5,
+        startup_hardware_reset: bool = False,
+        hardware_reset_max_attempts: int = 1,
+        hardware_reset_settle_s: float = 5.0,
+        hardware_reset_reconnect_timeout_s: float = 20.0,
     ) -> None:
         if serial is not None and (not isinstance(serial, str) or not serial.strip()):
             raise ValueError("RealSense serial must be a quoted nonempty string or null")
@@ -110,13 +120,22 @@ class RealSenseCameraBackend:
             raise ValueError("max_pair_skew_ms must be finite and positive")
         if not isinstance(frame_id, str) or not frame_id.strip():
             raise ValueError("RealSense frame_id must be nonempty")
-        for name, value in (("startup_warmup_frames", startup_warmup_frames), ("startup_attempts", startup_attempts)):
+        if type(startup_hardware_reset) is not bool:
+            raise ValueError("RealSense startup_hardware_reset must be a boolean")
+        if startup_hardware_reset and serial is None:
+            raise ValueError("RealSense hardware reset requires an explicitly configured serial")
+        for name, value in (("startup_warmup_frames", startup_warmup_frames), ("startup_attempts", startup_attempts),
+                            ("hardware_reset_max_attempts", hardware_reset_max_attempts)):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"RealSense {name} must be a positive integer")
         if not math.isfinite(startup_frame_timeout_s) or startup_frame_timeout_s <= 0:
             raise ValueError("RealSense startup_frame_timeout_s must be finite and positive")
         if not math.isfinite(startup_retry_delay_s) or startup_retry_delay_s < 0:
             raise ValueError("RealSense startup_retry_delay_s must be finite and nonnegative")
+        if not math.isfinite(hardware_reset_settle_s) or hardware_reset_settle_s < 0:
+            raise ValueError("RealSense hardware_reset_settle_s must be finite and nonnegative")
+        if not math.isfinite(hardware_reset_reconnect_timeout_s) or hardware_reset_reconnect_timeout_s <= 0:
+            raise ValueError("RealSense hardware_reset_reconnect_timeout_s must be finite and positive")
         self.serial = serial
         self.width, self.height, self.fps = width, height, fps
         self.color_format = color_format
@@ -127,6 +146,13 @@ class RealSenseCameraBackend:
         self.startup_frame_timeout_s = startup_frame_timeout_s
         self.startup_attempts = startup_attempts
         self.startup_retry_delay_s = startup_retry_delay_s
+        self._reset_limit = min(hardware_reset_max_attempts, startup_attempts - 1) if startup_hardware_reset else 0
+        self._reset_settle_s = hardware_reset_settle_s
+        self._reset_reconnect_timeout_s = hardware_reset_reconnect_timeout_s
+        self.startup_metrics: dict[str, Any] = {
+            "status": "not_started", "attempt_count": 0, "attempts": [], "failure_reason": None,
+            "hardware_reset_enabled": startup_hardware_reset, "hardware_reset_count": 0, "hardware_resets": [],
+        }
         self._stop_requested = threading.Event()
         self._lock = threading.Lock()
         self._stream: _Stream | None = None
@@ -134,13 +160,33 @@ class RealSenseCameraBackend:
     @property
     def startup_retry_budget_s(self) -> float:
         return (self.startup_attempts * self.startup_frame_timeout_s
-                + (self.startup_attempts - 1) * self.startup_retry_delay_s)
+                + (self.startup_attempts - 1) * self.startup_retry_delay_s
+                + self._reset_limit * (self._reset_settle_s + self._reset_reconnect_timeout_s))
 
     def start(self) -> None:
         if self._stop_requested.is_set():
             raise RuntimeError("use a new RealSense backend after stopping")
         if self._stream is not None:
             return
+        metrics = self.startup_metrics
+        metrics["status"] = "starting"
+        log.info("RealSense startup hardware reset enabled=%s; reset limit=%d",
+                 metrics["hardware_reset_enabled"], self._reset_limit)
+        try:
+            self._start_with_recovery()
+        except Exception as exc:
+            metrics.update(status="failed", failure_reason=str(exc))
+            raise
+        finally:
+            if metrics["status"] == "starting":
+                metrics["status"] = "cancelled"
+            results = {record["attempt"]: record["status"] for record in metrics["attempts"]}
+            for record in metrics["hardware_resets"]:
+                record["validation_status"] = results.get(record["validation_attempt"])
+            log.info("RealSense startup %s: attempts=%d hardware_resets=%d failure=%s",
+                     metrics["status"], metrics["attempt_count"], metrics["hardware_reset_count"], metrics["failure_reason"])
+
+    def _start_with_recovery(self) -> None:
         try:
             import pyrealsense2 as rs
         except ImportError as exc:
@@ -150,26 +196,105 @@ class RealSenseCameraBackend:
             if self._stop_requested.is_set():
                 return
             attempt = epoch + 1
+            record = {"attempt": attempt, "status": "starting"}
+            self.startup_metrics["attempts"].append(record)
+            self.startup_metrics["attempt_count"] = attempt
             log.info("RealSense startup attempt %d/%d", attempt, self.startup_attempts)
             try:
-                self._start_attempt(rs, epoch)
+                ready = self._start_attempt(rs, epoch)
             except TimeoutError as exc:
-                log.warning("RealSense startup attempt %d/%d timed out: %s", attempt, self.startup_attempts, exc)
+                reason = str(exc)
+                record.update(status="timed_out", reason=reason)
+                log.warning("RealSense startup attempt %d/%d timed out: %s", attempt, self.startup_attempts, reason)
                 if attempt == self.startup_attempts:
                     raise TimeoutError(f"RealSense startup failed after {attempt} attempts: {exc}") from exc
+                reset = (isinstance(exc, _WarmupTimeout) and exc.no_sdk_frames
+                         and self.startup_metrics["hardware_reset_count"] < self._reset_limit)
             except KeyboardInterrupt:
+                record["status"] = "cancelled"
                 log.info("RealSense startup attempt %d/%d cancelled", attempt, self.startup_attempts)
                 raise
             except Exception as exc:
+                record.update(status="failed", reason=str(exc))
                 log.error("RealSense startup attempt %d/%d failed: %s", attempt, self.startup_attempts, exc)
                 raise
             else:
+                record["status"] = self.startup_metrics["status"] = "ready" if ready else "cancelled"
                 return
+            # Leave the timeout handler before resetting so its traceback releases the failed SDK session.
+            if reset:
+                if self._stop_requested.is_set():
+                    return
+                self._reset_and_reconnect(rs, attempt)
+                continue
             if self._stop_requested.wait(self.startup_retry_delay_s):
                 log.info("RealSense startup cancelled before the next attempt")
                 return
 
-    def _start_attempt(self, rs, epoch: int) -> None:
+    def _devices_with_serial(self, rs, context):
+        info = rs.camera_info.serial_number
+        return [device for device in context.query_devices()
+                if device.supports(info) and device.get_info(info) == self.serial]
+
+    def _request_reset(self, rs, record: dict) -> None:
+        context = rs.context()
+        devices = self._devices_with_serial(rs, context)
+        if len(devices) != 1:
+            raise RuntimeError(f"hardware reset requires one device with the configured serial, found {len(devices)}")
+        if self._stop_requested.is_set():
+            return
+        device, = devices
+        record["requested"] = True
+        self.startup_metrics["hardware_reset_count"] += 1
+        log.warning("Hardware reset requested: count=%d, after startup attempt %d, reason=no_sdk_frame",
+                    self.startup_metrics["hardware_reset_count"], record["after_attempt"])
+        device.hardware_reset()
+        record["submitted"] = True
+        log.info("Hardware reset submitted; waiting for the configured camera")
+
+    def _reset_and_reconnect(self, rs, attempt: int) -> None:
+        record = {"after_attempt": attempt, "trigger": "no_sdk_frame", "requested": False, "submitted": False,
+                  "reconnected": False, "reconnect_wait_s": None, "validation_attempt": None, "failure_reason": None}
+        self.startup_metrics["hardware_resets"].append(record)
+        try:
+            self._request_reset(rs, record)
+            if not record["submitted"]:
+                return
+            started = time.monotonic()
+            try:
+                if self._stop_requested.wait(self._reset_settle_s):
+                    return
+                deadline = time.monotonic() + self._reset_reconnect_timeout_s
+                last_error = None
+                while not self._stop_requested.is_set() and time.monotonic() < deadline:
+                    try:
+                        matches = len(self._devices_with_serial(rs, rs.context()))
+                    except RuntimeError as exc:
+                        last_error = str(exc)
+                    else:
+                        if self._stop_requested.is_set():
+                            return
+                        if matches == 1 and time.monotonic() <= deadline:
+                            record.update(reconnected=True, validation_attempt=attempt + 1)
+                            log.info("Camera reconnected: configured serial found; validating startup attempt %d", attempt + 1)
+                            return
+                        if matches > 1:
+                            raise RuntimeError("multiple cameras returned the configured serial after reset")
+                    self._stop_requested.wait(min(0.25, max(0, deadline - time.monotonic())))
+                if not self._stop_requested.is_set():
+                    details = f"; last SDK error: {last_error}" if last_error else ""
+                    raise TimeoutError(f"configured camera did not reappear within {self._reset_reconnect_timeout_s:g} s "
+                                       f"after reset settling{details}")
+            finally:
+                record["reconnect_wait_s"] = time.monotonic() - started
+                log.info("RealSense hardware reset wait: %.3f s; reconnected=%s",
+                         record["reconnect_wait_s"], record["reconnected"])
+        except Exception as exc:
+            record["failure_reason"] = str(exc)
+            log.error("RealSense hardware reset recovery failed: %s", exc)
+            raise RuntimeError(f"RealSense hardware reset recovery failed: {exc}") from exc
+
+    def _start_attempt(self, rs, epoch: int) -> bool:
         context = rs.context()
         serials = [device.get_info(rs.camera_info.serial_number)
                    for device in context.query_devices()
@@ -181,6 +306,8 @@ class RealSenseCameraBackend:
         serial = self.serial or serials[0]
         if serial not in serials:
             raise RuntimeError(f"RealSense camera {serial} is unavailable")
+        if serials.count(serial) != 1:
+            raise RuntimeError("multiple RealSense cameras returned the configured serial")
 
         pipeline = rs.pipeline(context)
         config = rs.config()
@@ -227,7 +354,7 @@ class RealSenseCameraBackend:
                     self._stream = stream
                     published = True
             if published:
-                log.info("RealSense startup attempt %d/%d ready: %d consecutive valid RGB-D frames; rejected=%s",
+                log.info("Camera ready: RealSense startup attempt %d/%d ready: %d consecutive valid RGB-D frames; rejected=%s",
                          epoch + 1, self.startup_attempts, self.startup_warmup_frames, rejects)
                 log.info("RealSense %s at %sx%s @ %s Hz (%s), K=%s, distortion=%s %s, depth_scale=%s m/unit",
                          serial, intr.width, intr.height, color.fps(), self.color_format, K.tolist(),
@@ -235,6 +362,7 @@ class RealSenseCameraBackend:
             else:
                 log.info("RealSense startup attempt %d/%d cancelled; rejected=%s",
                          epoch + 1, self.startup_attempts, rejects)
+            return published
         except TimeoutError:
             raise
         except Exception as exc:
@@ -257,9 +385,10 @@ class RealSenseCameraBackend:
         while not self._stop_requested.is_set():
             if time.monotonic() >= deadline:
                 details = f"; last frame validation error: {last_error}" if last_error else ""
-                raise TimeoutError(f"no stable RGB-D stream within {self.startup_frame_timeout_s:g} s "
-                                   f"(longest streak {longest}/{self.startup_warmup_frames}; "
-                                   f"rejected={dict(rejects)}){details}")
+                raise _WarmupTimeout(f"no stable RGB-D stream within {self.startup_frame_timeout_s:g} s "
+                                     f"(longest streak {longest}/{self.startup_warmup_frames}; "
+                                     f"rejected={dict(rejects)}){details}",
+                                     no_sdk_frames=longest == 0 and set(rejects) == {"no_sdk_frame"})
             frames = self._poll_frames(stream)
             if frames:
                 try:

@@ -15,7 +15,7 @@ import yaml
 from panda_deployment.perception import realsense
 from panda_deployment.perception.realsense import create_camera
 from panda_deployment.perception.sources import LiveFrameSource
-from scripts import live_perception
+from scripts import check_realsense_startup, live_perception
 
 
 class Frame:
@@ -347,6 +347,9 @@ def test_startup_exhaustion_classifies_rejections_and_releases_all_attempts(fake
                                 "--output", str(tmp_path)]) == 1
     metrics = json.loads((tmp_path / "live_metrics.json").read_text())
     assert "startup failed after 3 attempts" in metrics["fatal_error"] and metrics["processed_frames"] == 0
+    assert metrics["camera_startup"]["attempt_count"] == 3
+    assert not metrics["camera_startup"]["hardware_reset_enabled"]
+    assert metrics["camera_startup"]["hardware_reset_count"] == 0
     for reason in ("no_sdk_frame", "missing_rgb", "missing_depth", "duplicate_frame", "old_frame_number",
                    "old_timestamp", "timestamp_domain_mismatch", "timestamp_skew", "invalid_timestamp", "invalid_frame"):
         assert reason in startup_log.text
@@ -376,6 +379,193 @@ def test_live_ctrl_c_cancels_camera_startup_and_releases_session(fake_rs, tmp_pa
     assert pipeline.started_count == pipeline.stops == 1
     metrics = json.loads((tmp_path / "live_metrics.json").read_text())
     assert metrics["interrupted"] and metrics["fatal_error"] is None and metrics["processed_frames"] == 0
+
+
+@pytest.fixture
+def reset_rs(fake_rs, monkeypatch):
+    other, old_device = fake_rs.devices
+    new_device = FakeDevice(old_device.serial)
+    new_device.first_depth_sensor = lambda: SimpleNamespace(get_depth_scale=lambda: 0.004)
+    new_intr = SimpleNamespace(**(vars(fake_rs.intr) | {"fx": 5.0}))
+    fake_rs.pipeline.queue.clear()
+    state = SimpleNamespace(requests=0, polls=0, can_reconnect=True, reset_error=None, reset_matches=1,
+                            submitted=threading.Event(), probing=threading.Event(), started=[],
+                            pipelines=[fake_rs.pipeline, FakePipeline([], new_intr), FakePipeline([], new_intr)])
+
+    def request_reset():
+        assert state.started[-1].stops == 1
+        state.requests += 1
+        if state.reset_error:
+            raise RuntimeError(state.reset_error)
+        state.submitted.set()
+
+    def old_supports(info):
+        assert not state.submitted.is_set(), "used a pre-reset device handle"
+        return FakeDevice.supports(old_device, info)
+
+    old_device.supports = old_supports
+    old_device.hardware_reset = request_reset
+    other.hardware_reset = lambda: pytest.fail("reset a different camera")
+    new_device.hardware_reset = lambda: pytest.fail("exceeded the reset limit")
+
+    def context():
+        after_reset = state.submitted.is_set()
+
+        def query_devices():
+            assert after_reset == state.submitted.is_set(), "reused an old SDK context"
+            if after_reset:
+                state.polls += 1
+                state.probing.set()
+                return [other, new_device] if state.can_reconnect and state.polls > 1 else [other]
+            if fake_rs.pipeline.stops:
+                return [other, *[old_device] * state.reset_matches]
+            return [other, old_device]
+
+        return SimpleNamespace(query_devices=query_devices)
+
+    def pipeline(context):
+        candidate = state.pipelines[len(state.started)]
+        candidate.devices = context.query_devices()
+        state.started.append(candidate)
+        return candidate
+
+    sdk = sys.modules["pyrealsense2"]
+    monkeypatch.setattr(sdk, "context", context)
+    monkeypatch.setattr(sdk, "pipeline", pipeline)
+    return state
+
+
+def reset_camera(**options):
+    return camera(**(dict(startup_hardware_reset=True, startup_attempts=3, startup_retry_delay_s=0,
+                          hardware_reset_settle_s=0, hardware_reset_reconnect_timeout_s=0.75) | options))
+
+
+def test_reset_is_skipped_when_camera_is_ready(reset_rs):
+    reset_rs.pipelines[0].queue.append(pair())
+    backend = reset_camera()
+    try:
+        backend.start()
+        assert backend.startup_metrics["status"] == "ready"
+    finally:
+        backend.stop()
+    assert backend.startup_metrics["hardware_reset_count"] == reset_rs.requests == 0
+    assert sum(p.stops for p in reset_rs.pipelines) == 1
+
+
+def test_reset_matches_serial_and_uses_fresh_sessions_and_calibration(reset_rs, startup_log):
+    reset_rs.pipelines[1].queue.extend(pair(number=n) for n in (1, 2, 3))
+    backend = reset_camera(startup_warmup_frames=2)
+    with LiveFrameSource(backend, startup_timeout_s=0.01) as source:
+        frame = next(iter(source))
+        assert (frame.frame_number, frame.stream_epoch, frame.K[0, 0]) == (3, 1, 5)
+        assert frame.depth_m[0, 0] == 2
+        assert len(reset_rs.started) == 2 and reset_rs.started[-1].stops == 0
+    metrics = backend.startup_metrics
+    assert metrics["status"] == "ready" and metrics["attempt_count"] == 2
+    assert metrics["hardware_reset_count"] == reset_rs.requests == 1
+    record, = metrics["hardware_resets"]
+    assert record["trigger"] == "no_sdk_frame" and record["submitted"] and record["reconnected"]
+    assert record["validation_attempt"] == 2 and record["validation_status"] == "ready"
+    assert record["reconnect_wait_s"] > 0 and record["failure_reason"] is None
+    assert [pipeline.stops for pipeline in reset_rs.started] == [1, 1]
+    assert startup_log.text.index("Hardware reset requested") < startup_log.text.index("Camera reconnected")
+    assert startup_log.text.index("Camera reconnected") < startup_log.text.index("Camera ready")
+
+
+@pytest.mark.parametrize("failure, message", [
+    ("missing", "found 0"), ("ambiguous", "found 2"), ("request", "mock reset error"),
+    ("reconnect", "configured camera did not reappear"),
+])
+def test_reset_failure_reports_state_without_reopening(reset_rs, startup_log, failure, message):
+    if failure in ("missing", "ambiguous"):
+        reset_rs.reset_matches = 0 if failure == "missing" else 2
+    elif failure == "request":
+        reset_rs.reset_error = "mock reset error"
+    else:
+        reset_rs.can_reconnect = False
+    backend = reset_camera(hardware_reset_reconnect_timeout_s=0.05)
+    with pytest.raises(RuntimeError, match=message):
+        backend.start()
+    metrics = backend.startup_metrics
+    assert metrics["status"] == "failed" and message in metrics["failure_reason"]
+    record, = metrics["hardware_resets"]
+    assert message in record["failure_reason"]
+    assert record["submitted"] == (failure == "reconnect") and not record["reconnected"]
+    assert record["validation_attempt"] is None and record["validation_status"] is None
+    assert metrics["hardware_reset_count"] == reset_rs.requests == int(failure in ("request", "reconnect"))
+    assert "Camera ready" not in startup_log.text
+    first, = reset_rs.started
+    assert first.stops == 1
+
+
+@pytest.mark.parametrize("attempts, expected_resets", [(1, 0), (3, 1)])
+def test_reset_cannot_exceed_reset_or_startup_limits(reset_rs, attempts, expected_resets):
+    backend = reset_camera(startup_attempts=attempts)
+    with pytest.raises(TimeoutError, match=f"startup failed after {attempts} attempts"):
+        backend.start()
+    metrics = backend.startup_metrics
+    assert metrics["attempt_count"] == len(reset_rs.started) == attempts
+    assert metrics["hardware_reset_count"] == reset_rs.requests == expected_resets
+    assert all(pipeline.stops == 1 for pipeline in reset_rs.started)
+    if expected_resets:
+        assert metrics["hardware_resets"][0]["validation_status"] == "timed_out"
+
+
+def test_malformed_frames_follow_ordinary_retry_even_with_reset_enabled(reset_rs):
+    reset_rs.pipelines[0].queue.append(Frames(None, pair().depth))
+    reset_rs.pipelines[1].queue.append(pair())
+    backend = reset_camera()
+    try:
+        backend.start()
+        metrics = backend.startup_metrics
+        assert metrics["status"] == "ready" and metrics["attempt_count"] == 2
+        assert "missing_rgb" in metrics["attempts"][0]["reason"]
+        assert metrics["hardware_reset_count"] == reset_rs.requests == 0
+    finally:
+        backend.stop()
+    assert [pipeline.stops for pipeline in reset_rs.started] == [1, 1]
+
+
+@pytest.mark.parametrize("phase", ["settling", "reconnect"])
+def test_ctrl_c_cancels_reset_wait(reset_rs, tmp_path, monkeypatch, phase):
+    reset_rs.can_reconnect = False
+    backend = reset_camera(hardware_reset_settle_s=5 if phase == "settling" else 0,
+                           hardware_reset_reconnect_timeout_s=5)
+    monkeypatch.setattr(live_perception, "load_backend", lambda *_: backend)
+    monkeypatch.setattr(live_perception, "build_pipeline", lambda *_: pytest.fail("loaded models while camera was offline"))
+
+    def interrupt(_session):
+        event = reset_rs.submitted if phase == "settling" else reset_rs.probing
+        assert event.wait(2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(live_perception, "_LivePreview", lambda: SimpleNamespace(run=interrupt, close=lambda: None))
+    config = tmp_path / "perception.yaml"
+    config.write_text("{}\n")
+    assert live_perception.main(["--config", str(config), "--backend", "mock:camera",
+                                "--output", str(tmp_path), "--show"]) == 0
+    metrics = json.loads((tmp_path / "live_metrics.json").read_text())
+    startup = metrics["camera_startup"]
+    assert metrics["interrupted"] and startup["status"] == "cancelled" and startup["attempt_count"] == 1
+    assert startup["hardware_resets"][0]["submitted"] and not startup["hardware_resets"][0]["reconnected"]
+    first, = reset_rs.started
+    assert first.stops == 1
+
+
+def test_reset_requires_explicit_serial():
+    with pytest.raises(ValueError, match="requires an explicitly configured serial"):
+        reset_camera(serial=None)
+
+
+def test_camera_only_cli_reports_one_startup_and_releases_session(fake_rs, tmp_path, capsys):
+    config = tmp_path / "camera.yaml"
+    config.write_text(yaml.safe_dump({"live": {"camera": {"width": 8, "height": 6, "fps": 15,
+                                                         "startup_warmup_frames": 1}}}))
+    assert check_realsense_startup.main(["--config", str(config), "--serial", "two"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["camera_startup"]["status"] == "ready" and summary["fatal_error"] is None
+    assert not summary["camera_startup"]["hardware_reset_enabled"]
+    assert fake_rs.pipeline.started.serial == "two" and fake_rs.pipeline.stops == 1
 
 
 def test_d456_remaps_rgbd_and_uses_calibrated_color_rays(fake_rs, d456_intrinsics):

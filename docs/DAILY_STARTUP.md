@@ -98,22 +98,76 @@ bash scripts/start_live_policy.sh --help
 YAML 的 `live.camera`，可分别设置 `startup_warmup_frames`、`startup_frame_timeout_s`、
 `startup_attempts` 和 `startup_retry_delay_s`。20 ms 同步阈值继续用于可比较的时间戳。
 
-现场可先做四轮独立的纯感知启动，核对每轮是否处理满 60 帧，再做双终端 200 帧验收。
+Hardware Reset 默认关闭。要启用，在项目根目录执行下列命令打开现有感知 YAML。
 
 ```bash
 (
   set -e
-  for run in 1 2 3 4; do
-    printf '\nRealSense startup check %s/4\n' "$run"
-    bash scripts/start_live_policy.sh --mode perception --max-frames 60 --no-show --no-video
-    if [[ $run != 4 ]]; then sleep 2.5; fi
-  done
+  source configs/local/lab.env
+  "${EDITOR:-vi}" "$LIVE_CFG"
 )
 ```
 
-每轮检查输出目录的 `run.log` 和 `live_metrics.json`，确认 `RealSense startup attempt`
-有成功记录、`processed_frames` 为 60 且 `fatal_error` 为 `null`。如发生重试，查看
-前一次的 `rejected` 计数及超时原因。 [RealSense 帧校验与诊断说明](LIVE_PERCEPTION.md#direct-usb-realsense)
+在已有的 `live.camera` 映射中补齐或修改以下键，保留其余相机参数。通常启动脚本会
+用 `lab.env` 的 `CAMERA_SERIAL` 覆盖 YAML 中的序列号。
+
+```yaml
+live:
+  camera:
+    startup_hardware_reset: true
+    hardware_reset_max_attempts: 1
+    hardware_reset_settle_s: 5.0
+    hardware_reset_reconnect_timeout_s: 20.0
+```
+
+每轮启动只在一次 warm-up 超时且全程没有 SDK 帧组时考虑重置。脚本释放失败会话后
+按明确配置的序列号找到唯一设备。默认重置请求提交后先等 5 秒，再用最多 20 秒
+重新枚举。只有下一次 warm-up 通过才算恢复。重置也使用现有的启动尝试上限。提交失败
+或指定设备未重新出现时退出。启用该选项前，请确认这台相机可以中断采集。
+
+以下命令做 10 次独立相机启动测试。每轮为单独进程，只加载相机后端。普通失败会
+记录并继续下一轮，Ctrl+C 可结束验收。测试结束时会显示成功率和报告目录。
+
+```bash
+(
+  set -e -o pipefail
+  umask 077
+  source configs/local/lab.env
+  unset PYTHONPATH PYTHONHOME
+  source "$CONDA_SH"
+  conda activate "$CONDA_ENV"
+  unset PYTHONPATH PYTHONHOME
+  export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  mkdir -p -- "$LAB_ROOT/results"
+  report=$(mktemp -d "$LAB_ROOT/results/realsense-startup.XXXXXXXX")
+  printf '验收报告 %s\n' "$report"
+  passed=0
+  for run in {01..10}; do
+    status=0
+    "$CONDA_PREFIX/bin/python" scripts/check_realsense_startup.py \
+      --config "$LIVE_CFG" --serial "$CAMERA_SERIAL" \
+      > "$report/run-$run.json" 2> "$report/run-$run.log" || status=$?
+    if [[ $status == 0 ]]; then
+      passed=$((passed + 1))
+      outcome=PASS
+    elif [[ $status == 130 ]]; then
+      exit 130
+    else
+      outcome=FAIL
+    fi
+    printf 'Run %s %s (exit %s)\n' "$run" "$outcome" "$status" | tee -a "$report/summary.txt"
+    if [[ $run != 10 ]]; then sleep 2.5; fi
+  done
+  printf '成功率 %s/10 (%s%%)\n' "$passed" "$((passed * 10))" | tee -a "$report/summary.txt"
+)
+```
+
+`summary.txt` 汇总每轮结果。各轮 JSON 的 `camera_startup` 记录 `attempt_count`、
+`hardware_reset_count`、`hardware_resets` 和最终状态。日志分别写出 `Hardware reset requested`、
+`Camera reconnected` 和 `Camera ready`。最后跑完整双终端流程，在 Terminal A 运行
+`bash scripts/start_ros_reader.sh`，在 Terminal B 运行 `bash scripts/start_live_policy.sh --max-frames 200`。
+检查 `live_metrics.json` 的 `camera_startup.status` 为 `ready`、`processed_frames` 为 200、
+`fatal_error` 为 `null`，以及 ROS 和策略输出。 [RealSense 帧校验与诊断说明](LIVE_PERCEPTION.md#direct-usb-realsense)
 
 ## 结果与复现
 

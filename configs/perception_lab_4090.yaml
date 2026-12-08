@@ -69,4 +69,8 @@ live:
     startup_frame_timeout_s: 5.0
     startup_attempts: 3
     startup_retry_delay_s: 2.5
+    startup_hardware_reset: false
+    hardware_reset_max_attempts: 1
+    hardware_reset_settle_s: 5.0
+    hardware_reset_reconnect_timeout_s: 20.0
     frame_id: camera_color_optical_frame

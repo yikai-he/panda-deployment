@@ -90,9 +90,21 @@ skew gate applies in a shared SDK system or global domain, while device-local
 clocks rely on SDK frameset synchronization. Device-local time stays out of
 `timestamp_ns`. Host monotonic time records application receipt.
 
-Startup retry uses SDK session stop and reopen. A run that loses its camera
-after startup reports a timeout or disconnect and releases the session.
-[Lab startup checks](DAILY_STARTUP.md#realsense-启动验收) · [SDK pipeline behavior](https://github.com/realsenseai/librealsense/blob/v2.56.5/wrappers/python/pyrs_pipeline.cpp) · [Similar upstream startup report](https://github.com/realsenseai/librealsense/issues/15424)
+Ordinary startup retry stops and reopens the SDK session. The opt-in
+`live.camera.startup_hardware_reset` path applies when warm-up times out with
+only empty SDK polls and a startup attempt remains. It finds a unique device
+by the configured serial after releasing the session. The SDK invalidates the
+old handles when submitting the reset. A fresh query checks for the same serial
+after the settling interval. A new SDK session then validates RGB-D warm-up.
+After startup, a timeout or disconnect ends acquisition and releases the session.
+[Lab setup and startup checks](DAILY_STARTUP.md#realsense-启动验收) · [SDK reset contract](https://github.com/realsenseai/librealsense/blob/v2.56.5/include/librealsense2/h/rs_device.h#L72-L78) · [Similar upstream startup report](https://github.com/realsenseai/librealsense/issues/15424)
+
+`live_metrics.json` includes `camera_startup` for RealSense. It records the
+attempt count and outcomes, reset enablement, reset request count, whether each
+request was submitted, time spent settling and waiting for re-enumeration, and
+the corresponding warm-up outcome. `Camera ready` marks successful warm-up.
+Use `scripts/check_realsense_startup.py --config /path/to/perception.yaml --serial SERIAL`
+to run one check with a JSON report on stdout. Logs go to stderr.
 
 ## Diagnostic policy overlay
 

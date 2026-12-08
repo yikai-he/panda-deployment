@@ -318,6 +318,9 @@ def _run_live(
     }
     if video is not None:
         metrics["video"] = video
+    camera_startup = getattr(source.backend, "startup_metrics", None)
+    if camera_startup is not None:
+        metrics["camera_startup"] = camera_startup
     if policy is not None:
         metrics["policy"] = policy.metadata()
     return metrics

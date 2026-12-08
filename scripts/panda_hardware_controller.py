@@ -203,7 +203,9 @@ class Controller:
             check_motion_safety(self.sample, self.raw, self.limits)
         except (ValueError, RuntimeError) as exc:
             return str(exc)
-        return stationary_issue(self.sample.joint_velocities_rad_s)
+        if self.stop_gripper is None:
+            return stationary_issue(self.sample.joint_velocities_rad_s)
+        return None
 
     def arm(self):
         if self.status != "disarmed":
@@ -211,6 +213,14 @@ class Controller:
         issue = self._admission_issue()
         if issue is not None:
             return issue
+        if self.stop_gripper is not None:
+            try:
+                if not self.robot.poll_motion():
+                    return "backend_motion_active"
+            except Exception:
+                self.log.exception("Franky motion status check failed before task arm")
+                self.stop("backend_motion_check_failed")
+                return self.fault_reason
         self.armed_at_ns = time.time_ns()
         self.arm_until_ns = time.monotonic_ns() + ARM_WINDOW_NS
         self.arm_position = self.sample.ee_position_base_m
@@ -267,7 +277,8 @@ class Controller:
         if error > self.limits.max_step or (not updating and math.dist(self.arm_position, target) > self.limits.max_step):
             return self._rejected(command, "target_step_limit", error if math.isfinite(error) else None)
         try:
-            commanded, orientation = (commanded_pose(self.raw) if updating else planner_start(self.raw, self.sample))
+            commanded, orientation = (commanded_pose(self.raw) if updating
+                                      else planner_start(self.raw, self.sample, require_rest=not stream))
             if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
                 raise ValueError("target must hold the current commanded EE orientation")
             check_translation(actual, commanded, target, self.limits, allow_zero=stream)
@@ -320,17 +331,17 @@ class Controller:
             return
         try:
             actual = self.sample.ee_position_base_m
+            stream = self.stop_gripper is not None
             if self.status == "armed":
-                check_robot_interlocks(self.sample, self.raw, self.limits, active=True)
+                check_robot_interlocks(self.sample, self.raw, self.limits, active=not stream)
                 if math.dist(actual, self.arm_position) > self.limits.max_step:
                     self.stop("tracking_error_limit")
                 return
 
-            check_motion_safety(self.sample, self.raw, self.limits, active=True)
+            check_motion_safety(self.sample, self.raw, self.limits, active=not stream or not self.joined)
             start = self.start.ee_position_base_m
             target = self.command.target_ee_position_base_m
             error = math.dist(actual, target)
-            stream = self.stop_gripper is not None
             if (error > self.limits.max_step or (not stream and math.dist(actual, start) > self.limits.max_step)
                     or orientation_error(self.sample.ee_quaternion_base_xyzw, self.start.ee_quaternion_base_xyzw)
                     > ORIENTATION_TOLERANCE_RAD):

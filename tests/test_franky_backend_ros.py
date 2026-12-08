@@ -45,7 +45,9 @@ class FakeRobot:
         self.next_state_error = None
         self.move_error = None
         self.joint_speed = 0.0
+        self.command_velocity = 0.0
         self.settle_speed = 0.0
+        self.stop_settle_speed = 0.0
         self.stale_clock = False
         self.state_threads = set()
 
@@ -59,7 +61,8 @@ class FakeRobot:
             self.ms += 50
         pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, self.x, 0.125, 0.5, 1]
         return SimpleNamespace(
-            O_T_EE=pose, O_T_EE_c=pose.copy(), O_dP_EE_c=[0] * 6, O_ddP_EE_c=[0] * 6,
+            O_T_EE=pose, O_T_EE_c=pose.copy(), O_dP_EE_c=[self.command_velocity, 0, 0, 0, 0, 0],
+            O_ddP_EE_c=[0] * 6,
             q=[0] * 7, dq=[0, 0, self.joint_speed, 0, 0, 0, 0], robot_mode=SimpleNamespace(name="Move" if self.target else "Idle"),
             time=SimpleNamespace(to_msec=lambda: self.ms), current_errors=[],
             joint_contact=[0] * 7, cartesian_contact=[int(self.contact), 0, 0, 0, 0, 0],
@@ -71,7 +74,8 @@ class FakeRobot:
         if motion == "controlled_stop":
             self.controlled_stops += 1
             self.target = None
-            self.joint_speed = 0
+            self.joint_speed = self.stop_settle_speed
+            self.command_velocity = 0
             return
         if self.target is not None:
             assert self.stream
@@ -517,9 +521,27 @@ def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup
     assert robot.stops == 1 and len(robot.moves) == 1
 
 
+@pytest.mark.parametrize(("sdk_error", "reason", "status"), [
+    (None, "backend_motion_active", "disarmed"),
+    (RuntimeError("Franky failed"), "backend_motion_check_failed", "fault"),
+])
+def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reason, status):
+    robot = FakeRobot()
+    robot.poll_motion = Mock(return_value=False, side_effect=sdk_error)
+    limits = SimpleNamespace(contains=lambda _: True, state_age_ns=100_000_000, max_speed=0.005)
+    controller = hardware.Controller(None, robot, limits, Mock(), stop_gripper=lambda: (None, None))
+    controller.read()
+    controller.read()
+    assert controller.measurement.robot_mode == "Idle"
+    assert controller.arm() == reason
+    assert controller.status == status
+    robot.poll_motion.assert_called_once_with()
+    assert not robot.moves and not robot.controlled_stops
+
+
 @pytest.mark.parametrize("setup", ["task"], indirect=True)
-@pytest.mark.parametrize("end", ["budget", "local_stop", "stale_actions", "gripper_fault"])
-def test_task_updates_moving_arm_and_gripper_then_stops(setup, end):
+@pytest.mark.parametrize("end", ["budget", "local_stop", "stale_actions", "gripper_fault", "unconfirmed_stop", "sdk_refusal"])
+def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch):
     ros, robot, initial = setup
     ros.get_name = lambda: "/synthetic_controller"
     ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
@@ -545,18 +567,31 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end):
         wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
         assert not robot.moves and not commands
         robot.hold = True  # Never reach the arm target before the next update.
-        steps = "2" if end == "budget" else "3"
+        robot.joint_speed = 0.006
+        robot.command_velocity = 1e-5
+        if end == "unconfirmed_stop":
+            robot.stop_settle_speed = 0.006
+            monkeypatch.setattr(hardware, "STOP_WAIT_S", 0.1)
+        if end == "sdk_refusal":
+            robot.move_error = RuntimeError("SDK refused the initial velocity")
+        steps = "2" if end in ("budget", "unconfirmed_stop") else "3"
         assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
-        armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"))
+        armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
+                                      and state.measurement.joint_velocities_rad_s[2] == 0.006))
         first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
                               execute_xyz=True, task=True)
         first_receipt = publish_action_request(ros, first)
+        if end == "sdk_refusal":
+            assert not first_receipt["accepted"] and first_receipt["rejection_reason"] == "backend_apply_failed"
+            assert not commands and robot.controlled_stops == 1
+            fault = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
+            assert fault.fault_reason == "backend_apply_failed"
+            return
         assert first_receipt["accepted"] and first_receipt["target_rate_limited"]
         assert first_receipt["motion_completion"] == "not_reported"
         increment = 0.005 / (math.sqrt(3) * 8)
         assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
         wait(lambda: commands or None)
-        robot.joint_speed = 0.006  # An online change does not require the joints to be stationary.
         moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
                                       and state.measurement.robot_mode == "Move"))
         second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=[0, 1, 0, 1])
@@ -580,7 +615,8 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end):
         assert not matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
         assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested",
                                      stale_actions="xyz_action_sender_disconnected",
-                                     gripper_fault="robotiq_feedback_unavailable")[end]
+                                     gripper_fault="robotiq_feedback_unavailable",
+                                     unconfirmed_stop="controlled_stop_not_stationary")[end]
         assert result.status == ("stopped" if end in ("budget", "local_stop") else "failed")
         assert result.gripper_status == "stop_requested"
         assert [(c.rPR, c.rSP, c.rFR, c.rGTO) for _, c in commands] == [
@@ -592,6 +628,13 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end):
         if end == "budget":
             wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
                                   and state.sequence > moving.sequence))
+        elif end == "unconfirmed_stop":
+            fault = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
+            robot.joint_speed = 0
+            assert hardware.main(["xyz-access", "--authorize-task", "2", "20", "5"]) == 0
+            follow = wait(lambda: matching(ros, STATE, lambda state: state.sequence > fault.sequence and state.valid
+                                           and state.measurement.joint_velocities_rad_s[2] == 0))
+            assert follow.controller_status == "fault"
     finally:
         stop_feedback.set()
         driver.join(timeout=1)

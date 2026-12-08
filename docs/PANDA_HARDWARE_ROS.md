@@ -68,7 +68,7 @@ read -r -p 'Approved absolute EE target in Robot Base, XYZ (m): ' GOAL_X GOAL_Y 
 运动期间拒绝新的目标。指令有效期用于接纳，已接纳的单次动作由状态新鲜度、工作区、
 速度、姿态、接触、最大步长和运动超时持续监督。未使用连续指令续期。
 
-状态读取与运动许可分别判断。使能和提交会使用现有静止门槛
+状态读取与运动许可分别判断。单步模式的使能和提交使用静止门槛
 `max(|dq|) ≤ 0.005 rad/s`。若不满足，`not_stationary` 会报告对应的关节及实测值，
 状态可继续为 `valid: true`。收到已使能状态后仍未停稳的指令会被拒绝，并回到
 `disarmed`。SDK 结束后需再取得一个新鲜的 `Idle` 静止样本，才检查实际落点和位移；
@@ -328,6 +328,10 @@ read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
 /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access \
   --authorize-task 3 "$GRIPPER_SPEED" "$GRIPPER_FORCE"
 ```
+
+连续任务使能要求有效的 `Idle` 状态，并用 Franky 的非阻塞 `poll_motion()` 确认上个运动
+已经结束。提交首条指令前再次核对当前状态及运动限制。关节速度静止门槛用于受控停止后的
+确认。若上一任务未确认停止，故障保持锁存。
 
 首步从实测 TCP 起算，后续动作以最近接纳的绝对 TCP 目标为基准。先应用训练的 5 mm 尺度，
 再用 `合速度上限 ÷ √3 × 决策周期` 限制每次 XYZ 目标增量，超出部分丢弃。默认 8 Hz

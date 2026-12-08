@@ -201,10 +201,12 @@ def commanded_pose(raw):
     return tuple(pose[:3, 3].tolist()), orientation
 
 
-def planner_start(raw, measured):
+def planner_start(raw, measured, *, require_rest=True):
     position, orientation = commanded_pose(raw)
     if orientation_error(orientation, measured.ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
         raise RuntimeError("commanded and measured EE orientations disagree")
+    if not require_rest:
+        return position, orientation
     velocity = measured.commanded_cartesian_velocity_base
     acceleration = finite_vector(getattr(raw, "O_ddP_EE_c", None), 6, "O_ddP_EE_c")
     if (velocity is None or math.hypot(*velocity.linear_m_s) > 1e-6

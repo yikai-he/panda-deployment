@@ -9,9 +9,13 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 
+from .control_protocol import HARDWARE_STATE_TOPIC, RobotState, decode
+
 TOPIC = "/robot_cur_pose"
+TOPIC_TYPES = {TOPIC: "std_msgs/Float32MultiArray", HARDWARE_STATE_TOPIC: "std_msgs/String"}
 STATE_FILE = "latest.json"
 LOCK_FILE = "reader.lock"
 WIDTH_SCALE_M = 0.085
@@ -75,7 +79,7 @@ def read_snapshot(directory):
     """Read the latest ROS robot state snapshot."""
     state = json.loads(read_ipc_text(directory, STATE_FILE))
     if (not isinstance(state, dict) or state.get("schema_version") != 1
-            or state.get("source") != "ros1" or state.get("topic") != TOPIC
+            or state.get("source") != "ros1" or state.get("topic") not in (TOPIC, HARDWARE_STATE_TOPIC)
             or state.get("reader_status") not in ("waiting", "receiving", "disconnected", "stopped")
             or not isinstance(state.get("session_id"), str) or not state["session_id"]):
         raise ValueError("invalid ROS1 state snapshot header")
@@ -91,7 +95,18 @@ def read_snapshot(directory):
     if error is not None and not isinstance(error, str):
         raise ValueError("invalid ROS1 message error")
     pose = state.get("raw_pose7")
-    if pose is not None:
+    if state["topic"] == HARDWARE_STATE_TOPIC:
+        if pose is not None or "controller_state" not in state:
+            raise ValueError("invalid hardware ROS1 snapshot fields")
+        controller = state["controller_state"]
+        if controller is not None:
+            try:
+                RobotState.from_payload(controller)
+            except TypeError as exc:
+                raise ValueError("invalid hardware ROS1 snapshot state") from exc
+        elif sequence and error is None:
+            raise ValueError("hardware ROS1 snapshot is missing its controller state")
+    elif pose is not None:
         state["raw_pose7"] = parse_pose7(pose)
     elif sequence and error is None:
         raise ValueError("ROS1 snapshot is missing its pose")
@@ -131,19 +146,26 @@ def read_snapshot(directory):
 class LatestStateWriter:
     """One writer per private run directory, with atomic latest-only snapshots."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, topic=TOPIC):
+        if topic not in TOPIC_TYPES:
+            raise ValueError(f"unsupported robot state topic: {topic}")
         self.directory = Path(directory)
         self.mutex = threading.Lock()
         self.lock_fd = None
         self.first_ns = None
         self.state = {
-            "schema_version": 1, "source": "ros1", "topic": TOPIC,
+            "schema_version": 1, "source": "ros1", "topic": topic,
             "session_id": uuid.uuid4().hex, "reader_status": "waiting", "sequence": 0,
             "received_monotonic_ns": None, "raw_pose7": None, "message_error": None,
             "valid_messages": 0, "invalid_messages": 0, "continuity": 0,
             "receive_hz": None, "mean_interval_ms": None, "min_interval_ms": None,
             "max_interval_ms": None,
         }
+        if topic == HARDWARE_STATE_TOPIC:
+            self.state["controller_state"] = None
+        self.controller_id = None
+        self.controller_sequence = 0
+        self.retired_controllers = set()
 
     def __enter__(self):
         private_directory(self.directory)
@@ -167,6 +189,21 @@ class LatestStateWriter:
     def _publish(self):
         write_ipc_text(self.directory, STATE_FILE, json.dumps(self.state, allow_nan=False, separators=(",", ":")))
 
+    def _controller_state(self, wire):
+        controller = decode(wire)
+        if not isinstance(controller, RobotState):
+            raise ValueError("expected a robot_state message")
+        if controller.session_id in self.retired_controllers:
+            raise ValueError("retired hardware controller session")
+        if controller.session_id == self.controller_id:
+            if controller.sequence <= self.controller_sequence:
+                raise ValueError("duplicate or out-of-order hardware state")
+        elif self.controller_id is not None:
+            self.retired_controllers.add(self.controller_id)
+            self.state["continuity"] += 1
+        self.controller_id, self.controller_sequence = controller.session_id, controller.sequence
+        return asdict(controller)
+
     def receive(self, values):
         with self.mutex:
             if self.lock_fd is None:
@@ -188,9 +225,17 @@ class LatestStateWriter:
                 )
             pose = None
             error = None
+            if state["topic"] == HARDWARE_STATE_TOPIC:
+                state["controller_state"] = None
             try:
-                pose = parse_pose7(values)
-                gripper_ratio(pose[6])
+                if state["topic"] == TOPIC:
+                    pose = parse_pose7(values)
+                    gripper_ratio(pose[6])
+                else:
+                    controller = self._controller_state(values)
+                    state["controller_state"] = controller
+                    if not controller["valid"]:
+                        raise ValueError("hardware controller reported invalid measurements")
             except (ValueError, OverflowError, RecursionError) as exc:
                 error = str(exc)
                 state["continuity"] += 1

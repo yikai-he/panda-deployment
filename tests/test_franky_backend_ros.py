@@ -15,7 +15,7 @@ from panda_deployment.control_protocol import CommandReceipt, MotionResult, Robo
 from panda_deployment.franky_motion import Limits
 from scripts import panda_hardware_controller as hardware
 from scripts.panda_hardware_controller import (
-    ARM, COMMAND, RECEIPT, RESULT, STATE, STOP, require_loopback, run_controller, send_target,
+    ARM, COMMAND, RECEIPT, RESULT, STATE, STOP, check_ros_transport, run_controller, send_target,
 )
 
 
@@ -87,11 +87,13 @@ class FakeRos:
         self.closed = False
         self.warnings = []
         self.subscriptions = []
+        self.publishers = []
 
     def resolve_name(self, name):
         return name
 
     def Publisher(self, name, typ, queue_size):
+        self.publishers.append(name)
         def publish(data):
             if name in self.subscribers:
                 self.subscribers[name](SimpleNamespace(data=data))
@@ -140,8 +142,9 @@ def matching(ros, topic, predicate):
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch, request):
-    if hasattr(request, "param"):
-        monkeypatch.setattr(hardware, "ARM_WINDOW_NS", request.param)
+    param = getattr(request, "param", None)
+    if isinstance(param, int):
+        monkeypatch.setattr(hardware, "ARM_WINDOW_NS", param)
     path = tmp_path / "synthetic.json"
     path.write_text(json.dumps({
         "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.02,
@@ -160,7 +163,7 @@ def setup(tmp_path, monkeypatch, request):
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits)
+                           sdk, robot, limits, state_only=param == "state-only")
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -260,11 +263,23 @@ def test_fake_ros_stop_fault_and_shutdown_cancel_one_motion(setup, event):
 
 def test_loopback_only_hardware_transport():
     env = {"ROS_MASTER_URI": "http://127.0.0.1:11331", "ROS_IP": "127.0.0.1"}
-    require_loopback(env)
+    check_ros_transport(env)
     with pytest.raises(ValueError, match="loopback"):
-        require_loopback(dict(env, ROS_IP="invalid"))
+        check_ros_transport(dict(env, ROS_IP="invalid"))
     with pytest.raises(ValueError, match="loopback"):
-        require_loopback(dict(env, ROS_HOSTNAME="localhost"))
+        check_ros_transport(dict(env, ROS_HOSTNAME="localhost"))
+    network = {"ROS_MASTER_URI": "http://192.0.2.10:11331", "ROS_IP": "192.0.2.10"}
+    check_ros_transport(network, state_only=True)
+    with pytest.raises(ValueError, match="loopback"):
+        check_ros_transport(network)
+
+
+@pytest.mark.parametrize("setup", ["state-only"], indirect=True)
+def test_network_state_only_registers_no_motion_interfaces(setup):
+    ros, robot, initial = setup
+    wait(lambda: matching(ros, STATE, lambda state: state.sequence > initial.sequence and state.valid))
+    assert ros.publishers == [STATE] and not ros.services and not ros.subscriptions
+    assert not robot.moves and robot.stops == 0
 
 
 def test_hardware_rejects_expired_and_outside_workspace_without_submitting(setup):
@@ -463,11 +478,13 @@ def test_protocol_rejects_ambiguous_envelope_and_invalid_state():
         RobotState("test", 1, 1, "disarmed", True)
 
 
-def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["local", "state-only"])
+def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, monkeypatch, mode):
     root = Path(hardware.__file__).resolve().parents[1]
     assert [path.name for path in (root / "launch").glob("*.launch")] == ["panda_hardware_controller.launch"]
     launch = ElementTree.parse(root / "launch/panda_hardware_controller.launch").getroot()
     assert launch.find("arg[@name='confirm_fci_and_collision_settings']").get("default") == "false"
+    assert launch.find("arg[@name='ros_mode']").get("default") == "local"
     node = launch.find("node")
     assert node.get("pkg") == ElementTree.parse(root / "package.xml").findtext("name")
     assert node.get("type") == Path(hardware.__file__).name and node.get("launch-prefix") == "/usr/bin/python3 -B"
@@ -479,7 +496,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     monkeypatch.setitem(sys.modules, "rospy", ros)
     monkeypatch.setitem(sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
     monkeypatch.setitem(sys.modules, "std_srvs.srv", SimpleNamespace(Trigger=object, TriggerResponse=object))
-    monkeypatch.setattr(hardware, "require_loopback", Mock())
+    monkeypatch.setattr(hardware, "check_ros_transport", Mock())
     load = Mock(return_value=object())
     monkeypatch.setattr(Limits, "load", load)
     connect = Mock(return_value=(object(), object()))
@@ -488,7 +505,8 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     monkeypatch.setattr(hardware, "run_controller", run)
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
     path = tmp_path / "approved limits.json"
-    argv = ["serve", "--limits", str(path), "__name:=panda_hardware_controller", "__log:=synthetic.log"]
+    argv = ["serve", "--limits", str(path), "--ros-mode", mode,
+            "__name:=panda_hardware_controller", "__log:=synthetic.log"]
     with pytest.raises(SystemExit) as missing:
         hardware.main(argv)
     assert missing.value.code == 2
@@ -496,5 +514,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     assert hardware.main([*argv, "--confirm-fci-and-collision-settings"]) == 0
     load.assert_called_once_with(path)
     connect.assert_called_once_with(load.return_value, "mock-address")
-    run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value)
+    hardware.check_ros_transport.assert_called_once_with(state_only=mode == "state-only")
+    run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
+                                state_only=mode == "state-only")
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

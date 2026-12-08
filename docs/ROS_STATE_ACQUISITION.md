@@ -74,6 +74,12 @@ ROS 状态到本机的接收年龄，以及两者接收时间差的绝对值。�
 
 ## 实验室部署
 
+双机只读模式下，设置 `ROS_STATE_TOPIC="/panda_hardware/state"` 让同一个 Reader 消费
+`std_msgs/String` 中的版本化 `RobotState`。快照保留完整 `controller_state`、控制器会话和序号，
+旧协议的 `raw_pose7` 留空。Reader 用 4090 的本机单调时钟判断接收新鲜度，控制端时间随样本保留。
+缺少夹爪宽度时，Policy 记录 `robot_gripper_unavailable`，感知与遥测仍可运行。
+[双机启动与验收](PANDA_HARDWARE_ROS.md#双机只读状态验收)
+
 两个启动入口共用 `configs/local/lab.env` 中的固定私有目录。Reader 以前台
 进程运行，正常停止和重启均沿用同一 IPC 地址。首次设置、日常命令、输出目录
 和故障排查见 [日常启动](DAILY_STARTUP.md)。

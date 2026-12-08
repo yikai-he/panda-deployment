@@ -7,6 +7,7 @@ from typing import Optional, Tuple
 
 SCHEMA_VERSION = 1
 ROBOT_BASE = "robot_base"
+HARDWARE_STATE_TOPIC = "/panda_hardware/state"
 POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
 CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
@@ -98,6 +99,15 @@ class RobotState:
     measurement: Optional[RobotMeasurement] = None
     fault_reason: Optional[str] = None
     frame_id: str = ROBOT_BASE
+
+    @classmethod
+    def from_payload(cls, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("robot state payload must be an object")
+        fields = payload.copy()
+        if fields.get("measurement") is not None:
+            fields["measurement"] = RobotMeasurement(**fields["measurement"])
+        return cls(**fields)
 
     def __post_init__(self):
         check_header(self.session_id, self.sequence, self.timestamp_ns, self.frame_id)
@@ -218,10 +228,7 @@ def decode(text):
     payload = envelope["payload"]
     try:
         if envelope["kind"] == "robot_state":
-            measurement = payload.get("measurement")
-            if measurement is not None:
-                payload["measurement"] = RobotMeasurement(**measurement)
-            return RobotState(**payload)
+            return RobotState.from_payload(payload)
         if envelope["kind"] == "robot_command":
             return RobotCommand(**payload)
         if envelope["kind"] == "command_receipt":

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Local ROS1 endpoint for supervised Franky one-shot Cartesian translations."""
+"""Franky ROS1 endpoint for local one-shot motion or network state only."""
 
 import argparse
+import ipaddress
 import logging
 import math
 import os
@@ -16,7 +17,8 @@ from urllib.parse import urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import (
-    CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode, finite_vector,
+    HARDWARE_STATE_TOPIC, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
+    finite_vector,
 )
 from panda_deployment.franky_motion import (
     Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_motion_safety, check_robot_interlocks,
@@ -27,7 +29,7 @@ from panda_deployment.franky_readonly import FrankyReadOnlyBackend
 
 
 NAMESPACE = "/panda_hardware"
-STATE = NAMESPACE + "/state"
+STATE = HARDWARE_STATE_TOPIC
 COMMAND = NAMESPACE + "/command"
 RECEIPT = NAMESPACE + "/receipt"
 RESULT = NAMESPACE + "/result"
@@ -38,12 +40,20 @@ COMMAND_TTL_NS = 1_000_000_000
 SEND_WAIT_S = 3.0
 
 
-def require_loopback(environ=None):
+def check_ros_transport(environ=None, *, state_only=False):
     environ = os.environ if environ is None else environ
     master = urlparse(environ.get("ROS_MASTER_URI", ""))
-    if (master.scheme != "http" or master.hostname != "127.0.0.1" or not master.port
-            or environ.get("ROS_IP") != "127.0.0.1" or environ.get("ROS_HOSTNAME")
-            or environ.get("ROS_IPV6") == "on"):
+    ros_ip = environ.get("ROS_IP", "")
+    ipv4 = not environ.get("ROS_HOSTNAME") and environ.get("ROS_IPV6") != "on"
+    if state_only:
+        if not (ipv4 and master.scheme == "http" and master.port and not master.username
+                and master.path in ("", "/") and not master.query and not master.fragment):
+            raise ValueError("state-only mode needs an HTTP IPv4 ROS Master and ROS_HOSTNAME unset")
+        for value in (master.hostname, ros_ip):
+            address = ipaddress.IPv4Address(value)
+            if address.is_unspecified or address.is_multicast or address.is_reserved:
+                raise ValueError("ROS Master and ROS_IP must be unicast IPv4 addresses")
+    elif not (ipv4 and master.scheme == "http" and master.hostname == ros_ip == "127.0.0.1" and master.port):
         raise ValueError("use an isolated IPv4 loopback ROS master and ROS_IP=127.0.0.1 with ROS_HOSTNAME unset")
 
 
@@ -281,7 +291,7 @@ class Controller:
             self._finish("stopped", "stop_requested")
 
 
-def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits):
+def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *, state_only=False):
     check_names(ros)
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
@@ -293,12 +303,16 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
 
     try:
         publishers = []
-        for name in (STATE, RECEIPT, RESULT):
+        for name in ((STATE,) if state_only else (STATE, RECEIPT, RESULT)):
             publisher = ros.Publisher(name, string_type, queue_size=1 if name == STATE else 8)
             publishers.append(publisher)
             resources.append(publisher.unregister)
-        state_pub, receipt_pub, result_pub = publishers
-        controller = Controller(sdk, robot, limits, lambda result: result_pub.publish(encode(result)))
+        state_pub = publishers[0]
+        publish_result = None
+        if not state_only:
+            _, receipt_pub, result_pub = publishers
+            publish_result = lambda result: result_pub.publish(encode(result))
+        controller = Controller(sdk, robot, limits, publish_result)
 
         def request_arm(_):
             if controller.status != "disarmed" or interrupted():
@@ -311,18 +325,19 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             return trigger_response(True, "stop requested; check state and motion result")
 
         ros.on_shutdown(shutdown.set)
-        resources.append(ros.Subscriber(
-            COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
-        ).unregister)
-        for name, handler in ((ARM, request_arm), (STOP, request_stop)):
-            resources.append(ros.Service(name, trigger_type, handler).shutdown)
+        if not state_only:
+            resources.append(ros.Subscriber(
+                COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
+            ).unregister)
+            for name, handler in ((ARM, request_arm), (STOP, request_stop)):
+                resources.append(ros.Service(name, trigger_type, handler).shutdown)
         while not shutdown.is_set() and not ros.is_shutdown():
             if stop.is_set():
                 controller.stop()
                 arm.clear()
                 stop.clear()
             controller.read()
-            if not interrupted():
+            if not state_only and not interrupted():
                 controller.supervise()
                 if arm.is_set():
                     arm.clear()
@@ -416,6 +431,7 @@ def main(argv=None):
     serve = modes.add_parser("serve")
     serve.add_argument("--limits", required=True, type=Path)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
+    serve.add_argument("--ros-mode", choices=("local", "state-only"), default="local")
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
     send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
@@ -425,7 +441,8 @@ def main(argv=None):
     )):
         parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
-        require_loopback()
+        state_only = args.mode == "serve" and args.ros_mode == "state-only"
+        check_ros_transport(state_only=state_only)
         import rospy
         from std_msgs.msg import String
 
@@ -441,7 +458,7 @@ def main(argv=None):
             if not address:
                 raise ValueError("set PANDA_ROBOT_ADDRESS locally")
             sdk, robot = open_robot(limits, address)
-            run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits)
+            run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits, state_only=state_only)
         else:
             request_arm = None
             if args.arm:

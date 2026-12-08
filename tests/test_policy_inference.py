@@ -297,6 +297,38 @@ def test_ros_policy_gates_receive_age_skew_invalid_width_and_reader_restart(diag
     assert len(ros["reader_sessions"]) == 2
 
 
+def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(diagnostic_policy):
+    import time
+
+    from panda_deployment.control_protocol import HARDWARE_STATE_TOPIC, RobotMeasurement, RobotState, encode
+    from panda_deployment.robot_state import LatestStateWriter, read_snapshot
+
+    ipc = robot_config(diagnostic_policy)
+    diagnostic_policy.config["robot_state"]["topic"] = HARDWARE_STATE_TOPIC
+    diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
+    session = PolicySession(diagnostic_policy.path, live=True)
+    measured = RobotMeasurement(1, (0.25, 0.125, 0.5), (0, 0, 0, 1), (0,) * 7, (0,) * 7,
+                                (0,) * 6, None, robot_mode="Idle")
+    state = RobotState("controller-a", 2, 1, "disarmed", True, measured)
+    with LatestStateWriter(ipc, topic=HARDWARE_STATE_TOPIC) as writer:
+        writer.receive(encode(state))
+        frame, pose = pair()
+        result = session.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
+        assert result["execution_mode"] == "inference_only" and result["action"] is None
+        assert result["failure_code"] == "robot_gripper_unavailable" and not diagnostic_policy.calls
+        robot = result["robot_state"]
+        assert robot["ee_position_base_m"] == [0.25, 0.125, 0.5] and robot["controller_status"] == "disarmed"
+        assert robot["gripper_width_m"] is None and robot["raw_pose7"] is None
+
+        writer.receive(encode(replace(state, sequence=1)))
+        assert "out-of-order" in read_snapshot(ipc)["message_error"]
+        writer.receive(encode(replace(state, session_id="controller-b", sequence=1)))
+        switched = read_snapshot(ipc)
+        assert switched["continuity"] == 2 and switched["controller_state"]["session_id"] == "controller-b"
+        writer.receive(encode(replace(state, sequence=3)))
+        assert "retired" in read_snapshot(ipc)["message_error"]
+
+
 def test_ros_state_proxy_requires_opt_in_and_is_rejected_for_replay(diagnostic_policy):
     import time
 

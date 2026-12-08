@@ -111,14 +111,15 @@ fi
 video_fps=${fps_override:-${VIDEO_FPS:-20}}
 
 run_dir=$("$python_bin" - "$mode" "$LIVE_CFG" "$FOUNDATIONPOSE_REPO" "${POLICY_CFG:-}" \
-    "${ROS_STATE_DIR:-}" "$LAB_ROOT/results" "$CAMERA_SERIAL" "$video_fps" "$camera" "$d455_policy_cfg" <<'PY'
+    "${ROS_STATE_DIR:-}" "$LAB_ROOT/results" "$CAMERA_SERIAL" "$video_fps" "$camera" "$d455_policy_cfg" \
+    "${ROS_STATE_TOPIC:-}" <<'PY'
 import math
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-mode, live_file, expected_fp, manual_file, ipc, results, serial, fps, camera, d455_policy = sys.argv[1:]
+mode, live_file, expected_fp, manual_file, ipc, results, serial, fps, camera, d455_policy, ros_topic = sys.argv[1:]
 sys.path.insert(0, str(Path.cwd() / "src"))
 
 try:
@@ -176,12 +177,16 @@ try:
             if state["source"] != "ros1" or state["tcp_reference"] != "ee_proxy":
                 raise ValueError(f"{template} must use ros1 and an explicit ee_proxy")
             state["ipc_directory"] = ipc
+            if ros_topic:
+                state["topic"] = ros_topic
             policy["robot_state"] = state
             # Use the local clock for this startup probe; live sampling uses camera receive times.
             row, _ = RosPolicyState(state, Path.cwd(), inputs.world_from_base).sample(time.monotonic_ns())
-            if row["failure_code"]:
+            if row["failure_code"] == "robot_gripper_unavailable":
+                print(f"Live startup: {row['failure_reason']}; action output stays unavailable", file=sys.stderr)
+            elif row["failure_code"]:
                 raise ValueError(f"ROS Reader not ready ({row['failure_code']}): {row['failure_reason']}. "
-                                 "Check scripts/start_ros_reader.sh and wait for fresh /robot_cur_pose samples.")
+                                 "Check scripts/start_ros_reader.sh and wait for fresh state samples.")
 
     root = Path(results)
     root.mkdir(parents=True, exist_ok=True)

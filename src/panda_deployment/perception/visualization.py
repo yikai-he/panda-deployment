@@ -228,7 +228,8 @@ def draw_live_pose_view(
             raw = state["raw_pose7"]
             age = state["robot_state_age_ms"]
             width_m, ratio = state["gripper_width_m"], state["gripper_opening_ratio"]
-            xyz = "--" if raw is None else " ".join(f"{value:+.3f}" for value in raw[:3])
+            ee = state.get("ee_position_base_m") if raw is None else raw[:3]
+            xyz = "--" if ee is None else " ".join(f"{value:+.3f}" for value in ee)
             width_text = "--" if width_m is None else f"{width_m:.3f} m"
             ratio_text = "--" if ratio is None else f"{ratio:.3f}"
             age_text = "--" if age is None else f"{age:.1f} ms"

@@ -2,7 +2,8 @@
 
 适用于实验室 GPU 主机上已安装 ROS1 Noetic 和 `metaworld`、已有模型与验收配置的
 `panda-deployment` 工作副本。ROS、手动状态和纯感知模式均为
-`inference_only`。ROS Reader 只订阅 `/robot_cur_pose`。
+`inference_only`。ROS Reader 默认订阅 `/robot_cur_pose`。双机读取自有 Controller 时设置
+`ROS_STATE_TOPIC="/panda_hardware/state"`。 [双机只读验收](PANDA_HARDWARE_ROS.md#双机只读状态验收)
 
 ## 首次配置
 

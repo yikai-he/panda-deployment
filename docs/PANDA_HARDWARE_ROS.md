@@ -8,12 +8,12 @@ Robot Base 下的绝对 EE 平移。完成后保留连接并回到 `disarmed`。
 [Franky 版本与构造行为](FRANKY_READONLY.md)
 · [libfranka 0.9.2 Stop API](https://github.com/frankarobotics/libfranka/blob/0.9.2/include/franka/robot.h#L651-L659)
 
-## 启动
+## 本机模式
 
 由现场负责人交接独占 FCI，核对工作区、整臂扫掠净空和物理停止装置，并确认当前各轴、
 各工况的碰撞阈值可以用本机配置里的两个标量原样重设。连接会构造 `franky.Robot`，
 因此只有完成这项核对后才启动硬件节点。沿用经过批准的手动运动私有 JSON，包含工作区、
-`max_step_m`、扭矩和力阈值。ROS1 端点位于独立的本机 Master，全部命令在控制电脑执行。
+`max_step_m`、扭矩和力阈值。本机模式使用独立的回环 Master，全部运动命令在控制电脑执行。
 这个隔离用于避免实验室其他 ROS 流量，仍须控制本机进程的访问。
 [私有配置说明](PANDA_FIRST_MOVE.md#手动笛卡尔平移)
 
@@ -87,3 +87,60 @@ rosservice call /panda_hardware/stop '{}'
 
 也可以用节点终端的 Ctrl+C 请求关闭。软件停止结果依赖 SDK 和通信，由现场人员确认实际
 停止；通信或原生 SDK 阻塞时使用现场物理停止装置。退出后交回 FCI 控制权。
+
+## 双机只读状态验收
+
+使用只允许 OptiPlex 和 4090 互通的实验室授权网段或受控 VPN，并限制两台机器的 ROS
+访问。标准 ROS1 不提供节点身份鉴别，Master 发现端口和节点间直连的 TCP 端口都要在
+授权链路上可达。先正常退出本机模式，确认 FCI 已交接，再启动同一个 Launch 的
+`state-only` 模式。该模式只发布 `/panda_hardware/state`，退出使用控制电脑上的 Ctrl+C。
+[ROS1 访问控制说明](https://roscon.ros.org/2017/presentations/ROSCon%202017%20SecureROS.pdf#page=2)
+
+**OptiPlex** 在项目根目录执行。继续使用本机已有的 `PANDA_ROBOT_ADDRESS` 和现场批准的
+私有 JSON，填入 OptiPlex 在授权链路上的 IPv4。
+
+```bash
+source /opt/ros/noetic/setup.bash
+read -r -p 'OptiPlex 的授权 IPv4: ' ROS_IP
+export ROS_IP ROS_MASTER_URI="http://${ROS_IP}:11331"
+unset ROS_HOSTNAME ROS_IPV6
+export ROS_PACKAGE_PATH="$PWD${ROS_PACKAGE_PATH:+:$ROS_PACKAGE_PATH}"
+roslaunch panda_deployment panda_hardware_controller.launch \
+  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  confirm_fci_and_collision_settings:=true ros_mode:=state-only
+```
+
+**4090** 在现有 `configs/local/lab.env` 中更新以下三项，保留 `ROS_SETUP`、`ROS_STATE_DIR`
+及感知配置。使用双方在同一授权链路上的 IPv4。
+
+```bash
+ROS_MASTER_URI="http://<OptiPlex_IP>:11331"
+ROS_IP="<4090_IP>"
+ROS_STATE_TOPIC="/panda_hardware/state"
+```
+
+在一个终端启动 Reader，在另一个终端检查快照。
+
+```bash
+bash scripts/start_ros_reader.sh
+```
+
+```bash
+(
+  source configs/local/lab.env
+  /usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" --inspect
+)
+```
+
+先后检查两次，确认 `reader_status` 为 `receiving`、`controller_state.valid` 为 `true`、
+`controller_status` 为 `disarmed`、`robot_mode` 为 `Idle`，且同一控制器会话的 `sequence`
+在递增。可在加载同一 ROS 设置的终端用 `rosnode info /panda_hardware_controller` 核对
+该节点的通信接口，再用 `rostopic hz /panda_hardware/state` 观察接收频率。
+
+```bash
+bash scripts/start_live_policy.sh --mode ros --max-frames 200
+```
+
+此时感知可运行，Policy 保持 `inference_only`。现有硬件 Controller 的 `gripper_width_m`
+为 `null`，相关诊断会给出 `robot_gripper_unavailable` 和 `action: null`。恢复本机运动验收时，
+先退出双机 Launch，再使用上面的回环环境和默认 `ros_mode:=local`。

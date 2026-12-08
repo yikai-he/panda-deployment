@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from panda_deployment.control_protocol import HARDWARE_STATE_TOPIC, RobotMeasurement, RobotState, encode
 from panda_deployment.robot_state import read_snapshot
 
 
@@ -126,7 +127,10 @@ raise SystemExit(int(os.getenv('MOCK_LIVE_EXIT', '0')))
     ros = tmp_path / "ros"
     (ros / "std_msgs").mkdir(parents=True)
     (ros / "std_msgs" / "__init__.py").touch()
-    (ros / "std_msgs" / "msg.py").write_text("class Float32MultiArray:\n    _type = 'std_msgs/Float32MultiArray'\n")
+    (ros / "std_msgs" / "msg.py").write_text(
+        "class Float32MultiArray:\n    _type = 'std_msgs/Float32MultiArray'\n"
+        "class String:\n    _type = 'std_msgs/String'\n"
+    )
     (ros / "rosgraph.py").write_text("""
 import os
 from pathlib import Path
@@ -143,9 +147,12 @@ class Master:
         mode = flag.read_text() if flag.exists() else 'ok'
         if mode == 'down':
             raise ConnectionRefusedError('mock Master unavailable')
+        if mode == 'hardware':
+            return [['/panda_hardware/state', 'std_msgs/String']]
         return [['/robot_cur_pose', 'std_msgs/Float32MultiArray' if mode == 'ok' else 'std_msgs/String']]
 """)
     (ros / "rospy.py").write_text("""
+import json
 import os
 import signal
 import threading
@@ -165,16 +172,24 @@ def is_shutdown():
 
 class Subscriber:
     def __init__(self, topic, msg_type, callback, queue_size):
-        assert topic == '/robot_cur_pose' and msg_type._type == 'std_msgs/Float32MultiArray'
+        assert (topic, msg_type._type) in (('/robot_cur_pose', 'std_msgs/Float32MultiArray'),
+                                          ('/panda_hardware/state', 'std_msgs/String'))
         assert queue_size == 1
+        self.hardware = topic == '/panda_hardware/state'
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.publish, args=(callback,), daemon=True)
         self.thread.start()
 
     def publish(self, callback):
+        packet = json.loads(Path(__file__).with_name('hardware_state').read_text()) if self.hardware else None
         while not self.stop.wait(0.01):
             if not Path(__file__).with_name('pause').exists():
-                callback(SimpleNamespace(data=[0.42, -0.03, 0.31, 0, 0, 1.25, 0.07]))
+                if packet is not None:
+                    packet['payload']['sequence'] += 1
+                    data = json.dumps(packet)
+                else:
+                    data = [0.42, -0.03, 0.31, 0, 0, 1.25, 0.07]
+                callback(SimpleNamespace(data=data))
 
     def get_num_connections(self):
         return 1
@@ -498,6 +513,25 @@ def test_ros_mode_duplicate_stale_stop_and_restart(lab):
         reader.communicate(timeout=5)
         exited = run(lab, "live")
         assert exited.returncode == 1 and "reader status is exited" in exited.stderr
+
+
+def test_hardware_reader_starts_diagnostics_without_gripper_width(lab):
+    with lab.config.open("a") as env:
+        env.write(f"ROS_STATE_TOPIC={HARDWARE_STATE_TOPIC}\n")
+    (lab.ros / "master").write_text("hardware")
+    measured = RobotMeasurement(1, (0.25, 0.125, 0.5), (0, 0, 0, 1), (0,) * 7, (0,) * 7,
+                                (0,) * 6, None, robot_mode="Idle")
+    (lab.ros / "hardware_state").write_text(encode(RobotState("test", 1, 1, "disarmed", True, measured)))
+    with foreground(lab, "reader"):
+        wait_for(lambda: read_snapshot(lab.ipc)["controller_state"])
+        snapshot = read_snapshot(lab.ipc)
+        assert snapshot["topic"] == HARDWARE_STATE_TOPIC and snapshot["raw_pose7"] is None
+        assert snapshot["controller_state"]["measurement"]["gripper_width_m"] is None
+        started = run(lab, "live", "--mode", "ros", "--max-frames", "2")
+        output, _ = result_directory(started)
+        assert "does not report gripper width" in started.stderr
+        config = yaml.safe_load((output / "policy_config.yaml").read_text())
+        assert config["robot_state"]["topic"] == HARDWARE_STATE_TOPIC
 
 
 def test_live_propagates_exit_and_flushes_on_ctrl_c(lab):

@@ -12,7 +12,7 @@ import yaml
 from .perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from .perception.transforms import compose, rotation_xyzw, transform_point, validate_transform
 from .policy import TASK, CubePolicy, checked_action, checked_observation
-from .robot_state import TOPIC, gripper_ratio, read_snapshot
+from .robot_state import HARDWARE_STATE_TOPIC, TOPIC, gripper_ratio, read_snapshot
 
 
 def _position(value, name: str) -> np.ndarray:
@@ -100,6 +100,10 @@ class RosPolicyState:
         if not isinstance(config["ipc_directory"], str) or not config["ipc_directory"].strip():
             raise ValueError("robot_state.ipc_directory must name a private local directory")
         self.directory = (config_dir / Path(config["ipc_directory"]).expanduser()).resolve()
+        self.topic = config.get("topic", TOPIC)
+        if self.topic not in (TOPIC, HARDWARE_STATE_TOPIC):
+            raise ValueError(f"unsupported robot state topic: {self.topic}")
+        self.gripper_source = "controller_reported_width" if self.topic == HARDWARE_STATE_TOPIC else "controller_reported_estimate"
         self.max_age_s = _positive_seconds(config["max_age_s"], "robot_state.max_age_s")
         self.max_skew_s = _positive_seconds(config["max_receive_skew_s"], "robot_state.max_receive_skew_s")
         self.world_from_base = world_from_base
@@ -113,10 +117,10 @@ class RosPolicyState:
         self.age_total_ms = self.age_max_ms = 0.0
 
     def settings(self) -> dict:
-        return {"source": "ros1", "topic": TOPIC, "ipc_directory": str(self.directory),
+        return {"source": "ros1", "topic": self.topic, "ipc_directory": str(self.directory),
                 "frame": "robot_base", "frame_validation_status": "unverified",
                 "tcp_reference": self.tcp_reference, "tcp_validation_status": "unverified",
-                "gripper_width_source": "controller_reported_estimate",
+                "gripper_width_source": self.gripper_source,
                 "max_age_s": self.max_age_s, "max_receive_skew_s": self.max_skew_s}
 
     def metrics(self) -> dict:
@@ -136,7 +140,7 @@ class RosPolicyState:
     def sample(self, perception_ns: int | None) -> tuple[dict, str | None]:
         row = {"frame": "robot_base", "frame_validation_status": "unverified",
                "tcp_reference": self.tcp_reference, "tcp_validation_status": "unverified",
-               "gripper_width_source": "controller_reported_estimate",
+               "gripper_width_source": self.gripper_source,
                "status": "unavailable", "connection": "unavailable", "reader_session_id": None,
                "robot_state_sequence": None, "robot_state_receive_monotonic_ns": None,
                "perception_receive_monotonic_ns": perception_ns, "robot_state_age_ms": None,
@@ -147,6 +151,8 @@ class RosPolicyState:
         receiving = False
         try:
             snapshot = read_snapshot(self.directory)
+            if snapshot["topic"] != self.topic:
+                raise ValueError(f"Reader topic mismatch: expected {self.topic}, received {snapshot['topic']}")
         except FileNotFoundError:
             row.update(failure_code="robot_state_unavailable", failure_reason="waiting for the first IPC snapshot")
         except (OSError, ValueError, OverflowError) as exc:
@@ -176,6 +182,17 @@ class RosPolicyState:
 
     def _evaluate(self, row: dict, snapshot: dict, perception_ns: int | None) -> bool:
         raw, stamp = snapshot["raw_pose7"], snapshot["received_monotonic_ns"]
+        controller = snapshot.get("controller_state")
+        measurement = controller["measurement"] if controller is not None else None
+        xyz = raw[:3] if raw is not None else None
+        width = raw[6] if raw is not None else None
+        if self.topic == HARDWARE_STATE_TOPIC:
+            if measurement is not None:
+                xyz, width = measurement["ee_position_base_m"], measurement["gripper_width_m"]
+            row.update(ee_position_base_m=xyz,
+                       controller_status=None if controller is None else controller["controller_status"],
+                       controller_session_id=None if controller is None else controller["session_id"],
+                       controller_sequence=None if controller is None else controller["sequence"])
         status = snapshot["reader_status"]
         age_ns = None if stamp is None else time.monotonic_ns() - stamp
         age_ms = None if age_ns is None else age_ns / 1e6
@@ -188,7 +205,7 @@ class RosPolicyState:
                    robot_state_sequence=snapshot["sequence"], raw_pose7=raw,
                    robot_state_receive_monotonic_ns=stamp, robot_state_age_ms=age_ms,
                    state_perception_receive_skew_ms=None if skew_ns is None else skew_ns / 1e6,
-                   gripper_width_m=None if raw is None else raw[6])
+                   gripper_width_m=width)
         code, reason = None, None
         if status != "receiving":
             code, reason = "robot_state_unavailable", f"reader status is {status}"
@@ -200,15 +217,21 @@ class RosPolicyState:
             try:
                 if snapshot["message_error"] is not None:
                     raise ValueError(snapshot["message_error"])
-                row["gripper_opening_ratio"] = gripper_ratio(raw[6])
+                if width is not None:
+                    row["gripper_opening_ratio"] = gripper_ratio(width)
+                if controller is not None and controller["controller_status"] in ("fault", "stopped", "closed"):
+                    raise ValueError(f"hardware controller is {controller['controller_status']}")
                 if skew_ns is None or abs(skew_ns) > self.max_skew_s * 1e9:
                     status = "skew"
                     code, reason = "robot_state_skew", "missing or excessive local state/camera receive skew"
                 elif self.tcp_reference != "ee_proxy":
                     status = "tcp_unverified"
                     code, reason = "robot_tcp_unverified", "enable the explicit EE proxy for diagnostic inference"
+                elif width is None:
+                    status = "gripper_unavailable"
+                    code, reason = "robot_gripper_unavailable", "hardware controller does not report gripper width"
                 else:
-                    point = transform_point(self.world_from_base, raw[:3])
+                    point = transform_point(self.world_from_base, xyz)
                     row["tcp_world_m"] = _position(point, "policy world TCP proxy").tolist()
                     status = "ok"
             except ValueError as exc:

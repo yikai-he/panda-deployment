@@ -13,6 +13,7 @@ FIRST_MOVE_MAX_STEP_M = 0.002
 MAX_SPEED_M_S = 0.005
 MAX_ACCEL_M_S2 = 0.025
 MAX_JERK_M_S3 = 0.25
+FRANKY_AXIS_SPEED_M_S = 1.7
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
 PREVIEW_TOLERANCE_M = 0.00025
@@ -75,11 +76,15 @@ class Limits:
         ))
         # Bound the vector norm using v0.9.1's per-axis reference limits.
         factors = tuple(value / (bound * math.sqrt(3)) for value, bound in
-                        zip((speed, accel, jerk), (1.7, 13.0, 6500.0)))
+                        zip((speed, accel, jerk), (FRANKY_AXIS_SPEED_M_S, 13.0, 6500.0)))
         return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move)
 
     def contains(self, point):
         return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))
+
+    @property
+    def planner_axis_speed(self):
+        return FRANKY_AXIS_SPEED_M_S * self.dynamics_factors[0]
 
 
 def plan(actual, delta_mm, limits, commanded=None):
@@ -197,16 +202,24 @@ def planner_start(raw, measured):
     return position, orientation
 
 
-def make_motion(sdk, target, orientation, limits):
+def make_motion(sdk, target, orientation, limits, *, hold=False):
     # The SDK's Relative mode uses EE axes. The CLI uses Robot Base axes.
     return sdk.CartesianMotion(
         sdk.Affine(translation=target, quaternion=orientation), sdk.ReferenceType.Absolute,
         relative_dynamics_factor=sdk.RelativeDynamicsFactor(*limits.dynamics_factors),
-        return_when_finished=True,
+        return_when_finished=not hold,
     )
 
 
-def stop_motion(robot, emit):
+def stop_motion(robot, emit, *, sdk=None):
+    if sdk is not None:
+        try:
+            robot.move(sdk.CartesianPoseStopMotion(), asynchronous=True)
+            if robot.join_motion(timeout=STOP_WAIT_S):
+                return True
+            emit("controlled_stop_timeout")
+        except Exception as exc:
+            emit("controlled_stop_failed", error=repr(exc))
     # libfranka StopMove preempts the control loop and may yield a ControlException.
     for attempt in (1, 2):
         stop_error = join_error = None

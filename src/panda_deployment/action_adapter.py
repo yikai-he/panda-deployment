@@ -65,7 +65,8 @@ class ActionAdapter:
         self.held_ee_quaternion: Quaternion | None = None
 
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
-                commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False) -> Candidate:
+                commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
+                max_increment_m=None) -> Candidate:
         raw = action_vector(action)
         actual_ee = actual_tcp = ee_target = None
         desired_orientation = self.held_ee_quaternion
@@ -91,7 +92,9 @@ class ActionAdapter:
             if require_seed_in_bounds and (np.any(seed < TRAINING_TARGET_MIN_M) or np.any(seed > TRAINING_TARGET_MAX_M)):
                 raise ValueError("initial measured TCP is outside the training target bounds")
         delta = raw[:3] * ACTION_SCALE_M
-        integrated = seed + delta
+        length = np.linalg.norm(delta)
+        increment = delta if max_increment_m is None or length <= max_increment_m else delta * (max_increment_m / length)
+        integrated = seed + increment
         target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")

@@ -57,8 +57,8 @@ def run_reader(directory, topic=TOPIC):
             subscriber.unregister()
 
 
-def wait_for_policy_action(path, ros, *, require_armed=False, keepalive=None, min_sequence=0):
-    deadline = time.monotonic() + 10
+def live_policy_rows(path, *, latest=False):
+    """Tail complete rows written after opening, including rows invalidating an observation."""
     with path.open("rb") as stream:
         end = stream.seek(0, 2)
         if end:
@@ -66,20 +66,17 @@ def wait_for_policy_action(path, ros, *, require_armed=False, keepalive=None, mi
             partial = stream.read(1) != b"\n"
         else:
             partial = False
-        while time.monotonic() < deadline and not ros.is_shutdown():
-            if keepalive is not None:
-                keepalive()
-                time.sleep(PERIOD_NS / 1e9)
+        while True:
             start = stream.tell()
             line = stream.readline()
             if not line.endswith(b"\n"):
                 stream.seek(start)
-                time.sleep(0.01)
+                yield None
                 continue
             if partial:
                 partial = False  # Ignore a row whose write began before invocation.
                 continue
-            if keepalive is not None:
+            if latest:
                 # Consume the latest complete row at this decision tick, including invalidation rows.
                 while True:
                     start = stream.tell()
@@ -88,26 +85,38 @@ def wait_for_policy_action(path, ros, *, require_armed=False, keepalive=None, mi
                         stream.seek(start)
                         break
                     line = newer
-            policy = json.loads(line).get("policy") or {}
-            state = policy.get("robot_state") or {}
-            sequence = state.get("controller_sequence")
-            stamp = policy.get("action_ready_monotonic_ns")
-            if (policy.get("execution_mode") == "inference_only" and policy.get("action_valid") is True
-                    and type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= ACTION_PREVIEW_TTL_NS
-                    and (not require_armed or state.get("controller_status") == "armed")
-                    and (not min_sequence or (policy.get("observation_valid") is True
-                                              and type(sequence) is int and sequence >= min_sequence))):
+            yield json.loads(line).get("policy") or {}
+
+
+def valid_policy(policy, max_age_ns=ACTION_PREVIEW_TTL_NS):
+    stamp = policy.get("action_ready_monotonic_ns")
+    return (policy.get("execution_mode") == "inference_only" and policy.get("action_valid") is True
+            and type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= max_age_ns)
+
+
+def wait_for_policy_action(path, ros, *, require_armed=False):
+    deadline = time.monotonic() + 10
+    with_policy = live_policy_rows(path)
+    try:
+        while time.monotonic() < deadline and not ros.is_shutdown():
+            policy = next(with_policy)
+            if policy is None:
+                time.sleep(0.01)
+            elif valid_policy(policy) and (not require_armed or
+                                          (policy.get("robot_state") or {}).get("controller_status") == "armed"):
                 return policy
+    finally:
+        with_policy.close()
     raise RuntimeError("no new valid inference-only SAC action in the live log within 10 s")
 
 
-def fresh_controller_snapshot(directory, status, *, after_ns=0):
+def fresh_controller_snapshot(directory, *statuses):
     snapshot = read_snapshot(directory)
     state = snapshot.get("controller_state")
     stamp = snapshot["received_monotonic_ns"]
     if (snapshot["topic"] == HARDWARE_STATE_TOPIC and snapshot["reader_status"] == "receiving"
             and snapshot["message_error"] is None and state and state["valid"]
-            and state["controller_status"] == status and state["timestamp_ns"] > after_ns and stamp is not None
+            and state["controller_status"] in statuses and stamp is not None
             and 0 <= time.monotonic_ns() - stamp <= ACTION_PREVIEW_TTL_NS):
         return snapshot
     return None
@@ -156,6 +165,67 @@ def wait_for_action_receipt(ros, replies, request):
     raise RuntimeError("no XYZ submission receipt received" if request.execute_xyz else "no action preview result received")
 
 
+def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, initial):
+    """Stream distinct live decisions and return the single terminal task result."""
+    snapshot = initial["controller_state"]
+    session = snapshot["session_id"]
+    first_sequence = snapshot["sequence"]
+    last_sequence = first_sequence - 1
+    last_reply = None
+    draining = False
+    deadline = time.monotonic() + 10
+    next_read_ns = 0
+    rows = live_policy_rows(live_log, latest=True)
+    while time.monotonic() < deadline and not ros.is_shutdown():
+        while replies:
+            try:
+                reply = json.loads(replies.popleft())
+            except (ValueError, RecursionError):
+                continue
+            if (not isinstance(reply, dict) or reply.get("xyz_receipt") is not True or reply.get("session_id") != session
+                    or not first_sequence <= reply["state_sequence"] <= last_sequence):
+                continue
+            print(json.dumps(reply), flush=True)
+            if reply["accepted"]:
+                last_reply = reply
+                draining = not reply["task_steps_remaining"]
+                deadline = time.monotonic() + 10
+            elif reply["rejection_reason"] != "expired_or_unknown_xyz_state":
+                if last_reply is None:
+                    return reply
+                draining = True
+        while results:
+            try:
+                result = decode(results.popleft())
+            except (ValueError, RecursionError, OverflowError):
+                continue
+            if (isinstance(result, MotionResult) and result.session_id == session
+                    and first_sequence <= result.command_sequence <= last_sequence):
+                receipt = last_reply if last_reply and last_reply["state_sequence"] == result.command_sequence else {}
+                return {**receipt, "motion_result": asdict(result)}
+        if any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
+            raise RuntimeError("ROS disconnected during SAC task")
+        now = time.monotonic_ns()
+        if not draining and now >= next_read_ns:
+            next_read_ns = now + PERIOD_NS
+            policy = next(rows)
+            if policy and valid_policy(policy, max_age_ns=PERIOD_NS * 5) and policy.get("observation_valid") is True:
+                state = fresh_controller_snapshot(directory, "armed", "moving")
+                if state is not None:
+                    observed = policy.get("robot_state") or {}
+                    sequence = observed.get("controller_sequence")
+                    if (observed.get("status") == "ok" and observed.get("controller_status") in ("armed", "moving")
+                            and observed.get("reader_session_id") == initial["session_id"] == state["session_id"]
+                            and observed.get("controller_session_id") == session == state["controller_state"]["session_id"]
+                            and type(sequence) is int and last_sequence < sequence <= state["controller_state"]["sequence"]):
+                        request = ActionPreview(session, sequence, uuid.uuid4().hex, policy["action"],
+                                                execute_xyz=True, task=True)
+                        pub.publish(encode(request))
+                        last_sequence = sequence
+        time.sleep(0.01)
+    raise RuntimeError("no fresh SAC actions or terminal task result received within 10 s")
+
+
 def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False):
     if execute_xyz and live_log is None:
         raise ValueError("XYZ execution requires a fresh live Policy action")
@@ -175,67 +245,41 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
                 raise RuntimeError("expected one controller with action preview enabled")
             time.sleep(0.01)
         status = "armed" if execute_xyz else "disarmed"
-        previous_wire = None
-        next_heartbeat = 0.0
-        settled_ns = 0
-
-        def keepalive():
-            nonlocal next_heartbeat
-            now = time.monotonic()
-            if previous_wire is not None and now >= next_heartbeat:
-                if any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
-                    raise RuntimeError("ROS disconnected between SAC task steps")
-                pub.publish(previous_wire)
-                next_heartbeat = now + 0.1
-
         if execute_xyz:
             print("Waiting for one local Policy authorization on the control computer", file=sys.stderr, flush=True)
-        while True:
-            min_sequence = 0
-            if execute_xyz:
-                deadline = time.monotonic() + 10
-                while True:
-                    ready = fresh_controller_snapshot(directory, status, after_ns=settled_ns)
-                    if ready is not None:
-                        if task:
-                            min_sequence = ready["controller_state"]["sequence"]
-                        break
-                    if time.monotonic() >= deadline or ros.is_shutdown():
-                        raise RuntimeError("no fresh armed state received within 10 s")
-                    keepalive()
-                    time.sleep(0.01)
-            policy = wait_for_policy_action(live_log, ros, require_armed=execute_xyz,
-                                            keepalive=keepalive if task else None,
-                                            min_sequence=min_sequence) if live_log is not None else None
-            snapshot = fresh_controller_snapshot(directory, status, after_ns=settled_ns)
-            if snapshot is None:
-                raise RuntimeError(f"a fresh, {status} hardware state from the existing ROS Reader is required")
-            state = snapshot["controller_state"]
-            sequence = state["sequence"]
-            if policy is not None:
-                observed = policy.get("robot_state") or {}
-                sequence = observed.get("controller_sequence")
-                if (observed.get("status") != "ok" or observed.get("reader_session_id") != snapshot["session_id"]
-                        or observed.get("controller_session_id") != state["session_id"]
-                        or type(sequence) is not int or not 0 < sequence <= state["sequence"]):
-                    raise RuntimeError("the Policy action is not associated with the current hardware Reader session")
-                action = policy["action"]
-            request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action,
-                                    execute_xyz=execute_xyz, task=task)
-            if ros.is_shutdown() or any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
-                raise RuntimeError("action connection changed before submission")
-            wire = encode(request)
-            pub.publish(wire)
-            reply = wait_for_action_receipt(ros, replies, request)
-            if not execute_xyz or not reply["accepted"]:
-                return reply
-            result = wait_for_xyz_result(ros, pub, result_sub, results, request, wire)
-            reply["motion_result"] = result
-            if not task or result["status"] != "completed" or not reply["task_steps_remaining"]:
-                return reply
-            print(json.dumps(reply), flush=True)
-            previous_wire = wire
-            settled_ns = result["timestamp_ns"]
+            deadline = time.monotonic() + 10
+            while True:
+                ready = fresh_controller_snapshot(directory, status)
+                if ready is not None:
+                    break
+                if time.monotonic() >= deadline or ros.is_shutdown():
+                    raise RuntimeError("no fresh armed state received within 10 s")
+                time.sleep(0.01)
+            if task:
+                return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready)
+        policy = wait_for_policy_action(live_log, ros, require_armed=execute_xyz) if live_log is not None else None
+        snapshot = fresh_controller_snapshot(directory, status)
+        if snapshot is None:
+            raise RuntimeError(f"a fresh, {status} hardware state from the existing ROS Reader is required")
+        state = snapshot["controller_state"]
+        sequence = state["sequence"]
+        if policy is not None:
+            observed = policy.get("robot_state") or {}
+            sequence = observed.get("controller_sequence")
+            if (observed.get("status") != "ok" or observed.get("reader_session_id") != snapshot["session_id"]
+                    or observed.get("controller_session_id") != state["session_id"]
+                    or type(sequence) is not int or not 0 < sequence <= state["sequence"]):
+                raise RuntimeError("the Policy action is not associated with the current hardware Reader session")
+            action = policy["action"]
+        request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action, execute_xyz=execute_xyz)
+        if ros.is_shutdown() or any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
+            raise RuntimeError("action connection changed before submission")
+        wire = encode(request)
+        pub.publish(wire)
+        reply = wait_for_action_receipt(ros, replies, request)
+        if execute_xyz and reply["accepted"]:
+            reply["motion_result"] = wait_for_xyz_result(ros, pub, result_sub, results, request, wire)
+        return reply
     finally:
         if pub is not None:
             pub.unregister()
@@ -274,7 +318,10 @@ def main(argv=None):
                                          execute_xyz=execute_xyz, task=args.execute_task_log is not None)
             print(json.dumps(result, indent=2))
             if execute_xyz:
-                return int(result.get("motion_result", {}).get("status") != "completed")
+                motion = result.get("motion_result", {})
+                if args.execute_task_log is not None:
+                    return int(motion.get("status") != "stopped" or motion.get("reason") != "task_step_limit")
+                return int(motion.get("status") != "completed")
             return int(not result["preview_accepted"])
         else:
             run_reader(args.state_dir, args.topic)

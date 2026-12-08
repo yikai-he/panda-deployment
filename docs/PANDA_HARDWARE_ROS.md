@@ -284,7 +284,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 ```bash
 roslaunch panda_deployment panda_hardware_controller.launch \
   limits:="$PWD/configs/local/panda_cartesian_move.json" \
-  confirm_fci_and_collision_settings:=true ros_mode:=action-task \
+  confirm_fci_and_collision_settings:=true ros_mode:=action-task policy_hz:=8 \
   action_preview_config:="$(realpath -- "$PREVIEW_YAML")"
 ```
 
@@ -296,7 +296,8 @@ roslaunch panda_deployment panda_hardware_controller.launch \
   --execute-task-log "$ACTION_LOG"
 ```
 
-看到等待授权提示后，在 **OptiPlex** 授权短序列。下面以三步为例，一步可单独验收 4D。
+看到等待授权提示后，在 **OptiPlex** 授权短序列。下面以三步为例。单步落点诊断使用上面的
+`action-xyz` 或人工运动入口。
 
 ```bash
 read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
@@ -304,15 +305,27 @@ read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
   --authorize-task 3 "$GRIPPER_SPEED" "$GRIPPER_FORCE"
 ```
 
-任务以 20 Hz 检查最新有效 Observation 对应的 Action。每步从上一已完成的 TCP 目标累加，
-首步从实测 TCP 起算，XYZ 尺度为 5 mm。机械臂先执行并稳定，再由现有 Driver 处理夹爪。
-`motion_result` 记录 `gripper_status` 和反馈位置 `gripper_gpo`。`closing_contact` 表示 Driver
-报告闭合接触，仍需根据现场任务判断是否抓稳。 [Robotiq 输入寄存器手册](https://s3.amazonaws.com/com-robotiq-website-prod-assets/website-assets/support_documents/document/Robotiq_2F-85_and_2F-140_Instruction_Manual_Universal_Robots_20240226.pdf#page=54)
+首步从实测 TCP 起算，后续动作以最近接纳的绝对 TCP 目标为基准。先应用训练的 5 mm 尺度，再把
+每次 XYZ 增量限制为 Franky 配置的单轴规划速度乘以决策周期。当前 5 mm/s 合速度上限对应单轴
+约 2.89 mm/s，8 Hz 每步最多约 0.361 mm，20 Hz 每步最多约 0.144 mm。被限幅余量会丢弃。
+SDK 的速度、加速度和 jerk 限制仍然生效，
+当前实测和命令位姿、累计目标偏差及工作空间也继续受检查。
 
-实际动作频率取决于 Franky 时间、夹爪响应和推理更新。每步完成后才选取新观测，忙时动作会被
-跳过。发送端在步数用完或故障后退出。需要中止时在 OptiPlex 运行 `xyz-access --stop`。
-断线时停止 Franky，正在移动的夹爪通过仍可达的 Driver 请求 `rGTO=0`。
-[Robotiq Go To 停止语义](https://blog.robotiq.com/bid/56591/how-to-verify-gripper-contact)
+Franky 0.9.1 在同一 Cartesian Pose 控制流中接纳最新绝对目标。每条新指令使用原生异步
+`CartesianMotion`，抵达目标后保持，允许途中更新。Robotiq 独立以不超过 8 Hz 提交最新目标，
+使用现有反馈监控故障与断线。控制端选取最新有效动作，重复消息和过期历史动作不能维持任务。
+先以 8 Hz 验收，再通过 `policy_hz:=20` 尝试提高决策频率。[Franky 0.9.1 运动更新源码](https://github.com/TimSchneider42/franky/blob/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/motion_generator.cpp)
+
+4090 的逐条回执包含 `action_update_hz`、`arm_submission_hz`、`actual_ee_speed_m_s` 和
+`tracking_error_m`。回执中的 `arm_submitted` 只表示目标已提交。达到步数上限后，控制端留出一个
+决策或夹爪更新周期（取较长者），然后请求受控停止，等待 Franky 退出并确认 Idle、静止。任务结束
+时查看唯一终态 `status: stopped`、`reason: task_step_limit` 及最终跟踪误差；该终态表示
+完成有界执行并停机，物体任务成功需单独观察。夹爪 `closing_contact` 表示 Driver 报告闭合接触，
+仍需现场判断抓持。
+
+需要中止时在 OptiPlex 运行 `xyz-access --stop`。断线、连续 500 ms 没有新接纳动作或硬件故障触发
+停止。有未确认的夹爪目标时，通过仍可达且最近确认已激活的 Driver 请求 `rGTO=0`。
+[Robotiq 输入寄存器](https://s3.amazonaws.com/com-robotiq-website-prod-assets/website-assets/support_documents/document/Robotiq_2F-85_and_2F-140_Instruction_Manual_Universal_Robots_20240226.pdf#page=54) · [Go To 停止语义](https://blog.robotiq.com/bid/56591/how-to-verify-gripper-contact)
 
 ## 人工夹爪单次验收
 

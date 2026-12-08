@@ -1,6 +1,7 @@
 import ast
 import json
 import logging
+import math
 import sys
 import threading
 import time
@@ -36,6 +37,9 @@ class FakeRobot:
         self.target = None
         self.moves = []
         self.stops = 0
+        self.controlled_stops = 0
+        self.online_updates = 0
+        self.stream = False
         self.contact = False
         self.hold = False
         self.next_state_error = None
@@ -63,7 +67,15 @@ class FakeRobot:
         )
 
     def move(self, motion, *, asynchronous):
-        assert asynchronous and self.target is None
+        assert asynchronous
+        if motion == "controlled_stop":
+            self.controlled_stops += 1
+            self.target = None
+            self.joint_speed = 0
+            return
+        if self.target is not None:
+            assert self.stream
+            self.online_updates += 1
         self.target = motion
         self.moves.append(motion)
         if self.move_error is not None:
@@ -163,10 +175,16 @@ def setup(tmp_path, monkeypatch, request):
     }))
     limits = Limits.load(path)
     robot = FakeRobot()
+    robot.stream = param == "task"
+
+    def cartesian_motion(affine, ref, **kwargs):
+        assert ref == "absolute" and kwargs["return_when_finished"] is not robot.stream
+        return affine[0]
+
     sdk = SimpleNamespace(
         Affine=lambda translation, quaternion: (translation, quaternion),
         ReferenceType=SimpleNamespace(Absolute="absolute"), RelativeDynamicsFactor=lambda *args: args,
-        CartesianMotion=lambda affine, ref, **kwargs: affine[0],
+        CartesianMotion=cartesian_motion, CartesianPoseStopMotion=lambda: "controlled_stop",
     )
     ros = FakeRos()
     errors = []
@@ -500,8 +518,8 @@ def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup
 
 
 @pytest.mark.parametrize("setup", ["task"], indirect=True)
-@pytest.mark.parametrize("stop_during_grip", [False, True])
-def test_task_reuses_one_grant_for_bounded_fresh_steps_and_stops_gripper(setup, stop_during_grip):
+@pytest.mark.parametrize("end", ["budget", "local_stop", "stale_actions", "gripper_fault"])
+def test_task_updates_moving_arm_and_gripper_then_stops(setup, end):
     ros, robot, initial = setup
     ros.get_name = lambda: "/synthetic_controller"
     ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
@@ -513,10 +531,8 @@ def test_task_reuses_one_grant_for_bounded_fresh_steps_and_stops_gripper(setup, 
 
     def grip(msg):
         command = msg.data
-        commands.append(command)
-        feedback.update(gGTO=command.rGTO, gPR=command.rPR, gOBJ=0 if stop_during_grip else 3)
-        if not stop_during_grip:
-            feedback["gPO"] = command.rPR
+        commands.append((time.monotonic_ns(), command))
+        feedback.update(gGTO=command.rGTO, gPR=command.rPR, gOBJ=0)
 
     def publish_feedback():
         while not stop_feedback.wait(0.01):
@@ -528,30 +544,54 @@ def test_task_reuses_one_grant_for_bounded_fresh_steps_and_stops_gripper(setup, 
     try:
         wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
         assert not robot.moves and not commands
-        assert hardware.main(["xyz-access", "--authorize-task", "2", "20", "5"]) == 0
-        prior = initial.sequence
-        settled_ns = 0
-        for index, action in enumerate(([0, 0, 0, 0], [0, 0.4, 0, 1])):
-            armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
-                                         and state.sequence > prior and state.timestamp_ns > settled_ns))
-            request = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, action,
-                                    execute_xyz=True, task=True)
-            receipt = publish_action_request(ros, request)
-            assert receipt["accepted"] and receipt["task_steps_remaining"] == 1 - index, receipt
-            if stop_during_grip:
-                wait(lambda: commands or None)
-                xyz_access("--stop")
-            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == request.state_sequence))
-            if stop_during_grip:
-                assert result.status == "stopped" and not robot.moves
-                assert [command.rGTO for command in commands] == [1, 0]
-                return
-            assert result.status == "completed" and result.gripper_gpo == (128, 255)[index]
-            prior = armed.sequence
-            settled_ns = result.timestamp_ns
-        assert len(robot.moves) == 1 and robot.moves[0][0] == pytest.approx(0.252)
-        assert [(command.rPR, command.rSP, command.rFR) for command in commands] == [(128, 20, 5), (255, 20, 5)]
-        wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed" and state.sequence > prior))
+        robot.hold = True  # Never reach the arm target before the next update.
+        steps = "2" if end == "budget" else "3"
+        assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
+        armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"))
+        first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
+                              execute_xyz=True, task=True)
+        first_receipt = publish_action_request(ros, first)
+        assert first_receipt["accepted"] and first_receipt["target_rate_limited"]
+        assert first_receipt["motion_completion"] == "not_reported"
+        increment = 0.005 / (math.sqrt(3) * 8)
+        assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
+        wait(lambda: commands or None)
+        robot.joint_speed = 0.006  # An online change does not require the joints to be stationary.
+        moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
+                                      and state.measurement.robot_mode == "Move"))
+        second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=[0, 1, 0, 1])
+        receipt = publish_action_request(ros, second)
+        assert receipt["accepted"] and receipt["task_steps_remaining"] == int(steps) - 2
+        assert 0 < receipt["action_update_hz"] <= 8
+        assert receipt["tracking_error_m"] == pytest.approx(2 * increment)
+        assert robot.moves[1][0] == pytest.approx(0.25 + 2 * increment)
+        assert robot.online_updates == 1 and not robot.controlled_stops
+        wait(lambda: len(commands) >= 2 or None)
+        if end == "local_stop":
+            xyz_access("--stop")
+        elif end == "gripper_fault":
+            feedback["gFLT"] = 14
+        elif end == "stale_actions":
+            # Repeated packets cannot buy more task time or integrate a target again.
+            for _ in range(6):
+                ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(second)))
+                time.sleep(0.1)
+        result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
+        assert not matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
+        assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested",
+                                     stale_actions="xyz_action_sender_disconnected",
+                                     gripper_fault="robotiq_feedback_unavailable")[end]
+        assert result.status == ("stopped" if end in ("budget", "local_stop") else "failed")
+        assert result.gripper_status == "stop_requested"
+        assert [(c.rPR, c.rSP, c.rFR, c.rGTO) for _, c in commands] == [
+            (128, 20, 5, 1), (255, 20, 5, 1), (255, 20, 5, 0),
+        ]
+        assert commands[1][0] - commands[0][0] >= hardware.GRIPPER_PERIOD_NS
+        assert robot.controlled_stops == 1 and not robot.stops and len(robot.moves) == 2
+        assert robot.target is None
+        if end == "budget":
+            wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
+                                  and state.sequence > moving.sequence))
     finally:
         stop_feedback.set()
         driver.join(timeout=1)
@@ -876,6 +916,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     assert launch.find("arg[@name='ros_mode']").get("default") == "state-only"
     assert launch.find("arg[@name='robotiq_feedback']").get("default") == "false"
     assert launch.find("arg[@name='action_preview_config']").get("default") == ""
+    assert launch.find("arg[@name='policy_hz']").get("default") == "8"
     node = launch.find("node")
     assert node.get("pkg") == ElementTree.parse(root / "package.xml").findtext("name")
     assert node.get("type") == Path(hardware.__file__).name and node.get("launch-prefix") == "/usr/bin/python3 -B"
@@ -922,5 +963,5 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     hardware.check_ros_transport.assert_called_once_with(networked=mode == "state-only")
     run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
                                 state_only=mode == "state-only", robotiq_message_type=message_type,
-                                preview_adapter=None, execute_xyz=False, robotiq_output_type=None)
+                                preview_adapter=None, execute_xyz=False, robotiq_output_type=None, policy_hz=8.0)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

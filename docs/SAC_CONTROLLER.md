@@ -23,6 +23,10 @@ Robotiq 候选目标使用 `round(255 × (clip(action[3], -1, 1) + 1) / 2)`，�
 首次授权执行时从实测 TCP 起算，并在确认运动完成后更新。第四维仍仅作为候选值。
 [单步 XYZ 执行](PANDA_HARDWARE_ROS.md#单步-policy-xyz-执行)
 
+`action-task` 接纳一次本地授权的有限 4D 序列。任务按 20 Hz 检查新 Action，复用同一
+XYZ 累计目标和 Robotiq 映射。实际节拍取决于机械臂、夹爪和观测更新。
+[4D SAC 任务](PANDA_HARDWARE_ROS.md#有步数上限的-4d-sac-任务)
+
 Adapter 先预览目标，接纳该步后才更新累计值。回放用该连续段的首个观测 TCP 或
 明确标记的 EE proxy 初始化目标，后续动作积到上一目标。记录的 `T_policy_world_base`
 将累计目标反变换到 Robot Base。`candidate_target_base_m` 是 **TCP 目标**。传入有效的

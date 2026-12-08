@@ -171,10 +171,10 @@ def setup(tmp_path, monkeypatch, request):
     ros = FakeRos()
     errors = []
     preview_adapter = None
-    if param in ("preview", "xyz"):
+    if param in ("preview", "xyz", "task"):
         config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_push_cube_ros_smoke.yaml"
         preview_adapter = hardware.load_preview_adapter(config)
-        if param == "xyz":
+        if param in ("xyz", "task"):
             monkeypatch.setattr(hardware, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
             local_requests = deque()
             channel = Mock()
@@ -202,9 +202,10 @@ def setup(tmp_path, monkeypatch, request):
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "xyz"),
-                           robotiq_message_type=SimpleNamespace if param == "robotiq" else None,
-                           preview_adapter=preview_adapter, execute_xyz=param == "xyz")
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "xyz", "task"),
+                           robotiq_message_type=SimpleNamespace if param in ("robotiq", "task") else None,
+                           preview_adapter=preview_adapter, execute_xyz=param in ("xyz", "task"),
+                           robotiq_output_type=SimpleNamespace if param == "task" else None)
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -496,6 +497,65 @@ def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup
     assert result.status == ("stopped" if end == "local_stop" else "failed")
     assert result.reason == ("stop_requested" if end == "local_stop" else "xyz_action_sender_disconnected")
     assert robot.stops == 1 and len(robot.moves) == 1
+
+
+@pytest.mark.parametrize("setup", ["task"], indirect=True)
+@pytest.mark.parametrize("stop_during_grip", [False, True])
+def test_task_reuses_one_grant_for_bounded_fresh_steps_and_stops_gripper(setup, stop_during_grip):
+    ros, robot, initial = setup
+    ros.get_name = lambda: "/synthetic_controller"
+    ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
+    ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
+    ros.Publisher(ROBOTIQ_INPUT, SimpleNamespace, queue_size=1)
+    feedback = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=30, gPO=30, gCU=0)
+    stop_feedback = threading.Event()
+    commands = []
+
+    def grip(msg):
+        command = msg.data
+        commands.append(command)
+        feedback.update(gGTO=command.rGTO, gPR=command.rPR, gOBJ=0 if stop_during_grip else 3)
+        if not stop_during_grip:
+            feedback["gPO"] = command.rPR
+
+    def publish_feedback():
+        while not stop_feedback.wait(0.01):
+            ros.subscribers[ROBOTIQ_INPUT](SimpleNamespace(**feedback))
+
+    sub = ros.Subscriber(ROBOTIQ_OUTPUT, SimpleNamespace, grip, queue_size=1)
+    driver = threading.Thread(target=publish_feedback)
+    driver.start()
+    try:
+        wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
+        assert not robot.moves and not commands
+        assert hardware.main(["xyz-access", "--authorize-task", "2", "20", "5"]) == 0
+        prior = initial.sequence
+        settled_ns = 0
+        for index, action in enumerate(([0, 0, 0, 0], [0, 0.4, 0, 1])):
+            armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
+                                         and state.sequence > prior and state.timestamp_ns > settled_ns))
+            request = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, action,
+                                    execute_xyz=True, task=True)
+            receipt = publish_action_request(ros, request)
+            assert receipt["accepted"] and receipt["task_steps_remaining"] == 1 - index, receipt
+            if stop_during_grip:
+                wait(lambda: commands or None)
+                xyz_access("--stop")
+            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == request.state_sequence))
+            if stop_during_grip:
+                assert result.status == "stopped" and not robot.moves
+                assert [command.rGTO for command in commands] == [1, 0]
+                return
+            assert result.status == "completed" and result.gripper_gpo == (128, 255)[index]
+            prior = armed.sequence
+            settled_ns = result.timestamp_ns
+        assert len(robot.moves) == 1 and robot.moves[0][0] == pytest.approx(0.252)
+        assert [(command.rPR, command.rSP, command.rFR) for command in commands] == [(128, 20, 5), (255, 20, 5)]
+        wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed" and state.sequence > prior))
+    finally:
+        stop_feedback.set()
+        driver.join(timeout=1)
+        sub.unregister()
 
 
 @pytest.fixture
@@ -862,5 +922,5 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     hardware.check_ros_transport.assert_called_once_with(networked=mode == "state-only")
     run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
                                 state_only=mode == "state-only", robotiq_message_type=message_type,
-                                preview_adapter=None, execute_xyz=False)
+                                preview_adapter=None, execute_xyz=False, robotiq_output_type=None)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

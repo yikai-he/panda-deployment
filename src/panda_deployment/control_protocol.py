@@ -163,6 +163,7 @@ class ActionPreview:
     request_id: str
     action: Tuple[float, float, float, float]
     execute_xyz: bool = False
+    task: bool = False
 
     def __post_init__(self):
         check_session_id(self.session_id)
@@ -173,6 +174,8 @@ class ActionPreview:
         object.__setattr__(self, "action", finite_vector(self.action, 4, "action"))
         if type(self.execute_xyz) is not bool:
             raise ValueError("execute_xyz must be boolean")
+        if type(self.task) is not bool or (self.task and not self.execute_xyz):
+            raise ValueError("task requires XYZ execution")
 
 
 @dataclass(frozen=True)
@@ -210,6 +213,8 @@ class MotionResult:
     status: str
     reason: Optional[str] = None
     final_error_m: Optional[float] = None
+    gripper_status: Optional[str] = None
+    gripper_gpo: Optional[int] = None
 
     def __post_init__(self):
         check_header(self.session_id, self.command_sequence, self.timestamp_ns, ROBOT_BASE)
@@ -220,6 +225,8 @@ class MotionResult:
             raise ValueError("invalid motion result reason")
         if self.final_error_m is not None and finite_number(self.final_error_m, "final_error_m") < 0:
             raise ValueError("final_error_m must be nonnegative")
+        if self.gripper_gpo is not None and (type(self.gripper_gpo) is not int or not 0 <= self.gripper_gpo <= 255):
+            raise ValueError("invalid Robotiq feedback position")
 
 
 def encode(message):
@@ -229,8 +236,12 @@ def encode(message):
     if kind is None:
         raise ValueError("unsupported control message")
     payload = asdict(message)
-    if kind == "action_preview" and not payload["execute_xyz"]:
-        del payload["execute_xyz"]
+    if kind == "action_preview":
+        for field in ("execute_xyz", "task"):
+            if not payload[field]:
+                del payload[field]
+    if kind == "motion_result" and payload["gripper_status"] is None:
+        del payload["gripper_status"], payload["gripper_gpo"]
     if kind == "robot_state" and payload["measurement"] is not None:
         for field in ("robot_mode", "commanded_ee_quaternion_base_xyzw"):
             if payload["measurement"][field] is None:

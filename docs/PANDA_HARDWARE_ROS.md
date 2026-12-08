@@ -273,6 +273,47 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 500 ms 收不到保活时，控制器请求受控停止并锁定故障。需要手动停止时，在 OptiPlex 上把
 授权命令的 `--authorize-xyz` 换为 `--stop`，或在节点终端按 Ctrl+C。
 
+## 有步数上限的 4D SAC 任务
+
+沿用已验收的两机隔离 ROS 环境和现有 Policy YAML。确认 Franky 工作区、方向、动态限制、
+物理停止装置和 Robotiq 指令权。夹爪保持已激活状态，任务授权时填写现场批准的速度和力字节。
+现有标定继续标记为未验证。
+
+**OptiPlex** 退出原有 Launch，在同一个项目和 ROS 环境运行：
+
+```bash
+roslaunch panda_deployment panda_hardware_controller.launch \
+  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  confirm_fci_and_collision_settings:=true ros_mode:=action-task \
+  action_preview_config:="$(realpath -- "$PREVIEW_YAML")"
+```
+
+**4090** 保持原有 Reader 和 `start_live_policy.sh --mode ros` 实时推理运行。沿用同一 ROS
+环境及当前 `ACTION_LOG`，启动一个任务发送端：
+
+```bash
+/usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" \
+  --execute-task-log "$ACTION_LOG"
+```
+
+看到等待授权提示后，在 **OptiPlex** 授权短序列。下面以三步为例，一步可单独验收 4D。
+
+```bash
+read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
+/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access \
+  --authorize-task 3 "$GRIPPER_SPEED" "$GRIPPER_FORCE"
+```
+
+任务以 20 Hz 检查最新有效 Observation 对应的 Action。每步从上一已完成的 TCP 目标累加，
+首步从实测 TCP 起算，XYZ 尺度为 5 mm。机械臂先执行并稳定，再由现有 Driver 处理夹爪。
+`motion_result` 记录 `gripper_status` 和反馈位置 `gripper_gpo`。`closing_contact` 表示 Driver
+报告闭合接触，仍需根据现场任务判断是否抓稳。 [Robotiq 输入寄存器手册](https://s3.amazonaws.com/com-robotiq-website-prod-assets/website-assets/support_documents/document/Robotiq_2F-85_and_2F-140_Instruction_Manual_Universal_Robots_20240226.pdf#page=54)
+
+实际动作频率取决于 Franky 时间、夹爪响应和推理更新。每步完成后才选取新观测，忙时动作会被
+跳过。发送端在步数用完或故障后退出。需要中止时在 OptiPlex 运行 `xyz-access --stop`。
+断线时停止 Franky，正在移动的夹爪通过仍可达的 Driver 请求 `rGTO=0`。
+[Robotiq Go To 停止语义](https://blog.robotiq.com/bid/56591/how-to-verify-gripper-contact)
+
 ## 人工夹爪单次验收
 
 在 OptiPlex 复用已授权的 `11311` ROS 环境和现有 Robotiq Catkin setup。确认 Driver

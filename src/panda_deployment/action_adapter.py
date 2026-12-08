@@ -65,7 +65,7 @@ class ActionAdapter:
         self.held_ee_quaternion: Quaternion | None = None
 
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
-                commanded_orientation=None, require_seed_in_bounds=False) -> Candidate:
+                commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False) -> Candidate:
         raw = action_vector(action)
         actual_ee = actual_tcp = ee_target = None
         desired_orientation = self.held_ee_quaternion
@@ -93,7 +93,7 @@ class ActionAdapter:
         delta = raw[:3] * ACTION_SCALE_M
         integrated = seed + delta
         target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
-        if require_seed_in_bounds and np.array_equal(target_world, seed):
+        if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")
         target_base = transform_point(self.base_from_world, target_world)
         if self.tcp_offset_in_ee is not None and desired_orientation is not None:

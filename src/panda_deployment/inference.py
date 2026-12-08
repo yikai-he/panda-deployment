@@ -9,8 +9,9 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from .control_protocol import finite_vector
 from .perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
-from .perception.transforms import compose, rotation_xyzw, transform_point, validate_transform
+from .perception.transforms import compose, rotation_matrix_xyzw, rotation_xyzw, transform_point, validate_transform
 from .policy import TASK, CubePolicy, checked_action, checked_observation
 from .robot_state import HARDWARE_STATE_TOPIC, TOPIC, gripper_ratio, read_snapshot
 
@@ -103,6 +104,13 @@ class RosPolicyState:
         self.topic = config.get("topic", TOPIC)
         if self.topic not in (TOPIC, HARDWARE_STATE_TOPIC):
             raise ValueError(f"unsupported robot state topic: {self.topic}")
+        self.tcp_offset_ee_m = None
+        if self.topic == HARDWARE_STATE_TOPIC and self.tcp_reference == "ee_proxy":
+            offset = config.get("tcp_offset_ee_m")
+            if offset is not None:
+                self.tcp_offset_ee_m = finite_vector(offset, 3, "robot_state.tcp_offset_ee_m")
+                self.tcp_reference = "ee_offset"
+        self.tcp_offset_source = "historical_estimate" if self.tcp_offset_ee_m is not None else None
         self.gripper_source = "robotiq_encoder_estimate" if self.topic == HARDWARE_STATE_TOPIC else "controller_reported_estimate"
         self.max_age_s = _positive_seconds(config["max_age_s"], "robot_state.max_age_s")
         self.max_skew_s = _positive_seconds(config["max_receive_skew_s"], "robot_state.max_receive_skew_s")
@@ -120,6 +128,7 @@ class RosPolicyState:
         return {"source": "ros1", "topic": self.topic, "ipc_directory": str(self.directory),
                 "frame": "robot_base", "frame_validation_status": "unverified",
                 "tcp_reference": self.tcp_reference, "tcp_validation_status": "unverified",
+                "tcp_offset_ee_m": self.tcp_offset_ee_m, "tcp_offset_source": self.tcp_offset_source,
                 "gripper_width_source": self.gripper_source,
                 "max_age_s": self.max_age_s, "max_receive_skew_s": self.max_skew_s}
 
@@ -140,12 +149,14 @@ class RosPolicyState:
     def sample(self, perception_ns: int | None) -> tuple[dict, str | None]:
         row = {"frame": "robot_base", "frame_validation_status": "unverified",
                "tcp_reference": self.tcp_reference, "tcp_validation_status": "unverified",
+               "tcp_offset_ee_m": self.tcp_offset_ee_m, "tcp_offset_source": self.tcp_offset_source,
                "gripper_width_source": self.gripper_source,
                "status": "unavailable", "connection": "unavailable", "reader_session_id": None,
                "robot_state_sequence": None, "robot_state_receive_monotonic_ns": None,
                "perception_receive_monotonic_ns": perception_ns, "robot_state_age_ms": None,
                "state_perception_receive_skew_ms": None, "raw_pose7": None,
-               "tcp_world_m": None, "gripper_width_m": None, "gripper_opening_ratio": None,
+               "ee_position_base_m": None, "tcp_position_base_m": None, "tcp_world_m": None,
+               "gripper_width_m": None, "gripper_opening_ratio": None,
                "failure_code": None, "failure_reason": None}
         reset = None
         receiving = False
@@ -186,10 +197,12 @@ class RosPolicyState:
         measurement = controller["measurement"] if controller is not None else None
         xyz = raw[:3] if raw is not None else None
         width = raw[6] if raw is not None else None
+        ee_quaternion = None
         if self.topic == HARDWARE_STATE_TOPIC:
             if measurement is not None:
                 xyz, width = measurement["ee_position_base_m"], measurement["gripper_width_m"]
-            row.update(ee_position_base_m=xyz,
+                ee_quaternion = measurement["ee_quaternion_base_xyzw"]
+            row.update(ee_quaternion_base_xyzw=ee_quaternion,
                        controller_status=None if controller is None else controller["controller_status"],
                        controller_session_id=None if controller is None else controller["session_id"],
                        controller_sequence=None if controller is None else controller["sequence"])
@@ -202,7 +215,7 @@ class RosPolicyState:
             self.age_max_ms = max(self.age_max_ms, age_ms)
         skew_ns = None if stamp is None or perception_ns is None else stamp - perception_ns
         row.update(connection=status, reader_session_id=snapshot["session_id"],
-                   robot_state_sequence=snapshot["sequence"], raw_pose7=raw,
+                   robot_state_sequence=snapshot["sequence"], raw_pose7=raw, ee_position_base_m=xyz,
                    robot_state_receive_monotonic_ns=stamp, robot_state_age_ms=age_ms,
                    state_perception_receive_skew_ms=None if skew_ns is None else skew_ns / 1e6,
                    gripper_width_m=width)
@@ -224,16 +237,23 @@ class RosPolicyState:
                 if skew_ns is None or abs(skew_ns) > self.max_skew_s * 1e9:
                     status = "skew"
                     code, reason = "robot_state_skew", "missing or excessive local state/camera receive skew"
-                elif self.tcp_reference != "ee_proxy":
+                elif self.tcp_reference == "unavailable":
                     status = "tcp_unverified"
                     code, reason = "robot_tcp_unverified", "enable the explicit EE proxy for diagnostic inference"
-                elif width is None:
-                    status = "gripper_unavailable"
-                    code, reason = "robot_gripper_unavailable", "hardware controller does not report gripper width"
                 else:
-                    point = transform_point(self.world_from_base, xyz)
-                    row["tcp_world_m"] = _position(point, "policy world TCP proxy").tolist()
-                    status = "ok"
+                    tcp_base = np.asarray(xyz, dtype=np.float64)
+                    if self.tcp_offset_ee_m is not None:
+                        if ee_quaternion is None:
+                            raise ValueError("measured EE XYZW quaternion is required for the TCP offset")
+                        tcp_base = tcp_base + rotation_matrix_xyzw(ee_quaternion) @ self.tcp_offset_ee_m
+                    point = transform_point(self.world_from_base, tcp_base)
+                    row["tcp_position_base_m"] = tcp_base.tolist()
+                    row["tcp_world_m"] = _position(point, "policy world TCP").tolist()
+                    if width is None:
+                        status = "gripper_unavailable"
+                        code, reason = "robot_gripper_unavailable", "hardware controller does not report gripper width"
+                    else:
+                        status = "ok"
             except ValueError as exc:
                 status = "invalid"
                 code, reason = "robot_state_invalid", str(exc)

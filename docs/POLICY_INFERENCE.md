@@ -79,9 +79,10 @@ PYTHONPATH="$TRAINING_SRC" JAX_PLATFORMS=cpu \
 
 ## ROS1 机器人状态
 
-在线可将 `robot_state.source` 设为 `ros1`。在诊断配置中，策略使用明确
-保留为未验证的 base frame 假设和 `ee_proxy`，并把控制器报告的米制宽度
-除以 0.085 m。未明确启用代理时仍记录原始状态，动作记为 `null`。
+在线可将 `robot_state.source` 设为 `ros1`。诊断配置沿用未验证的 base frame 假设。
+硬件状态源使用实测 EE 四元数旋转 `tcp_offset_ee_m`，以历史偏移估计 TCP，再转换到
+Policy World。旧 ROS 状态源沿用 `ee_proxy`。夹爪开度仍按 0.085 m 归一化。
+TCP 参考设为 `unavailable` 时仍记录原始状态，动作记为 `null`。
 ROS 状态接收时间、相机年龄和两者的接收时间差参与有效性检查。
 Reader 断开、重启及无效状态会清除策略步历史。离线回放继续使用手动输入。
 [ROS 数据契约、门控和双终端验收](ROS_STATE_ACQUISITION.md)

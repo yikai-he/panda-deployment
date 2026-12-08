@@ -532,6 +532,7 @@ def test_hardware_reader_starts_diagnostics_without_gripper_width(lab):
         assert "does not report gripper width" in started.stderr
         config = yaml.safe_load((output / "policy_config.yaml").read_text())
         assert config["robot_state"]["topic"] == HARDWARE_STATE_TOPIC
+        assert config["robot_state"]["tcp_offset_ee_m"] == [0.0, 0.0, -0.099]
 
 
 def test_live_propagates_exit_and_flushes_on_ctrl_c(lab):

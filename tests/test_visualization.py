@@ -82,6 +82,24 @@ def test_live_pose_uses_current_pinhole_grid_and_displays_xyzw(monkeypatch):
                     "Recovery: 1/1    Valid pose: 99.2% (119/120)"]
 
 
+def test_live_pose_labels_ee_and_historical_tcp_separately(monkeypatch):
+    text = []
+    monkeypatch.setattr(cv2, "putText", lambda _image, line, *_: text.append(line))
+    frame = RGBDFrame(np.zeros((12, 16, 3), np.uint8), np.zeros((12, 16), np.float32), np.eye(3), 1, None, "camera")
+    robot = dict(raw_pose7=None, ee_position_base_m=[0.25, 0.125, 0.5], tcp_position_base_m=[0.25, 0.224, 0.5],
+                 tcp_reference="ee_offset", status="ok", connection="receiving", robot_state_age_ms=10,
+                 gripper_width_m=0.08, gripper_opening_ratio=0.08 / 0.085)
+    policy = dict(action=None, action_valid=False, policy_inference_ms=None, task="panda-push-cube-v3",
+                  policy_loaded=True, calibration_status="uncalibrated", robot_state_source="ros1",
+                  observation_valid=False, robot_state=robot)
+    record = dict(valid=False, status="tracking_failed", tracker_state="lost", inference_ms=12.0,
+                  end_to_end_ms=None, policy=policy)
+    draw_live_pose_view(frame, record, box_corners([[-0.01] * 3, [0.01] * 3]), fps=None, valid_count=0,
+                        processed=1, recovery_successes=0, recovery_attempts=1)
+    assert "EE Base XYZ (m): +0.250 +0.125 +0.500" in text
+    assert "TCP Base XYZ (m): +0.250 +0.224 +0.500    HISTORICAL / UNVERIFIED" in text
+
+
 @pytest.mark.parametrize("tracker_state, status, label", [
     ("lost", "tracking_failed", "LOST / TRACKING_FAILED"),
     ("uninitialized", "detection_failed", "INVALID / DETECTION_FAILED"),

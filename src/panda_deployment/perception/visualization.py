@@ -229,15 +229,21 @@ def draw_live_pose_view(
             age = state["robot_state_age_ms"]
             width_m, ratio = state["gripper_width_m"], state["gripper_opening_ratio"]
             ee = state.get("ee_position_base_m") if raw is None else raw[:3]
-            xyz = "--" if ee is None else " ".join(f"{value:+.3f}" for value in ee)
+            tcp = state.get("tcp_position_base_m")
+            ee_xyz = "--" if ee is None else " ".join(f"{value:+.3f}" for value in ee)
+            tcp_xyz = "--" if tcp is None else " ".join(f"{value:+.3f}" for value in tcp)
             width_text = "--" if width_m is None else f"{width_m:.3f} m"
             ratio_text = "--" if ratio is None else f"{ratio:.3f}"
             age_text = "--" if age is None else f"{age:.1f} ms"
             connection = "OK" if state["connection"] == "receiving" else state["connection"].upper()
-            reference = "UNVERIFIED PROXY" if state["tcp_reference"] == "ee_proxy" else "UNVERIFIED"
+            reference = {
+                "ee_offset": "HISTORICAL / UNVERIFIED",
+                "ee_proxy": "UNVERIFIED PROXY",
+            }.get(state["tcp_reference"], "UNAVAILABLE")
             lines += (
                 f"ROS1 state: {state['status'].upper()}    ROS connection: {connection}    Age: {age_text}",
-                f"Reported EE XYZ (m): {xyz}    TCP: {reference}",
+                f"EE Base XYZ (m): {ee_xyz}",
+                f"TCP Base XYZ (m): {tcp_xyz}    {reference}",
                 f"Reported gripper width: {width_text}    Ratio: {ratio_text}",
             )
     height, width = rgb.shape[:2]

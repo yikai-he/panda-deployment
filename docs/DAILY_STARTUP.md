@@ -313,7 +313,8 @@ Enter 或空格确认，按 Esc 完成选择。三维图窗使用 Matplotlib，�
 同目录的 `config.yaml` 是现有 CLI 保存的感知配置，`camera.yaml` 固定本次 D456
 序列号。策略模式另存 `policy_config.yaml`，其 artifact 路径为绝对路径。ROS 模式
 用现有 ROS 模板替换 `robot_state`，填入固定 IPC 路径，沿用手动 YAML 的变换、手动
-Goal 和其他字段。诊断标记为 `uncalibrated`、`ee_proxy` 和 `unverified`。
+Goal 和其他字段。硬件状态源使用模板中尚未测量验证的历史 TCP 偏移，日志标记为
+`ee_offset`。旧 ROS 状态源沿用 `ee_proxy`。 [TCP 与 ROS 状态](ROS_STATE_ACQUISITION.md)
 复跑时在项目根目录运行现有 `live_perception.py`，把这三份文件作为对应配置输入，
 为 `--output` 指定新目录。ROS 配置需要当前 Reader，使用当时的新鲜状态。
 

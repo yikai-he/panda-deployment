@@ -15,6 +15,7 @@ robot_state:
   frame: robot_base
   frame_validation_status: unverified
   tcp_reference: ee_proxy  # Explicit diagnostic assumption. Use unavailable to block actions.
+  tcp_offset_ee_m: [0.0, 0.0, -0.099]  # Hardware state only. Historical offset, physically unverified.
   max_age_s: 0.20
   max_receive_skew_s: 0.20
 goal:

@@ -228,6 +228,8 @@ def test_ros_policy_gates_receive_age_skew_invalid_width_and_reader_restart(diag
     from panda_deployment.robot_state import LatestStateWriter
 
     ipc = robot_config(diagnostic_policy)
+    diagnostic_policy.config["robot_state"]["tcp_offset_ee_m"] = [0.0, 0.0, -0.099]
+    diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
     session = PolicySession(diagnostic_policy.path, live=True)
     clock = [1_000_000_000]
     monkeypatch.setattr(inference.time, "monotonic_ns", lambda: clock[0])
@@ -251,6 +253,7 @@ def test_ros_policy_gates_receive_age_skew_invalid_width_and_reader_restart(diag
         assert state["robot_state_receive_monotonic_ns"] == 1_000_000_000
         assert state["perception_receive_monotonic_ns"] == 995_000_000
         assert state["tcp_validation_status"] == state["frame_validation_status"] == "unverified"
+        assert state["tcp_reference"] == "ee_proxy" and state["tcp_offset_ee_m"] is None
         assert state["gripper_width_source"] == "controller_reported_estimate"
         np.testing.assert_allclose(first["observation"][:4], [0.03, 0.58, 0.31, 0.07 / 0.085])
         np.testing.assert_array_equal(first["observation"][:18], first["observation"][18:36])
@@ -304,11 +307,12 @@ def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(di
     from panda_deployment.robot_state import LatestStateWriter, read_snapshot
 
     ipc = robot_config(diagnostic_policy)
-    diagnostic_policy.config["robot_state"]["topic"] = HARDWARE_STATE_TOPIC
+    diagnostic_policy.config["robot_state"].update(topic=HARDWARE_STATE_TOPIC, tcp_offset_ee_m=[0.0, 0.0, -0.099])
     diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
     session = PolicySession(diagnostic_policy.path, live=True)
-    measured = RobotMeasurement(1, (0.25, 0.125, 0.5), (0, 0, 0, 1), (0,) * 7, (0,) * 7,
-                                (0,) * 6, None, robot_mode="Idle")
+    q = float(np.sqrt(0.5))
+    measured = RobotMeasurement(1, (0.25, 0.125, 0.5), (q, 0, 0, q), (0,) * 7, (0,) * 7,
+                                (0,) * 6, None, robot_mode="Idle", commanded_ee_quaternion_base_xyzw=(0, 0, 0, 1))
     state = RobotState("controller-a", 2, 1, "disarmed", True, measured)
     with LatestStateWriter(ipc, topic=HARDWARE_STATE_TOPIC) as writer:
         writer.receive(encode(state))
@@ -318,6 +322,10 @@ def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(di
         assert result["failure_code"] == "robot_gripper_unavailable" and not diagnostic_policy.calls
         robot = result["robot_state"]
         assert robot["ee_position_base_m"] == [0.25, 0.125, 0.5] and robot["controller_status"] == "disarmed"
+        assert robot["tcp_position_base_m"] == pytest.approx([0.25, 0.224, 0.5])
+        assert robot["tcp_world_m"] == pytest.approx([-0.224, 0.41, 0.5])
+        assert robot["tcp_reference"] == "ee_offset" and robot["tcp_validation_status"] == "unverified"
+        assert robot["tcp_offset_source"] == "historical_estimate" and robot["tcp_offset_ee_m"] == (0.0, 0.0, -0.099)
         assert robot["gripper_width_m"] is None and robot["raw_pose7"] is None
 
         writer.receive(encode(replace(state, sequence=1)))
@@ -328,12 +336,15 @@ def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(di
         writer.receive(encode(replace(state, sequence=3)))
         assert "retired" in read_snapshot(ipc)["message_error"]
 
-        with_width = replace(measured, gripper_width_m=0.08)
+        with_width = replace(measured, gripper_width_m=0.08, ee_quaternion_base_xyzw=(0, q, 0, q))
         writer.receive(encode(replace(state, session_id="controller-b", sequence=2, measurement=with_width)))
         frame, pose = pair(2)
         valid = session.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
         assert valid["execution_mode"] == "inference_only" and valid["action"] == ACTION.tolist()
         assert valid["observation_valid"] and len(valid["observation"]) == 39
+        assert valid["robot_state"]["tcp_position_base_m"] == pytest.approx([0.151, 0.125, 0.5])
+        assert valid["observation"][:3] == pytest.approx([-0.125, 0.311, 0.5])
+        assert valid["observation"][18:21] == valid["observation"][:3]
         assert valid["observation"][3] == pytest.approx(0.08 / 0.085)
         assert valid["robot_state"]["gripper_width_source"] == "robotiq_encoder_estimate"
 
@@ -342,6 +353,20 @@ def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(di
         expired = session.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
         assert expired["failure_code"] == "robot_gripper_unavailable" and expired["action"] is None
         assert len(diagnostic_policy.calls) == 1
+
+    settings = session.metadata()["inputs"]["robot_state"]
+    assert settings["tcp_offset_source"] == "historical_estimate" and settings["tcp_validation_status"] == "unverified"
+
+
+@pytest.mark.parametrize("offset", [[0, 0], [0, 0, float("nan")], [False, 0, -0.099]])
+def test_hardware_rejects_malformed_ee_to_tcp_offset(diagnostic_policy, offset):
+    from panda_deployment.control_protocol import HARDWARE_STATE_TOPIC
+
+    robot_config(diagnostic_policy)
+    diagnostic_policy.config["robot_state"].update(topic=HARDWARE_STATE_TOPIC, tcp_offset_ee_m=offset)
+    diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
+    session = PolicySession(diagnostic_policy.path, live=True)
+    assert "tcp_offset_ee_m" in session.setup_error and session.policy is None
 
 
 def test_ros_state_proxy_requires_opt_in_and_is_rejected_for_replay(diagnostic_policy):

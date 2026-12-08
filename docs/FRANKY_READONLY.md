@@ -48,8 +48,9 @@ Franky v0.9.1 wheel 没有暴露用于独立计算 `J(q) @ dq` 的 Model API。�
 - `gPO` 是编码器位置码，`gPR` 是请求位置回显，`gCU` 是电机电流反馈码。
 - `gACT`、`gGTO`、`gSTA`、`gOBJ`、`gFLT` 保留为激活、动作请求状态、
   夹爪状态、物体检测状态及故障的原始寄存器。
-- 实际指尖间距需要独立测量。由编码器计算估计开度需要校准夹爪型号、指爪、方向和行程。
-  在这些信息得到验证前，`width_measured_m`、`width_estimated_m` 均为 `null`。
+- 此解析器把 `width_measured_m` 和 `width_estimated_m` 留空。启用了 Robotiq 反馈的
+  Hardware Controller 可另用现场经验公式计算 `gripper_width_m`。物理指尖间距仍需独立测量。
+  [同一 Master 上读取 Robotiq 反馈](PANDA_HARDWARE_ROS.md#同一-master-上读取-robotiq-反馈)
   [输入消息](https://github.com/ros-industrial-attic/robotiq/blob/master/robotiq_2f_gripper_control/msg/Robotiq2FGripper_robot_input.msg)
   · [Robotiq 2F 手册](https://assets.robotiq.com/website-assets/support_documents/document/online/2F-85_2F-140_Instruction_Manual_Gen_HTML_20190619.zip/2F-85_2F-140_Instruction_Manual_Gen_HTML/Content/4.%20Control.htm)
 

@@ -25,7 +25,7 @@ from panda_deployment.franky_motion import (
     check_sample_timing, check_translation, commanded_pose, landing_tolerance_m, make_motion, open_robot,
     orientation_error, planner_start, stationary_issue, stop_motion,
 )
-from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+from panda_deployment.franky_readonly import FrankyReadOnlyBackend, read_robotiq_registers
 
 
 NAMESPACE = "/panda_hardware"
@@ -35,6 +35,9 @@ RECEIPT = NAMESPACE + "/receipt"
 RESULT = NAMESPACE + "/result"
 ARM = NAMESPACE + "/arm"
 STOP = NAMESPACE + "/stop"
+ROBOTIQ_INPUT = "/Robotiq2FGripperRobotInput"
+ROBOTIQ_MAX_AGE_NS = 300_000_000
+ROBOTIQ_MAX_WIDTH_M = 0.08
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
 SEND_WAIT_S = 3.0
@@ -73,6 +76,8 @@ class Controller:
         self.log = logging.getLogger("rosout.panda_hardware")
         self.raw = self.sample = self.measurement = None
         self.reader = FrankyReadOnlyBackend(self._read_native)
+        self.gripper_lock = threading.Lock()
+        self.gripper_sample = None
         self.read_failed = False
         self.session_id = uuid.uuid4().hex
         self.sequence = self.last_command_sequence = self.last_command_timestamp = 0
@@ -85,6 +90,25 @@ class Controller:
     def _read_native(self):
         self.raw = self.robot.state
         return self.raw
+
+    def receive_gripper(self, message):
+        with self.gripper_lock:
+            self.gripper_sample = None
+            try:
+                sample = read_robotiq_registers(message)
+            except ValueError:
+                return
+            registers = sample["registers"]
+            if registers["gACT"] == 1 and registers["gSTA"] == 3 and registers["gFLT"] == 0:
+                width = (229 - registers["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M
+                self.gripper_sample = (sample["host_observed_monotonic_ns"], min(ROBOTIQ_MAX_WIDTH_M, max(0.0, width)))
+
+    def _gripper_width(self):
+        with self.gripper_lock:
+            sample = self.gripper_sample
+        if sample is not None and 0 <= time.monotonic_ns() - sample[0] <= ROBOTIQ_MAX_AGE_NS:
+            return sample[1]
+        return None
 
     def read(self):
         previous = self.sample
@@ -100,7 +124,7 @@ class Controller:
             self.measurement = RobotMeasurement(
                 sample.host_observed_unix_ns, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw,
                 sample.joint_positions_rad, sample.joint_velocities_rad_s,
-                None if velocity is None else velocity.linear_m_s + velocity.angular_rad_s, None,
+                None if velocity is None else velocity.linear_m_s + velocity.angular_rad_s, self._gripper_width(),
                 robot_mode=sample.robot_mode, commanded_ee_quaternion_base_xyzw=orientation,
             )
             self.sample = sample
@@ -291,7 +315,8 @@ class Controller:
             self._finish("stopped", "stop_requested")
 
 
-def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *, state_only=False):
+def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
+                   state_only=False, robotiq_message_type=None):
     check_names(ros)
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
@@ -325,6 +350,10 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             return trigger_response(True, "stop requested; check state and motion result")
 
         ros.on_shutdown(shutdown.set)
+        if state_only and robotiq_message_type is not None:
+            resources.append(ros.Subscriber(
+                ROBOTIQ_INPUT, robotiq_message_type, controller.receive_gripper, queue_size=1,
+            ).unregister)
         if not state_only:
             resources.append(ros.Subscriber(
                 COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
@@ -432,6 +461,7 @@ def main(argv=None):
     serve.add_argument("--limits", required=True, type=Path)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("local", "state-only"), default="local")
+    serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
     send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
@@ -442,6 +472,14 @@ def main(argv=None):
         parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
         state_only = args.mode == "serve" and args.ros_mode == "state-only"
+        robotiq_message_type = None
+        if args.mode == "serve" and args.robotiq_feedback == "true":
+            if not state_only:
+                raise ValueError("Robotiq feedback requires --ros-mode state-only")
+            try:
+                from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as robotiq_message_type
+            except ImportError as exc:
+                raise RuntimeError("source the existing Robotiq driver Catkin setup to load its input message") from exc
         check_ros_transport(state_only=state_only)
         import rospy
         from std_msgs.msg import String
@@ -458,7 +496,8 @@ def main(argv=None):
             if not address:
                 raise ValueError("set PANDA_ROBOT_ADDRESS locally")
             sdk, robot = open_robot(limits, address)
-            run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits, state_only=state_only)
+            run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
+                           state_only=state_only, robotiq_message_type=robotiq_message_type)
         else:
             request_arm = None
             if args.arm:

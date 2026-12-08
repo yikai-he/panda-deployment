@@ -94,6 +94,7 @@ rosservice call /panda_hardware/stop '{}'
 访问。标准 ROS1 不提供节点身份鉴别，Master 发现端口和节点间直连的 TCP 端口都要在
 授权链路上可达。先正常退出本机模式，确认 FCI 已交接，再启动同一个 Launch 的
 `state-only` 模式。该模式只发布 `/panda_hardware/state`，退出使用控制电脑上的 Ctrl+C。
+若实验室允许两台电脑加入现有 Robotiq Master，可按下方流程同时接收夹爪反馈。
 [ROS1 访问控制说明](https://roscon.ros.org/2017/presentations/ROSCon%202017%20SecureROS.pdf#page=2)
 
 **OptiPlex** 在项目根目录执行。继续使用本机已有的 `PANDA_ROBOT_ADDRESS` 和现场批准的
@@ -141,6 +142,50 @@ bash scripts/start_ros_reader.sh
 bash scripts/start_live_policy.sh --mode ros --max-frames 200
 ```
 
-此时感知可运行，Policy 保持 `inference_only`。现有硬件 Controller 的 `gripper_width_m`
-为 `null`，相关诊断会给出 `robot_gripper_unavailable` 和 `action: null`。恢复本机运动验收时，
+此时感知可运行，Policy 保持 `inference_only`。夹爪反馈默认关闭，`gripper_width_m` 为 `null`，
+相关诊断会给出 `robot_gripper_unavailable` 和 `action: null`。恢复本机运动验收时，
 先退出双机 Launch，再使用上面的回环环境和默认 `ros_mode:=local`。
+
+## 同一 Master 上读取 Robotiq 反馈
+
+仅在实验室允许两台电脑加入现有 Driver 的 `11311` Master 时启用。Controller 在
+`state-only` 下订阅 `/Robotiq2FGripperRobotInput`，仍只发布 `/panda_hardware/state`。
+反馈由已经运行的 Driver 提供。沿用 FCI 交接和碰撞设置核对流程。
+
+**OptiPlex** 在项目根目录执行。选择已有 Robotiq 工作区的 `devel/setup.bash`，按授权
+链路分别填入 Master 和 OptiPlex 的 IPv4。Master 位于 OptiPlex 时填入同一个地址。
+
+```bash
+source /opt/ros/noetic/setup.bash
+read -r -e -p '现有 Robotiq Catkin setup.bash: ' ROBOTIQ_SETUP
+source "$ROBOTIQ_SETUP"
+read -r -p 'Robotiq Master 的授权 IPv4: ' MASTER_IP
+read -r -p 'OptiPlex 的授权 IPv4: ' ROS_IP
+export ROS_IP ROS_MASTER_URI="http://${MASTER_IP}:11311"
+unset ROS_HOSTNAME ROS_IPV6
+export ROS_PACKAGE_PATH="$PWD${ROS_PACKAGE_PATH:+:$ROS_PACKAGE_PATH}"
+rostopic type /Robotiq2FGripperRobotInput
+roslaunch panda_deployment panda_hardware_controller.launch \
+  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  confirm_fci_and_collision_settings:=true ros_mode:=state-only robotiq_feedback:=true
+```
+
+预期消息类型为 `robotiq_2f_gripper_control/Robotiq2FGripper_robot_input`。
+Controller 接受 `gACT=1`、`gSTA=3`、`gFLT=0` 的有效输入，沿用现场经验公式
+`(229 - gPO) / 226 * 0.08`，将结果裁剪至 `0–0.08 m`。`gPO` 是实际编码器位置码，
+`gripper_width_m` 是由此估计的开度。正常接收时可跨多个机器人状态样本使用同一份反馈。
+故障、未激活、无效反馈会立即使开度失效。超过本机接收时间 300 ms 的反馈也失效。
+开度失效时发布 `null`，机械臂状态继续独立更新。
+[Robotiq 输入寄存器手册](https://s3.amazonaws.com/com-robotiq-website-prod-assets/website-assets/support_documents/document/Robotiq_2F-85_and_2F-140_Instruction_Manual_Universal_Robots_20240226.pdf#page=54)
+
+**4090** 沿用上述 Reader 和启动命令。在 `configs/local/lab.env` 中将 `ROS_MASTER_URI`
+改为 `http://<Robotiq_Master_IP>:11311`，保留 `ROS_IP` 为 4090 自身地址，
+`ROS_STATE_TOPIC` 为 `/panda_hardware/state`。4090 只需现有 Reader 的标准 ROS 消息环境。
+用 Reader 的 `--inspect` 检查 `controller_state.measurement.gripper_width_m`。
+现场示例的 `gPO=3` 对应 `0.08 m`，Observation 保留已有的开度归一化基准 `0.085 m`，
+对应约 `0.9412`。有新鲜的机械臂状态和有效物体位姿后，核对日志 `observation_valid` 和
+`action_valid` 为 `true`、观测长度为 39，同时 `execution_mode` 仍为 `inference_only`。
+
+如果现场要求保留独立 `11331`，可保持上述双机隔离配置，在经批准的双网段主机上仅从
+`11311` 转发活动的 `/Robotiq2FGripperRobotInput` 消息到 `11331`。转发路径只涉及反馈，
+并应在输入中断时停止转发，使现有开度时效检查继续生效。

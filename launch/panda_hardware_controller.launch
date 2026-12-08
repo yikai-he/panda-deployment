@@ -2,9 +2,10 @@
   <arg name="limits" />
   <arg name="confirm_fci_and_collision_settings" default="false" />
   <arg name="ros_mode" default="local" />
+  <arg name="robotiq_feedback" default="false" />
   <node pkg="panda_deployment" type="panda_hardware_controller.py"
         name="panda_hardware_controller" output="screen" required="true"
         if="$(arg confirm_fci_and_collision_settings)"
         launch-prefix="/usr/bin/python3 -B"
-        args="serve --limits '$(arg limits)' --confirm-fci-and-collision-settings --ros-mode $(arg ros_mode)" />
+        args="serve --limits '$(arg limits)' --confirm-fci-and-collision-settings --ros-mode $(arg ros_mode) --robotiq-feedback $(arg robotiq_feedback)" />
 </launch>

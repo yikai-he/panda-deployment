@@ -328,6 +328,21 @@ def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(di
         writer.receive(encode(replace(state, sequence=3)))
         assert "retired" in read_snapshot(ipc)["message_error"]
 
+        with_width = replace(measured, gripper_width_m=0.08)
+        writer.receive(encode(replace(state, session_id="controller-b", sequence=2, measurement=with_width)))
+        frame, pose = pair(2)
+        valid = session.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
+        assert valid["execution_mode"] == "inference_only" and valid["action"] == ACTION.tolist()
+        assert valid["observation_valid"] and len(valid["observation"]) == 39
+        assert valid["observation"][3] == pytest.approx(0.08 / 0.085)
+        assert valid["robot_state"]["gripper_width_source"] == "robotiq_encoder_estimate"
+
+        writer.receive(encode(replace(state, session_id="controller-b", sequence=3)))
+        frame, pose = pair(3)
+        expired = session.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
+        assert expired["failure_code"] == "robot_gripper_unavailable" and expired["action"] is None
+        assert len(diagnostic_policy.calls) == 1
+
 
 def test_ros_state_proxy_requires_opt_in_and_is_rejected_for_replay(diagnostic_policy):
     import time

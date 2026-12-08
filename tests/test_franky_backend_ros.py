@@ -15,7 +15,7 @@ from panda_deployment.control_protocol import CommandReceipt, MotionResult, Robo
 from panda_deployment.franky_motion import Limits
 from scripts import panda_hardware_controller as hardware
 from scripts.panda_hardware_controller import (
-    ARM, COMMAND, RECEIPT, RESULT, STATE, STOP, check_ros_transport, run_controller, send_target,
+    ARM, COMMAND, RECEIPT, RESULT, ROBOTIQ_INPUT, STATE, STOP, check_ros_transport, run_controller, send_target,
 )
 
 
@@ -163,7 +163,8 @@ def setup(tmp_path, monkeypatch, request):
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param == "state-only")
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq"),
+                           robotiq_message_type=SimpleNamespace if param == "robotiq" else None)
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -279,6 +280,36 @@ def test_network_state_only_registers_no_motion_interfaces(setup):
     ros, robot, initial = setup
     wait(lambda: matching(ros, STATE, lambda state: state.sequence > initial.sequence and state.valid))
     assert ros.publishers == [STATE] and not ros.services and not ros.subscriptions
+    assert not robot.moves and robot.stops == 0
+
+
+@pytest.mark.parametrize("setup", ["robotiq"], indirect=True)
+def test_robotiq_feedback_estimates_width_and_expires_independently(setup):
+    ros, robot, latest = setup
+    assert ros.publishers == [STATE] and ros.subscriptions == [ROBOTIQ_INPUT] and not ros.services
+    registers = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=0, gPO=116, gCU=0)
+    callback = ros.subscribers[ROBOTIQ_INPUT]
+
+    def wait_width(width):
+        nonlocal latest
+        latest = wait(lambda: matching(ros, STATE, lambda state: state.sequence > latest.sequence
+                                       and state.valid and state.measurement.gripper_width_m == width))
+        assert latest.controller_status == "disarmed" and latest.fault_reason is None
+
+    for position, width in ((3, 0.08), (116, 0.04), (0, 0.08), (255, 0.0)):
+        callback(SimpleNamespace(**dict(registers, gPO=position)))
+        wait_width(width)
+
+    for invalid in ({"gFLT": 14}, {"gACT": 0}, {"gSTA": 1}, {"gPO": -1}):
+        callback(SimpleNamespace(**registers))
+        wait_width(0.04)
+        callback(SimpleNamespace(**dict(registers, **invalid)))
+        wait_width(None)
+
+    callback(SimpleNamespace(**registers))
+    wait_width(0.04)
+    wait_width(0.04)  # Multiple robot samples can use the same fresh gripper feedback.
+    wait_width(None)  # The gripper stopped publishing while robot samples continued.
     assert not robot.moves and robot.stops == 0
 
 
@@ -478,13 +509,14 @@ def test_protocol_rejects_ambiguous_envelope_and_invalid_state():
         RobotState("test", 1, 1, "disarmed", True)
 
 
-@pytest.mark.parametrize("mode", ["local", "state-only"])
-def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize(("mode", "feedback"), [("local", False), ("state-only", False), ("state-only", True)])
+def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, monkeypatch, mode, feedback):
     root = Path(hardware.__file__).resolve().parents[1]
     assert [path.name for path in (root / "launch").glob("*.launch")] == ["panda_hardware_controller.launch"]
     launch = ElementTree.parse(root / "launch/panda_hardware_controller.launch").getroot()
     assert launch.find("arg[@name='confirm_fci_and_collision_settings']").get("default") == "false"
     assert launch.find("arg[@name='ros_mode']").get("default") == "local"
+    assert launch.find("arg[@name='robotiq_feedback']").get("default") == "false"
     node = launch.find("node")
     assert node.get("pkg") == ElementTree.parse(root / "package.xml").findtext("name")
     assert node.get("type") == Path(hardware.__file__).name and node.get("launch-prefix") == "/usr/bin/python3 -B"
@@ -496,6 +528,10 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     monkeypatch.setitem(sys.modules, "rospy", ros)
     monkeypatch.setitem(sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
     monkeypatch.setitem(sys.modules, "std_srvs.srv", SimpleNamespace(Trigger=object, TriggerResponse=object))
+    message_type = SimpleNamespace if feedback else None
+    if feedback:
+        monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg",
+                            SimpleNamespace(Robotiq2FGripper_robot_input=message_type))
     monkeypatch.setattr(hardware, "check_ros_transport", Mock())
     load = Mock(return_value=object())
     monkeypatch.setattr(Limits, "load", load)
@@ -511,10 +547,16 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
         hardware.main(argv)
     assert missing.value.code == 2
     connect.assert_not_called()
+    if feedback:
+        argv += ["--robotiq-feedback", "true"]
+    else:
+        monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg", None)
+        assert hardware.main([*argv, "--confirm-fci-and-collision-settings", "--robotiq-feedback", "true"]) == 1
+        connect.assert_not_called()
     assert hardware.main([*argv, "--confirm-fci-and-collision-settings"]) == 0
     load.assert_called_once_with(path)
     connect.assert_called_once_with(load.return_value, "mock-address")
     hardware.check_ros_transport.assert_called_once_with(state_only=mode == "state-only")
     run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
-                                state_only=mode == "state-only")
+                                state_only=mode == "state-only", robotiq_message_type=message_type)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

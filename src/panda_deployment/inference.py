@@ -103,7 +103,7 @@ class RosPolicyState:
         self.topic = config.get("topic", TOPIC)
         if self.topic not in (TOPIC, HARDWARE_STATE_TOPIC):
             raise ValueError(f"unsupported robot state topic: {self.topic}")
-        self.gripper_source = "controller_reported_width" if self.topic == HARDWARE_STATE_TOPIC else "controller_reported_estimate"
+        self.gripper_source = "robotiq_encoder_estimate" if self.topic == HARDWARE_STATE_TOPIC else "controller_reported_estimate"
         self.max_age_s = _positive_seconds(config["max_age_s"], "robot_state.max_age_s")
         self.max_skew_s = _positive_seconds(config["max_receive_skew_s"], "robot_state.max_receive_skew_s")
         self.world_from_base = world_from_base

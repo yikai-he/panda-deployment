@@ -51,6 +51,7 @@ id_ecdsa*
 # Local reference material and unpublished lab reports
 /action_execution*.py
 /DEPLOYMENT_READINESS_REVIEW.md
+/Panda_Deployment_Lab_Startup_GitHub.md
 /slides/
 
 # Externally supplied models, meshes, and FoundationPose checkouts

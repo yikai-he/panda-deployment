@@ -42,6 +42,16 @@
 YOLO 权重、CAD 和 FoundationPose 预测器文件。
 两个启动入口共用其中的 `ROS_STATE_DIR`，默认 `$LAB_ROOT/.runtime/panda-ros-state`。
 
+如果 `mycpp` 在另一个 FoundationPose checkout 编译，在已有的 `configs/local/lab.env`
+里添加 `FP_CPP_BUILD`，指向包含与当前 Conda Python 兼容的 `mycpp*.so` 的目录。
+留空时使用 `$FOUNDATIONPOSE_REPO/mycpp/build`。可选的 `MAX_JOBS` 为正整数，限制
+PyTorch CUDA 扩展通过 Ninja 编译时的并发数。
+
+```bash
+FP_CPP_BUILD="/path/to/compiled/FoundationPose/mycpp/build"
+MAX_JOBS=2
+```
+
 ## 双终端启动
 
 Terminal A 以前台运行 Reader。脚本在干净的系统环境中加载 Noetic，检查 Master
@@ -58,6 +68,10 @@ Terminal B 初始化 `metaworld`，载入感知缓存设置，确认 Reader 已�
 
 感知进程使用 `$LAB_ROOT/.cache/panda-deployment` 下现场已用的 PyTorch 扩展、Warp
 内核和 Ultralytics 设置目录。 [PyTorch](https://github.com/pytorch/pytorch/blob/v2.4.1/torch/utils/cpp_extension.py) · [Warp](https://nvidia.github.io/warp/v1.18/user_guide/faq.html) · [Ultralytics](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/utils/__init__.py)
+
+脚本隔离 ROS Python 环境后设置 FoundationPose 和已编译扩展的搜索路径。在线进程
+在初始化 FoundationPose 前导入并检查 `mycpp` 的文件来源和 `cluster_poses`，在终端及
+`run.log` 中显示模块路径。部署使用已有 `mycpp` 构建。
 
 ```bash
 bash scripts/start_live_policy.sh
@@ -106,6 +120,7 @@ Terminal A 按 **Ctrl+C** 停止 Reader。原目录保留，运行中的 Termina
 | `ROS state Reader already running` | 同一目录已有 Reader 持锁。回到对应终端管理 Reader，保留 `reader.lock` 和 `latest.json`。 |
 | IPC 路径或权限错误 | 选择当前用户拥有的本机私有目录。默认由 Reader 以 `0700` 创建，路径各级使用真实目录。 |
 | 缺少资源或 FoundationPose 路径不符 | 查明报错路径，确认 `LIVE_CFG` 指向验收版本、私人 checkout 与其权重一致。 |
+| `FoundationPose mycpp check failed` 或 `cluster_poses` 不可用 | 核对 `FP_CPP_BUILD` 指向现有扩展目录，确认扩展匹配当前 Conda Python，再查看终端输出中的实际模块路径。 |
 | OpenCV 显示失败 | 检查实验室桌面会话，或使用 `--no-show`。 |
 
 可在项目根目录通过已有只读 CLI 检查本机快照。

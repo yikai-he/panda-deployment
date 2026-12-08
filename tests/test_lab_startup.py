@@ -37,8 +37,19 @@ def lab(tmp_path):
         asset.touch()
 
     fp = tmp_path / "private FoundationPose"
-    fp.mkdir()
-    (fp / "estimater.py").touch()
+    checkout_build = fp / "mycpp" / "build"
+    checkout_build.mkdir(parents=True)
+    (checkout_build / "mycpp.py").write_text("def cluster_poses(): return 'checkout build'\n")
+    cpp_build = tmp_path / "independent FoundationPose" / "mycpp" / "build"
+    cpp_build.mkdir(parents=True)
+    (cpp_build / "mycpp.py").write_text("def cluster_poses(): return 'configured build'\n")
+    (fp / "estimater.py").write_text("""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent / 'mycpp' / 'build'))
+import mycpp
+""")
     for run in ("2024-01-11-20-02-45", "2023-10-28-18-33-37"):
         weights = fp / "weights" / run
         weights.mkdir(parents=True)
@@ -81,11 +92,17 @@ parser.add_argument('--show', action='store_true')
 parser.add_argument('--save-visualization', action='store_true')
 args = parser.parse_args()
 assert Path.cwd() == Path(__file__).resolve().parents[1]
-assert 'PYTHONPATH' not in os.environ and 'PYTHONHOME' not in os.environ
+build, repository = map(Path, os.environ['PYTHONPATH'].split(os.pathsep))
+assert 'PYTHONHOME' not in os.environ
+import estimater
+
+assert Path(estimater.__file__).parent == repository
+assert Path(estimater.mycpp.__file__).parent == build
+assert callable(estimater.mycpp.cluster_poses)
 assert 'ROS_MASTER_URI' not in os.environ and 'ROS_IP' not in os.environ
 assert os.environ['PYTHONNOUSERSITE'] == os.environ['PYTHONDONTWRITEBYTECODE'] == '1'
-for key in ('TORCH_EXTENSIONS_DIR', 'WARP_CACHE_PATH', 'YOLO_CONFIG_DIR'):
-    assert Path(os.environ[key]).is_dir()
+cache_paths = {key: Path(os.environ[key]) for key in ('TORCH_EXTENSIONS_DIR', 'WARP_CACHE_PATH', 'YOLO_CONFIG_DIR')}
+assert all(path.is_dir() for path in cache_paths.values())
 assert args.backend == 'panda_deployment.perception.realsense:create_camera'
 assert args.config.name == 'validated.yaml'
 assert args.backend_config == args.output / 'camera.yaml'
@@ -100,7 +117,9 @@ try:
 except KeyboardInterrupt:
     print('mock camera and video writer released', flush=True)
 finally:
-    (args.output / 'live_metrics.json').write_text(json.dumps(vars(args), default=str))
+    metrics = {**vars(args), 'mycpp': estimater.mycpp.cluster_poses(), 'max_jobs': os.getenv('MAX_JOBS'),
+               'cache_paths': cache_paths}
+    (args.output / 'live_metrics.json').write_text(json.dumps(metrics, default=str))
 raise SystemExit(int(os.getenv('MOCK_LIVE_EXIT', '0')))
 """)
 
@@ -177,12 +196,13 @@ class Subscriber:
     values = {"LAB_ROOT": tmp_path, "CONDA_SH": conda_sh, "CONDA_ENV": "metaworld", "ROS_SETUP": ros_setup,
               "ROS_MASTER_URI": "http://127.0.0.1:9/", "ROS_IP": "127.0.0.1", "ROS_STATE_DIR": ipc,
               "LIVE_CFG": live, "POLICY_CFG": project / "configs" / "policy_push_cube_smoke.yaml",
-              "FOUNDATIONPOSE_REPO": fp, "CAMERA_SERIAL": "123456789012", "VIDEO_FPS": 20}
+              "FOUNDATIONPOSE_REPO": fp, "FP_CPP_BUILD": cpp_build,
+              "CAMERA_SERIAL": "123456789012", "VIDEO_FPS": 20}
     config.write_text("".join(f"{key}={shlex.quote(str(value))}\n" for key, value in values.items()))
     config.chmod(0o600)
     env = {**os.environ, "PYTHONHOME": "/mock-ros", "PYTHONPATH": "/mock-ros/dist-packages",
            "ROS_MASTER_URI": "http://unused.invalid/", "ROS_IP": "unused", "CONDA_PREFIX": "/other-mock-conda"}
-    return SimpleNamespace(project=project, config=config, root=tmp_path, env=env, ipc=ipc, ros=ros,
+    return SimpleNamespace(project=project, config=config, root=tmp_path, env=env, ipc=ipc, ros=ros, cpp_build=cpp_build,
                            ros_setup=ros_setup, conda_sh=conda_sh, yolo=yolo, live=live, values=values)
 
 
@@ -264,6 +284,50 @@ def test_live_preflight_failures(lab, failure, message):
     result = run(lab, "live", "--mode", "manual")
     assert result.returncode != 0 and message in result.stderr
     assert not (lab.root / "results").exists()
+
+
+def test_live_uses_configured_mycpp_and_reuses_caches(lab):
+    lab.config.write_text(lab.config.read_text() + "MAX_JOBS=2\n")
+    lab.env["MAX_JOBS"] = "4"
+    cache = lab.root / ".cache" / "panda-deployment"
+    paths = {"TORCH_EXTENSIONS_DIR": cache / "torch-cu121-sm89", "WARP_CACHE_PATH": cache / "warp-sm89",
+             "YOLO_CONFIG_DIR": cache / "ultralytics"}
+    markers = [path / "existing-cache-entry" for path in paths.values()]
+    for marker in markers:
+        marker.parent.mkdir(parents=True)
+        marker.write_text("existing")
+    output, options = result_directory(run(lab, "live", "--mode", "perception"))
+    assert options["mycpp"] == "configured build" and options["max_jobs"] == "2"
+    assert options["cache_paths"] == {name: str(path) for name, path in paths.items()}
+    assert f"FoundationPose mycpp: {lab.cpp_build / 'mycpp.py'}" in (output / "run.log").read_text()
+    assert all(marker.read_text() == "existing" for marker in markers)
+
+
+def test_live_can_use_checkout_mycpp_build(lab):
+    lab.config.write_text(lab.config.read_text() + "FP_CPP_BUILD=\n")
+    _, options = result_directory(run(lab, "live", "--mode", "perception"))
+    assert options["mycpp"] == "checkout build"
+
+
+@pytest.mark.parametrize("failure, message", [
+    ("missing-build", "FP_CPP_BUILD does not exist"),
+    ("missing-module", "mycpp.__file__"),
+    ("invalid-api", "mycpp.cluster_poses is not callable"),
+    ("invalid-jobs", "MAX_JOBS must be a positive integer"),
+])
+def test_live_rejects_invalid_mycpp_setup(lab, failure, message):
+    module = lab.cpp_build / "mycpp.py"
+    if failure == "missing-build":
+        shutil.rmtree(lab.cpp_build)
+    elif failure == "missing-module":
+        module.unlink()
+    elif failure == "invalid-api":
+        module.write_text("cluster_poses = None\n")
+    else:
+        lab.config.write_text(lab.config.read_text() + "MAX_JOBS=0\n")
+    result = run(lab, "live", "--mode", "perception")
+    assert result.returncode == 1 and message in result.stderr + result.stdout
+    assert "mock live launched" not in result.stdout
 
 
 @pytest.mark.parametrize("case, message", [

@@ -59,6 +59,13 @@ require_absolute CONDA_SH "${CONDA_SH:-}"
 [[ -n ${CONDA_ENV:-} ]] || lab_error 'Set CONDA_ENV in configs/local/lab.env.'
 require_absolute LIVE_CFG "${LIVE_CFG:-}"
 require_absolute FOUNDATIONPOSE_REPO "${FOUNDATIONPOSE_REPO:-}"
+FP_CPP_BUILD=${FP_CPP_BUILD:-$FOUNDATIONPOSE_REPO/mycpp/build}
+require_absolute FP_CPP_BUILD "$FP_CPP_BUILD"
+[[ -d $FP_CPP_BUILD ]] || lab_error "FP_CPP_BUILD does not exist: $FP_CPP_BUILD. Set it to the existing mycpp build directory."
+max_jobs=${MAX_JOBS:-}
+if [[ -n $max_jobs && ! $max_jobs =~ ^[0-9]*[1-9][0-9]*$ ]]; then
+    lab_error 'MAX_JOBS must be a positive integer when set.'
+fi
 [[ ${CAMERA_SERIAL:-} =~ ^[0-9]+$ ]] || lab_error 'Set CAMERA_SERIAL to the RealSense numeric serial.'
 if [[ $mode != perception ]]; then
     require_absolute POLICY_CFG "${POLICY_CFG:-}"
@@ -72,7 +79,11 @@ python_bin="${CONDA_PREFIX:?Conda did not set CONDA_PREFIX}/bin/python"
 [[ -x $python_bin ]] || lab_error "Conda Python not found: $python_bin"
 unset PYTHONPATH PYTHONHOME ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION ROS_ROOT \
     ROS_PACKAGE_PATH ROS_ETC_DIR ROS_MASTER_URI ROS_IP ROS_HOSTNAME
+export PYTHONPATH="$FP_CPP_BUILD:$FOUNDATIONPOSE_REPO"
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+if [[ -n $max_jobs ]]; then
+    export MAX_JOBS="$max_jobs"
+fi
 export TORCH_EXTENSIONS_DIR="$LAB_ROOT/.cache/panda-deployment/torch-cu121-sm89"
 export WARP_CACHE_PATH="$LAB_ROOT/.cache/panda-deployment/warp-sm89"
 export YOLO_CONFIG_DIR="$LAB_ROOT/.cache/panda-deployment/ultralytics"
@@ -162,7 +173,28 @@ printf 'Results: %s\n' "$run_dir"
 # Keep tee open on Ctrl+C while the foreground Python process flushes its outputs.
 trap ':' INT
 set +e
-"$python_bin" -u scripts/live_perception.py --config "$LIVE_CFG" \
+"$python_bin" -u -c '
+import runpy
+import sys
+from pathlib import Path
+
+build = Path(sys.argv[1]).resolve()
+sys.argv = sys.argv[2:]
+try:
+    # Keep this module cached when FoundationPose adjusts sys.path during import.
+    import mycpp
+
+    origin = getattr(mycpp, "__file__", None)
+    if not origin or not Path(origin).is_file() or not Path(origin).parent.resolve().is_relative_to(build):
+        raise ImportError(f"mycpp.__file__={origin!r} is outside the configured build or missing")
+    if not callable(getattr(mycpp, "cluster_poses", None)):
+        raise ImportError(f"mycpp.cluster_poses is not callable in {origin}")
+except (ImportError, OSError) as exc:
+    sys.exit(f"FoundationPose mycpp check failed for FP_CPP_BUILD={build}: {exc}. "
+             "Use the existing build for the activated Conda Python.")
+print(f"FoundationPose mycpp: {origin}")
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$FP_CPP_BUILD" scripts/live_perception.py --config "$LIVE_CFG" \
     --backend panda_deployment.perception.realsense:create_camera \
     --backend-config "$run_dir/camera.yaml" --output "$run_dir" --video-fps "$video_fps" \
     "${policy_options[@]}" "${show[@]}" "${video[@]}" "${options[@]}" \

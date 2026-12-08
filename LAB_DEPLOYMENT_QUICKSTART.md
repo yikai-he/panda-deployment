@@ -12,7 +12,9 @@
 source configs/local/lab.env
 source "$CONDA_SH"
 conda activate "$CONDA_ENV"
-unset PYTHONPATH
+unset PYTHONHOME
+export PYTHONPATH="${FP_CPP_BUILD:-$FOUNDATIONPOSE_REPO/mycpp/build}:$FOUNDATIONPOSE_REPO"
+if [[ -n ${MAX_JOBS:-} ]]; then export MAX_JOBS; fi
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 export TORCH_EXTENSIONS_DIR="$LAB_ROOT/.cache/panda-deployment/torch-cu121-sm89"
 export WARP_CACHE_PATH="$LAB_ROOT/.cache/panda-deployment/warp-sm89"

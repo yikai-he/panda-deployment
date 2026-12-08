@@ -91,4 +91,4 @@ ROS 状态到本机的接收年龄，以及两者接收时间差的绝对值。�
 
 后续需确认实际 EE 和 base 定义、标定 EE-to-TCP 偏移、验证 Robotiq 指垫宽度、
 采集 camera-to-robot 外参、获得源时间戳并验证状态同步、确定实际部署时钟。
-Action Adapter、Safety Supervisor 和真实机器人闭环执行属于后续阶段。
+已实现的 Action Adapter 用于离线回放。正式 Policy 闭环执行属于后续阶段。 [离线控制层](SAC_CONTROLLER.md)

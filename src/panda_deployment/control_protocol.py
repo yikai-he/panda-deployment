@@ -9,7 +9,7 @@ SCHEMA_VERSION = 1
 ROBOT_BASE = "robot_base"
 POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
-CONTROLLER_STATES = ("disarmed", "mock_active", "armed", "moving", "stopped", "fault", "closed")
+CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
 
 XYZ = Tuple[float, float, float]
 Quaternion = Tuple[float, float, float, float]
@@ -61,7 +61,7 @@ class RobotMeasurement:
     ee_quaternion_base_xyzw: Quaternion
     joint_positions_rad: Tuple[float, ...]
     joint_velocities_rad_s: Tuple[float, ...]
-    cartesian_velocity_base: Tuple[float, ...]  # linear XYZ m/s, angular XYZ rad/s
+    cartesian_velocity_base: Optional[Tuple[float, ...]]  # linear XYZ m/s, angular XYZ rad/s
     gripper_width_m: Optional[float]
     valid: bool = True
     robot_mode: Optional[str] = None
@@ -69,9 +69,11 @@ class RobotMeasurement:
 
     def __post_init__(self):
         positive_int(self.timestamp_ns, "measurement timestamp_ns")
-        for field, count in (("ee_position_base_m", 3), ("joint_positions_rad", 7),
-                             ("joint_velocities_rad_s", 7), ("cartesian_velocity_base", 6)):
+        for field, count in (("ee_position_base_m", 3), ("joint_positions_rad", 7), ("joint_velocities_rad_s", 7)):
             object.__setattr__(self, field, finite_vector(getattr(self, field), count, field))
+        field = "cartesian_velocity_base"
+        if getattr(self, field) is not None:
+            object.__setattr__(self, field, finite_vector(getattr(self, field), 6, field))
         field = "ee_quaternion_base_xyzw"
         object.__setattr__(self, field, unit_quaternion(getattr(self, field), field))
         if self.gripper_width_m is not None:

@@ -1,18 +1,413 @@
 #!/usr/bin/env python3
-"""Serve on a local ROS1 master or submit one supervised absolute Panda target."""
+"""Local ROS1 endpoint for supervised Franky one-shot Cartesian translations."""
 
 import argparse
+import logging
+import math
 import os
 import sys
+import threading
+import time
+import uuid
+from collections import deque
 from pathlib import Path
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from panda_deployment.franky_backend import FrankyRobotBackend
-from panda_deployment.franky_motion import Limits
-from panda_deployment.panda_hardware_ros import (
-    ARM, check_names, require_loopback, run_controller, send_target,
+from panda_deployment.control_protocol import (
+    CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode, finite_vector,
 )
+from panda_deployment.franky_motion import (
+    Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_motion_safety, check_robot_interlocks,
+    check_sample_timing, check_translation, commanded_pose, landing_tolerance_m, make_motion, open_robot,
+    orientation_error, planner_start, stationary_issue, stop_motion,
+)
+from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+
+
+NAMESPACE = "/panda_hardware"
+STATE = NAMESPACE + "/state"
+COMMAND = NAMESPACE + "/command"
+RECEIPT = NAMESPACE + "/receipt"
+RESULT = NAMESPACE + "/result"
+ARM = NAMESPACE + "/arm"
+STOP = NAMESPACE + "/stop"
+ARM_WINDOW_NS = 10_000_000_000
+COMMAND_TTL_NS = 1_000_000_000
+SEND_WAIT_S = 3.0
+
+
+def require_loopback(environ=None):
+    environ = os.environ if environ is None else environ
+    master = urlparse(environ.get("ROS_MASTER_URI", ""))
+    if (master.scheme != "http" or master.hostname != "127.0.0.1" or not master.port
+            or environ.get("ROS_IP") != "127.0.0.1" or environ.get("ROS_HOSTNAME")
+            or environ.get("ROS_IPV6") == "on"):
+        raise ValueError("use an isolated IPv4 loopback ROS master and ROS_IP=127.0.0.1 with ROS_HOSTNAME unset")
+
+
+def check_names(ros):
+    if any(ros.resolve_name(name) != name for name in (STATE, COMMAND, RECEIPT, RESULT, ARM, STOP)):
+        raise ValueError("hardware topics and services cannot be remapped")
+
+
+class Controller:
+    """The ROS loop owns the SDK and all motion transitions."""
+
+    def __init__(self, sdk, robot, limits, publish_result):
+        self.sdk = sdk
+        self.robot = robot
+        self.limits = limits
+        self.publish_result = publish_result
+        self.log = logging.getLogger("rosout.panda_hardware")
+        self.raw = self.sample = self.measurement = None
+        self.reader = FrankyReadOnlyBackend(self._read_native)
+        self.read_failed = False
+        self.session_id = uuid.uuid4().hex
+        self.sequence = self.last_command_sequence = self.last_command_timestamp = 0
+        self.status = "disarmed"
+        self.fault_reason = None
+        self.armed_at_ns = self.arm_until_ns = self.arm_position = None
+        self.command = self.start = self.deadline_ns = None
+        self.joined = False
+
+    def _read_native(self):
+        self.raw = self.robot.state
+        return self.raw
+
+    def read(self):
+        previous = self.sample
+        self.sample = self.measurement = None
+        reason = "backend_state_failed"
+        try:
+            sample = self.reader.read_state()
+            reason = "invalid_or_stale_robot_state"
+            check_sample_timing(sample, previous, self.limits)
+            reason = "backend_state_failed"
+            _, orientation = commanded_pose(self.raw)
+            velocity = sample.estimated_cartesian_velocity_base if previous is not None else None
+            self.measurement = RobotMeasurement(
+                sample.host_observed_unix_ns, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw,
+                sample.joint_positions_rad, sample.joint_velocities_rad_s,
+                None if velocity is None else velocity.linear_m_s + velocity.angular_rad_s, None,
+                robot_mode=sample.robot_mode, commanded_ee_quaternion_base_xyzw=orientation,
+            )
+            self.sample = sample
+        except Exception:
+            status = self.status
+            report = not self.read_failed or status in ("armed", "moving")
+            self.read_failed = True
+            try:
+                if status in ("armed", "moving"):
+                    self.stop(reason)
+            finally:
+                if report:
+                    self.log.exception("Franky state read failed in controller status %s (%s)", status, reason)
+        else:
+            self.read_failed = False
+
+    def state(self):
+        self.sequence += 1
+        stamp = self.measurement.timestamp_ns if self.measurement is not None else time.time_ns()
+        return RobotState(self.session_id, self.sequence, stamp, self.status, self.measurement is not None,
+                          self.measurement, self.fault_reason)
+
+    def _admission_issue(self):
+        if self.measurement is None or self.measurement.cartesian_velocity_base is None:
+            return "fresh_state_and_velocity_required"
+        try:
+            check_sample_timing(self.sample, None, self.limits)
+            check_motion_safety(self.sample, self.raw, self.limits)
+        except (ValueError, RuntimeError) as exc:
+            return str(exc)
+        return stationary_issue(self.sample.joint_velocities_rad_s)
+
+    def arm(self):
+        if self.status != "disarmed":
+            return f"controller_{self.status}"
+        issue = self._admission_issue()
+        if issue is not None:
+            return issue
+        self.armed_at_ns = time.time_ns()
+        self.arm_until_ns = time.monotonic_ns() + ARM_WINDOW_NS
+        self.arm_position = self.sample.ee_position_base_m
+        self.status = "armed"
+        return None
+
+    def _rejected(self, command, reason, error=None):
+        return CommandReceipt(self.session_id, time.time_ns(),
+                              None if command is None else command.session_id,
+                              None if command is None else command.sequence,
+                              False, self.status, reason, error)
+
+    def submit(self, wire, interrupted):
+        try:
+            command = decode(wire)
+            if not isinstance(command, RobotCommand):
+                raise ValueError("expected robot_command")
+        except (ValueError, RecursionError, OverflowError):
+            return self._rejected(None, "invalid_command")
+        if self.status != "armed":
+            return self._rejected(command, self.fault_reason or f"controller_{self.status}")
+        if command.session_id != self.session_id:
+            return self._rejected(command, "session_mismatch")
+        if command.sequence <= self.last_command_sequence:
+            return self._rejected(command, "duplicate_or_out_of_order_command")
+        self.last_command_sequence = command.sequence
+        if command.valid_for_ns > COMMAND_TTL_NS:
+            return self._rejected(command, "command_validity_limit")
+        if not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns:
+            return self._rejected(command, "expired_or_future_command")
+        if command.timestamp_ns < self.armed_at_ns:
+            return self._rejected(command, "command_predates_arm")
+        if command.timestamp_ns <= self.last_command_timestamp:
+            return self._rejected(command, "out_of_order_command_timestamp")
+        self.last_command_timestamp = command.timestamp_ns
+        if command.target_gripper_width_m is not None:
+            return self._rejected(command, "gripper_mapping_unverified")
+
+        # A safety refusal consumes this one-shot authorization.
+        self.status = "disarmed"
+        issue = self._admission_issue()
+        if issue is not None:
+            self.log.warning("Panda command refused: %s", issue)
+            return self._rejected(command, issue)
+        actual = self.sample.ee_position_base_m
+        target = command.target_ee_position_base_m
+        error = math.dist(actual, target)
+        if not self.limits.contains(target):
+            return self._rejected(command, "target_outside_workspace", error if math.isfinite(error) else None)
+        if max(error, math.dist(self.arm_position, target)) > self.limits.max_step:
+            return self._rejected(command, "target_step_limit", error if math.isfinite(error) else None)
+        try:
+            commanded, orientation = planner_start(self.raw, self.sample)
+            if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
+                raise ValueError("target must hold the current commanded EE orientation")
+            check_translation(actual, commanded, target, self.limits)
+            if error < MIN_OBSERVED_M:
+                raise ValueError("target is too close to the measured EE for a one-shot motion")
+        except (ValueError, RuntimeError) as exc:
+            self.log.warning("Panda command refused: %s", exc)
+            return self._rejected(command, str(exc), error)
+        try:
+            motion = make_motion(self.sdk, target, orientation, self.limits)
+            if interrupted():
+                return self._rejected(command, "stop_requested", error)
+            now = time.monotonic_ns()
+            if now >= self.arm_until_ns:
+                return self._rejected(command, "arm_window_expired", error)
+            if not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns:
+                return self._rejected(command, "expired_or_future_command", error)
+            if now - self.sample.host_observed_monotonic_ns > self.limits.state_age_ns:
+                return self._rejected(command, "invalid_or_stale_robot_state", error)
+            self.start, self.command, self.joined = self.sample, command, False
+            self.deadline_ns = now + int(self.limits.timeout * 1e9)
+            self.robot.move(motion, asynchronous=True)
+        except Exception:
+            try:
+                self.stop("backend_apply_failed")
+            finally:
+                self.log.exception("Franky motion submission failed")
+            return self._rejected(command, self.fault_reason, error)
+        self.status = "moving"
+        return CommandReceipt(self.session_id, time.time_ns(), command.session_id, command.sequence,
+                              True, self.status, tracking_error_m=error)
+
+    def supervise(self):
+        if self.status not in ("armed", "moving"):
+            return
+        now = time.monotonic_ns()
+        if self.status == "armed" and now >= self.arm_until_ns:
+            self.status = "disarmed"
+            return
+        if self.status == "moving" and now >= self.deadline_ns:
+            self.stop("motion_completion_timeout")
+            return
+        try:
+            actual = self.sample.ee_position_base_m
+            if self.status == "armed":
+                check_robot_interlocks(self.sample, self.raw, self.limits, active=True)
+                if math.dist(actual, self.arm_position) > self.limits.max_step:
+                    self.stop("tracking_error_limit")
+                return
+
+            check_motion_safety(self.sample, self.raw, self.limits, active=True)
+            start = self.start.ee_position_base_m
+            target = self.command.target_ee_position_base_m
+            error = math.dist(actual, target)
+            if (max(error, math.dist(actual, start)) > self.limits.max_step
+                    or orientation_error(self.sample.ee_quaternion_base_xyzw, self.start.ee_quaternion_base_xyzw)
+                    > ORIENTATION_TOLERANCE_RAD):
+                raise ValueError("measured EE exceeded the motion bounds")
+
+            if not self.joined:
+                self.joined = self.robot.poll_motion()
+                return  # Confirm the endpoint using a state sample read after the SDK finished.
+            if self.sample.robot_mode != "Idle" or stationary_issue(self.sample.joint_velocities_rad_s) is not None:
+                return  # The existing motion deadline also bounds settling.
+        except Exception:
+            try:
+                self.stop("motion_supervision_failed")
+            finally:
+                self.log.exception("Franky motion supervision failed")
+            return
+        distance = math.dist(start, target)
+        progress = sum((p - a) * (t - a) / distance for p, a, t in zip(actual, start, target))
+        if error <= landing_tolerance_m(distance) and progress >= distance / 4:
+            self.status = "disarmed"
+            self._finish("completed", error=error)
+        else:
+            self.stop("target_not_reached", error=error)
+
+    def _finish(self, status, reason=None, error=None):
+        command, self.command = self.command, None
+        if command is not None:
+            self.publish_result(MotionResult(self.session_id, command.sequence, time.time_ns(), status, reason, error))
+
+    def stop(self, fault=None, *, error=None):
+        accepted = self.status == "moving"
+        if self.fault_reason is None:
+            self.fault_reason = fault
+        if self.command is not None and not self.joined:
+            if not stop_motion(self.robot, lambda event, **fields: self.log.warning("%s: %s", event, fields)):
+                self.fault_reason = self.fault_reason or "controlled_stop_failed"
+        self.status = "fault" if self.fault_reason else "stopped"
+        if not accepted:
+            self.command = None
+        elif self.fault_reason:
+            self._finish("failed", self.fault_reason, error)
+        else:
+            self._finish("stopped", "stop_requested")
+
+
+def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits):
+    check_names(ros)
+    pending = deque(maxlen=1)
+    arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
+    resources = []
+    controller = None
+
+    def interrupted():
+        return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
+
+    try:
+        publishers = []
+        for name in (STATE, RECEIPT, RESULT):
+            publisher = ros.Publisher(name, string_type, queue_size=1 if name == STATE else 8)
+            publishers.append(publisher)
+            resources.append(publisher.unregister)
+        state_pub, receipt_pub, result_pub = publishers
+        controller = Controller(sdk, robot, limits, lambda result: result_pub.publish(encode(result)))
+
+        def request_arm(_):
+            if controller.status != "disarmed" or interrupted():
+                return trigger_response(False, "controller is not available for arming")
+            arm.set()
+            return trigger_response(True, "arm requested; wait for armed state")
+
+        def request_stop(_):
+            stop.set()
+            return trigger_response(True, "stop requested; check state and motion result")
+
+        ros.on_shutdown(shutdown.set)
+        resources.append(ros.Subscriber(
+            COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
+        ).unregister)
+        for name, handler in ((ARM, request_arm), (STOP, request_stop)):
+            resources.append(ros.Service(name, trigger_type, handler).shutdown)
+        while not shutdown.is_set() and not ros.is_shutdown():
+            if stop.is_set():
+                controller.stop()
+                arm.clear()
+                stop.clear()
+            controller.read()
+            if not interrupted():
+                controller.supervise()
+                if arm.is_set():
+                    arm.clear()
+                    issue = controller.arm()
+                    if issue is not None:
+                        ros.logwarn(f"Panda arm refused: {issue}")
+                elif pending:
+                    receipt_pub.publish(encode(controller.submit(pending.popleft(), interrupted)))
+            state_pub.publish(encode(controller.state()))
+            shutdown.wait(POLL_S)
+    finally:
+        try:
+            if controller is not None:
+                controller.stop()
+        finally:
+            for close in reversed(resources):
+                close()
+
+
+def send_target(ros, string_type, target, *, request_arm=None):
+    """Use one state subscription and optionally request exactly one arm."""
+    check_names(ros)
+    target = finite_vector(target, 3, "target_base_m")
+    pending = deque(maxlen=1)
+    pub = ros.Publisher(COMMAND, string_type, queue_size=1)
+    sub = None
+    state = None
+    arm_state = None
+    try:
+        sub = ros.Subscriber(STATE, string_type, lambda msg: pending.append(msg.data), queue_size=1)
+        deadline = time.monotonic() + SEND_WAIT_S
+        while time.monotonic() < deadline and not ros.is_shutdown():
+            try:
+                raw = pending.popleft()
+            except IndexError:
+                pass
+            else:
+                state = decode(raw)
+                if not isinstance(state, RobotState):
+                    raise ValueError("unexpected state message")
+                if state.controller_status in ("fault", "stopped", "closed"):
+                    reason = f": {state.fault_reason}" if state.fault_reason else ""
+                    raise RuntimeError(f"Panda controller is {state.controller_status}{reason}")
+                if arm_state is not None and state.session_id != arm_state.session_id:
+                    raise RuntimeError("Panda controller session changed after arm request")
+            now = time.time_ns()
+            if (state is None or not state.valid or state.measurement.cartesian_velocity_base is None
+                    or not 0 <= now - state.timestamp_ns <= COMMAND_TTL_NS
+                    or pub.get_num_connections() != 1):
+                time.sleep(POLL_S)
+                continue
+            if request_arm is not None:
+                if state.controller_status != "disarmed":
+                    raise RuntimeError(f"arm request requires disarmed state, got {state.controller_status}")
+                response = request_arm()
+                if not response.success:
+                    raise RuntimeError(f"Panda arm refused: {response.message}")
+                arm_state, request_arm = state, None
+                deadline = time.monotonic() + SEND_WAIT_S
+            elif (state.controller_status == "armed"
+                  and (arm_state is None or state.sequence > arm_state.sequence)):
+                orientation = state.measurement.commanded_ee_quaternion_base_xyzw
+                if orientation is None or state.measurement.robot_mode != "Idle":
+                    raise ValueError("controller state lacks a stationary commanded orientation")
+                command = RobotCommand(state.session_id, now, now, COMMAND_TTL_NS, target, orientation)
+                # Retain the publisher while rospy sends its asynchronous queue.
+                pub.publish(encode(command))
+                time.sleep(0.1)
+                return command
+            time.sleep(POLL_S)
+        if ros.is_shutdown():
+            raise RuntimeError("ROS shut down before command submission")
+        if state is None:
+            raise RuntimeError(f"no messages received on {STATE}")
+        if pub.get_num_connections() != 1:
+            raise RuntimeError(f"expected one command subscriber, got {pub.get_num_connections()}")
+        issue = stationary_issue(state.measurement.joint_velocities_rad_s) if state.valid else None
+        detail = f", {issue}" if issue is not None else ""
+        raise RuntimeError(
+            f"no fresh armed Panda state (last status={state.controller_status}, valid={state.valid}{detail})"
+        )
+    finally:
+        if sub is not None:
+            sub.unregister()
+        pub.unregister()
 
 
 def main(argv=None):
@@ -24,23 +419,29 @@ def main(argv=None):
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
     send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
-    args = parser.parse_args(argv)
+    args, launch_args = parser.parse_known_args(argv)
+    if launch_args and (args.mode != "serve" or any(
+        item != "__name:=panda_hardware_controller" and not item.startswith("__log:=") for item in launch_args
+    )):
+        parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
         require_loopback()
         import rospy
         from std_msgs.msg import String
 
         rospy.init_node("panda_hardware_controller" if args.mode == "serve" else "panda_manual_target",
-                        argv=[sys.argv[0]], anonymous=args.mode == "send",
+                        argv=[sys.argv[0], *launch_args], anonymous=args.mode == "send",
                         disable_rosout=True, disable_rostime=True)
         if args.mode == "serve":
             from std_srvs.srv import Trigger, TriggerResponse
 
             check_names(rospy)
             limits = Limits.load(args.limits)
-            backend = FrankyRobotBackend.connect(limits, os.environ.get("PANDA_ROBOT_ADDRESS"),
-                                                 confirmed=args.confirm_fci_and_collision_settings)
-            run_controller(rospy, String, Trigger, TriggerResponse, backend)
+            address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
+            if not address:
+                raise ValueError("set PANDA_ROBOT_ADDRESS locally")
+            sdk, robot = open_robot(limits, address)
+            run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits)
         else:
             request_arm = None
             if args.arm:

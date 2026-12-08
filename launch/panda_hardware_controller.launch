@@ -1,0 +1,9 @@
+<launch>
+  <arg name="limits" />
+  <arg name="confirm_fci_and_collision_settings" default="false" />
+  <node pkg="panda_deployment" type="panda_hardware_controller.py"
+        name="panda_hardware_controller" output="screen" required="true"
+        if="$(arg confirm_fci_and_collision_settings)"
+        launch-prefix="/usr/bin/python3 -B"
+        args="serve --limits '$(arg limits)' --confirm-fci-and-collision-settings" />
+</launch>

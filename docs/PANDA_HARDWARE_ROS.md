@@ -1,9 +1,10 @@
 # Panda ROS1 单次实机运动
 
-硬件节点在机器人控制电脑上运行。它使用已验收的 Franky 笛卡尔轨迹、低速因子、状态解析和
-`StopMove`，一进程持有一个 `Robot` 连接。启动状态为 `disarmed`，一次显式使能最多接纳
-一条绝对 EE 平移指令。一次完成后回到 `disarmed`，原连接保留。停止或故障后需要现场
-检查并重新启动节点。现有 SAC Mock 节点和 `inference_only` 入口可以继续使用。
+控制电脑通过一个 Launch 运行一个 Python 控制进程，持有一个
+`franky.Robot`，由同一个循环读取状态、接纳指令、监督运动和处理停止。
+ROS 回调只提交事件或最新指令。节点启动为 `disarmed`，每次显式使能最多接纳一条
+Robot Base 下的绝对 EE 平移。完成后保留连接并回到 `disarmed`。停止和故障需要现场
+检查后重启节点。
 [Franky 版本与构造行为](FRANKY_READONLY.md)
 · [libfranka 0.9.2 Stop API](https://github.com/frankarobotics/libfranka/blob/0.9.2/include/franka/robot.h#L651-L659)
 
@@ -25,27 +26,28 @@ export ROS_IP=127.0.0.1
 unset ROS_HOSTNAME ROS_IPV6
 ```
 
-第一个终端启动专用 Master。
+在项目根目录运行以下命令。设置本机私有环境变量 `PANDA_ROBOT_ADDRESS`。
+使用现场已有的 Python 3.8、Franky 0.9.1 和 libfranka 0.9.2。
+Launch 使用这个 checkout 自带的 ROS 包描述，并可启动配置指定的本机 Master。
 
 ```bash
-roscore -p 11331
+export ROS_PACKAGE_PATH="$PWD${ROS_PACKAGE_PATH:+:$ROS_PACKAGE_PATH}"
+roslaunch panda_deployment panda_hardware_controller.launch \
+  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  confirm_fci_and_collision_settings:=true
 ```
 
-第二个终端从已审查的项目根目录运行。使用现场已有的 Python 3.8、Franky 0.9.1 和
-libfranka 0.9.2。将 `PANDA_ROBOT_ADDRESS` 设置为本机私有变量。
-
-```bash
-/usr/bin/python3 -B scripts/check_franky_readonly.py --check-sdk
-/usr/bin/python3 -B scripts/panda_hardware_controller.py serve \
-  --limits configs/local/panda_cartesian_move.json --confirm-fci-and-collision-settings
-```
+`confirm_fci_and_collision_settings` 默认关闭。启动前可用
+`/usr/bin/python3 -B scripts/check_franky_readonly.py --check-sdk` 检查本机 SDK。
+私有 JSON 同时供硬件节点和独立手动运动工具使用。
 
 ## 验收一条指令
 
 观察终端可分别运行 `rostopic echo /panda_hardware/state`、
 `rostopic echo /panda_hardware/receipt` 和 `rostopic echo /panda_hardware/result`。
 先确认 `disarmed`、有效状态和 SDK 模式 `Idle`。机器人状态发布 EE 位姿、
-关节位置与速度、基座速度估计、当前模式及命令姿态。夹爪开度留空。
+关节位置与速度、基座速度估计、当前模式及命令姿态。首个有效样本可以还没有差分速度，
+此时速度为 `null`。夹爪开度为 `null`。
 
 由现场人员核对一个**绝对 Robot Base EE 目标**。输入 X Y Z，单位米。客户端使用命令
 姿态保持末端方向。`send --arm` 先建立命令连接和状态订阅，再显式请求一次使能。它收到
@@ -66,10 +68,16 @@ read -r -p 'Approved absolute EE target in Robot Base, XYZ (m): ' GOAL_X GOAL_Y 
 运动期间拒绝新的目标。指令有效期用于接纳，已接纳的单次动作由状态新鲜度、工作区、
 速度、姿态、接触、最大步长和运动超时持续监督。未使用连续指令续期。
 
-状态话题可在 `fault` 后继续发布。`valid` 描述当前测量，故障保持锁存。
-`send` 收到故障状态会报告故障原因并退出。检查 serve 终端或本机 ROS 日志中的
-`Franky read_measurement failed in controller status ...`，其中包含原始异常和 traceback。
-故障时先由现场负责人检查，再按现场流程决定是否重启节点。
+状态读取与运动许可分别判断。使能和提交会使用现有静止门槛
+`max(|dq|) ≤ 0.005 rad/s`。若不满足，`not_stationary` 会报告对应的关节及实测值，
+状态可继续为 `valid: true`。收到已使能状态后仍未停稳的指令会被拒绝，并回到
+`disarmed`。SDK 结束后需再取得一个新鲜的 `Idle` 静止样本，才检查实际落点和位移；
+这段等待仍计入原运动超时。
+
+状态话题可在 `fault` 后继续发布。故障保持锁存。`send` 收到故障状态会报告故障原因
+并退出。节点终端或本机 ROS 日志中的 `Franky state read failed` 和
+`Franky motion supervision failed` 带有原始异常栈。故障时先由现场负责人检查，再按
+现场流程决定是否重启节点。
 
 现场停止请求。
 

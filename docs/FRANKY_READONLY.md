@@ -2,8 +2,8 @@
 
 独立适配器借用既有所有者的 `Robot.state`，也可解析 libfranka 0.9.2 官方
 `echo_robot_state` 的输出。两者都产出独立诊断记录，`execution_disabled` 恒为
-`true`。现有 SAC Controller、ROS 双向通信和 Watchdog 继续接受 Mock backend。
-v1 控制状态要求完整速度及米制夹爪开度，因此本工具的部分测量留在诊断接口中。
+`true`。本机 ROS 硬件节点复用同一读数解析。速度估计或夹爪开度缺失时发布
+`null`。 [硬件节点指南](PANDA_HARDWARE_ROS.md)
 
 ## Franky 与 libfranka 版本
 

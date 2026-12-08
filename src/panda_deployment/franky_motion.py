@@ -110,19 +110,10 @@ def check_translation(actual, commanded, target, limits, *, delta=None):
         raise ValueError("measured or commanded segment is outside the approved workspace")
 
 
-def check_state(sample, raw, previous, limits, *, active=False):
+def check_sample_timing(sample, previous, limits):
     age = limits.state_age_ns
     if time.monotonic_ns() - sample.host_observed_monotonic_ns > age:
         raise RuntimeError("robot state is stale")
-    if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
-        raise RuntimeError("robot mode or errors prevent this motion "
-                           f"(mode={sample.robot_mode}, errors={sample.current_errors})")
-    for field, count in (("joint_contact", 7), ("cartesian_contact", 6),
-                         ("joint_collision", 7), ("cartesian_collision", 6)):
-        if any(finite_vector(getattr(raw, field, None), count, field)):
-            raise RuntimeError(f"robot reported {field}")
-    if not limits.contains(sample.ee_position_base_m):
-        raise RuntimeError("actual EE is outside the approved workspace")
     if sample.robot_time_ms is None:
         raise RuntimeError("robot timestamp is unavailable")
     if previous is not None:
@@ -135,13 +126,46 @@ def check_state(sample, raw, previous, limits, *, active=False):
     speed = sample.estimated_cartesian_velocity_base
     if previous is not None and speed is None:
         raise RuntimeError(f"Cartesian velocity estimate unavailable: {sample.velocity_unavailable_reason}")
+
+
+def check_robot_interlocks(sample, raw, limits, *, active=False):
+    if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
+        raise RuntimeError("robot mode or errors prevent this motion "
+                           f"(mode={sample.robot_mode}, errors={sample.current_errors})")
+    for field, count in (("joint_contact", 7), ("cartesian_contact", 6),
+                         ("joint_collision", 7), ("cartesian_collision", 6)):
+        if any(finite_vector(getattr(raw, field, None), count, field)):
+            raise RuntimeError(f"robot reported {field}")
+    if not limits.contains(sample.ee_position_base_m):
+        raise RuntimeError("actual EE is outside the approved workspace")
+
+
+def check_motion_safety(sample, raw, limits, *, active=False):
+    check_robot_interlocks(sample, raw, limits, active=active)
+    speed = sample.estimated_cartesian_velocity_base
     if speed is not None:
         linear_speed = math.hypot(*speed.linear_m_s)
         if linear_speed > limits.max_speed:
             raise RuntimeError("estimated linear speed exceeded the approved limit "
                                f"({linear_speed:.6g} > {limits.max_speed:.6g} m/s)")
-    if not active and max(map(abs, sample.joint_velocities_rad_s)) > STATIONARY_JOINT_RAD_S:
-        raise RuntimeError("robot is not stationary")
+
+
+def stationary_issue(joint_velocities):
+    joint = max(range(len(joint_velocities)), key=lambda index: abs(joint_velocities[index]))
+    speed = abs(joint_velocities[joint])
+    if speed > STATIONARY_JOINT_RAD_S:
+        return f"not_stationary (joint {joint + 1}, |dq|={speed:.6g} > {STATIONARY_JOINT_RAD_S:g} rad/s)"
+    return None
+
+
+def check_state(sample, raw, previous, limits, *, active=False):
+    """Combined check for the independent, manually supervised motion tools."""
+    check_sample_timing(sample, previous, limits)
+    check_motion_safety(sample, raw, limits, active=active)
+    if not active:
+        issue = stationary_issue(sample.joint_velocities_rad_s)
+        if issue is not None:
+            raise RuntimeError(f"robot is not stationary: {issue}")
 
 
 def orientation_error(a, b):

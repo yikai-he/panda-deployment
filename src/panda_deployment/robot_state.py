@@ -11,13 +11,9 @@ import time
 import uuid
 from pathlib import Path
 
-from .control_protocol import RobotState, decode as decode_control, encode as encode_control
-
 TOPIC = "/robot_cur_pose"
 STATE_FILE = "latest.json"
 LOCK_FILE = "reader.lock"
-MOCK_STATE_FILE = "mock-latest.json"
-MOCK_LOCK_FILE = "mock-reader.lock"
 WIDTH_SCALE_M = 0.085
 
 
@@ -75,12 +71,11 @@ def write_ipc_text(directory, name, text):
             os.unlink(path)
 
 
-def read_snapshot(directory, *, topic=TOPIC):
-    """Read the selected legacy or versioned-controller state snapshot."""
-    state_file, lock_file = (STATE_FILE, LOCK_FILE) if topic == TOPIC else (MOCK_STATE_FILE, MOCK_LOCK_FILE)
-    state = json.loads(read_ipc_text(directory, state_file))
+def read_snapshot(directory):
+    """Read the latest ROS robot state snapshot."""
+    state = json.loads(read_ipc_text(directory, STATE_FILE))
     if (not isinstance(state, dict) or state.get("schema_version") != 1
-            or state.get("source") != "ros1" or state.get("topic") != topic
+            or state.get("source") != "ros1" or state.get("topic") != TOPIC
             or state.get("reader_status") not in ("waiting", "receiving", "disconnected", "stopped")
             or not isinstance(state.get("session_id"), str) or not state["session_id"]):
         raise ValueError("invalid ROS1 state snapshot header")
@@ -96,13 +91,7 @@ def read_snapshot(directory, *, topic=TOPIC):
     if error is not None and not isinstance(error, str):
         raise ValueError("invalid ROS1 message error")
     pose = state.get("raw_pose7")
-    if topic != TOPIC:
-        wire = state.get("controller_state")
-        if pose is not None or (sequence and error is None and wire is None):
-            raise ValueError("invalid Mock controller snapshot fields")
-        if wire is not None and (not isinstance(wire, str) or not isinstance(decode_control(wire), RobotState)):
-            raise ValueError("invalid Mock controller state envelope")
-    elif pose is not None:
+    if pose is not None:
         state["raw_pose7"] = parse_pose7(pose)
     elif sequence and error is None:
         raise ValueError("ROS1 snapshot is missing its pose")
@@ -124,7 +113,7 @@ def read_snapshot(directory, *, topic=TOPIC):
         if type(pid) is not int or not 0 < pid < 2**31 or type(start_ticks) is not int or start_ticks < 0:
             raise ValueError("invalid ROS1 reader process identity")
     if state["reader_status"] != "stopped":
-        fd = os.open(directory / lock_file, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        fd = os.open(directory / LOCK_FILE, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -142,29 +131,23 @@ def read_snapshot(directory, *, topic=TOPIC):
 class LatestStateWriter:
     """One writer per private run directory, with atomic latest-only snapshots."""
 
-    def __init__(self, directory, *, topic=TOPIC):
+    def __init__(self, directory):
         self.directory = Path(directory)
-        self.state_file, self.lock_file = (STATE_FILE, LOCK_FILE) if topic == TOPIC else (MOCK_STATE_FILE, MOCK_LOCK_FILE)
         self.mutex = threading.Lock()
         self.lock_fd = None
         self.first_ns = None
-        self.controller_session = None
-        self.controller_sequence = 0
-        self.retired_sessions = set()
         self.state = {
-            "schema_version": 1, "source": "ros1", "topic": topic,
+            "schema_version": 1, "source": "ros1", "topic": TOPIC,
             "session_id": uuid.uuid4().hex, "reader_status": "waiting", "sequence": 0,
             "received_monotonic_ns": None, "raw_pose7": None, "message_error": None,
             "valid_messages": 0, "invalid_messages": 0, "continuity": 0,
             "receive_hz": None, "mean_interval_ms": None, "min_interval_ms": None,
             "max_interval_ms": None,
         }
-        if topic != TOPIC:
-            self.state["controller_state"] = None
 
     def __enter__(self):
         private_directory(self.directory)
-        fd = os.open(self.directory / self.lock_file, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        fd = os.open(self.directory / LOCK_FILE, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -182,22 +165,7 @@ class LatestStateWriter:
         return self
 
     def _publish(self):
-        write_ipc_text(self.directory, self.state_file, json.dumps(self.state, allow_nan=False, separators=(",", ":")))
-
-    def _checked_controller_state(self, wire):
-        state = decode_control(wire)
-        if not isinstance(state, RobotState):
-            raise ValueError("expected robot_state")
-        if state.session_id == self.controller_session:
-            if state.sequence <= self.controller_sequence:
-                raise ValueError("duplicate or out-of-order controller state")
-        elif state.session_id in self.retired_sessions:
-            raise ValueError("retired controller session")
-        elif self.controller_session is not None:
-            self.retired_sessions.add(self.controller_session)
-            self.state["continuity"] += 1
-        self.controller_session, self.controller_sequence = state.session_id, state.sequence
-        return encode_control(state)
+        write_ipc_text(self.directory, STATE_FILE, json.dumps(self.state, allow_nan=False, separators=(",", ":")))
 
     def receive(self, values):
         with self.mutex:
@@ -218,19 +186,14 @@ class LatestStateWriter:
                     min_interval_ms=interval_ms if minimum is None else min(interval_ms, minimum),
                     max_interval_ms=max(interval_ms, state["max_interval_ms"] or 0),
                 )
-            pose = wire = None
+            pose = None
             error = None
             try:
-                if state["topic"] == TOPIC:
-                    pose = parse_pose7(values)
-                    gripper_ratio(pose[6])
-                else:
-                    wire = self._checked_controller_state(values)
+                pose = parse_pose7(values)
+                gripper_ratio(pose[6])
             except (ValueError, OverflowError, RecursionError) as exc:
                 error = str(exc)
                 state["continuity"] += 1
-            if state["topic"] != TOPIC:
-                state["controller_state"] = wire
             state["invalid_messages" if error else "valid_messages"] += 1
             state.update(reader_status="receiving", received_monotonic_ns=now,
                          raw_pose7=pose, message_error=error)

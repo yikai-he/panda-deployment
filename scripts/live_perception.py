@@ -182,21 +182,23 @@ def _run_live(
     if args.save_visualization:
         video = {"file": "live_tracking.mp4", "fourcc": "mp4v", "playback_fps": args.video_fps,
                  "frames_written": 0, "width": None, "height": None}
-    policy = PolicySession(args.policy_config, live=True) if args.policy_config else None
-    if policy is not None and policy.setup_error:
-        print(f"Policy setup failed: {policy.setup_error}", file=sys.stderr)
+    policy = None
     corners = None
     completions: deque[float] = deque(maxlen=31)
     try:
-        if video is not None:
-            import cv2
-        if preview is not None or video is not None:
-            import trimesh
+        if source.start():
+            policy = PolicySession(args.policy_config, live=True) if args.policy_config else None
+            if policy is not None and policy.setup_error:
+                print(f"Policy setup failed: {policy.setup_error}", file=sys.stderr)
+            if video is not None:
+                import cv2
+            if preview is not None or video is not None:
+                import trimesh
 
-            mesh = trimesh.load(config["models"]["mesh"], force="mesh")
-            corners = box_corners(mesh.bounds)
-        pipeline = build_pipeline(config, args.output)
-        synchronize = getattr(pipeline.estimator, "synchronize", None)
+                mesh = trimesh.load(config["models"]["mesh"], force="mesh")
+                corners = box_corners(mesh.bounds)
+            pipeline = build_pipeline(config, args.output)
+            synchronize = getattr(pipeline.estimator, "synchronize", None)
         for frame in source:
             frame_age_ms = (
                 None

@@ -1,17 +1,21 @@
+import json
 import math
 import sys
 import threading
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 
 from panda_deployment.perception import realsense
 from panda_deployment.perception.realsense import create_camera
 from panda_deployment.perception.sources import LiveFrameSource
+from scripts import live_perception
 
 
 class Frame:
@@ -69,10 +73,13 @@ class FakePipeline:
         self.started = None
         self.start_error = self.poll_error = None
         self.polled = threading.Event()
+        self.started_count = 0
+        self.stopped = threading.Event()
         self.stops = 0
         self.extrinsics = SimpleNamespace(rotation=np.eye(3).ravel(order="F"), translation=[0, 0, 0])
 
     def start(self, config):
+        self.started_count += 1
         if self.start_error:
             raise self.start_error
         self.started = config
@@ -106,6 +113,7 @@ class FakePipeline:
 
     def stop(self):
         self.stops += 1
+        self.stopped.set()
 
 
 class FakeConfig:
@@ -125,6 +133,7 @@ def fake_rs(monkeypatch):
     intr = SimpleNamespace(width=8, height=6, fx=4.0, fy=4.2, ppx=3.0, ppy=2.0,
                            model="none", coeffs=[0.0] * 5)
     pipeline = FakePipeline(devices, intr)
+    pipeline.queue.append(pair(number=0, color_ms=1))
     aligned = Frame(np.full((6, 8), 500, dtype=np.uint16))
     align_inputs = []
 
@@ -152,13 +161,17 @@ def fake_rs(monkeypatch):
 
 
 def camera(**options):
-    return create_camera(dict(serial="two", width=8, height=6, fps=15) | options)
+    return create_camera(dict(serial="two", width=8, height=6, fps=15, startup_warmup_frames=1,
+                              startup_attempts=1, startup_frame_timeout_s=0.1) | options)
 
 
-def pair(*, number=1, domain="global_time", depth_domain=None, color_ms=40, depth_ms=41):
+def pair(*, number=1, depth_number=None, domain="global_time", depth_domain=None, color_ms=None, depth_ms=None):
     pixels = np.broadcast_to(np.array([1, 2, 3], np.uint8), (6, 8, 3)).copy()
+    color_ms = 40 + (number - 1) * 33 if color_ms is None else color_ms
+    depth_ms = color_ms + 1 if depth_ms is None else depth_ms
     return Frames(Frame(pixels, number=number, ms=color_ms, domain=domain),
-                  Frame(np.ones((3, 4), dtype=np.uint16), ms=depth_ms, domain=depth_domain or domain))
+                  Frame(np.ones((3, 4), dtype=np.uint16), number=number if depth_number is None else depth_number,
+                        ms=depth_ms, domain=depth_domain or domain))
 
 
 @pytest.fixture
@@ -173,6 +186,14 @@ def d456_intrinsics():
 
 def camera_matrix(intr):
     return np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]], dtype=np.float32)
+
+
+@pytest.fixture
+def startup_log(caplog, monkeypatch):
+    monkeypatch.setattr(realsense.log, "handlers", [caplog.handler])
+    monkeypatch.setattr(realsense.log, "propagate", False)
+    caplog.set_level("INFO", logger=realsense.__name__)
+    return caplog
 
 
 # Output pinhole pixel -> raw sampling pixel from rs2_project_point_to_pixel
@@ -240,6 +261,123 @@ def test_zero_inverse_distortion_skips_remap_and_releases_camera(fake_rs):
     assert fake_rs.pipeline.stops == 1
 
 
+def test_default_startup_discards_ten_warmup_pairs_and_keeps_the_session(fake_rs, startup_log):
+    fake_rs.pipeline.queue.extend(pair(number=n) for n in range(1, 5))
+    fake_rs.pipeline.queue.append(None)
+    fake_rs.pipeline.queue.extend(pair(number=n) for n in range(5, 11))
+    backend = create_camera({"serial": "two", "width": 8, "height": 6, "fps": 15})
+    try:
+        backend.start()
+        assert len(fake_rs.align_inputs) == 10
+        assert fake_rs.pipeline.started_count == 1 and fake_rs.pipeline.stops == 0
+        frame = backend.read(0.1)
+        assert (frame.frame_number, frame.stream_epoch) == (10, 0)
+        assert "startup attempt 1/3 ready: 10 consecutive valid RGB-D frames" in startup_log.text
+    finally:
+        backend.stop()
+    assert fake_rs.pipeline.stops == 1
+
+
+def test_live_retries_warmup_before_model_load_and_keeps_new_session(fake_rs, tmp_path, monkeypatch, startup_log):
+    first = fake_rs.pipeline
+    first.queue.clear()
+    first.queue.extend([pair(number=100), pair(number=100), pair(number=101)])
+    second_intr = SimpleNamespace(**(vars(fake_rs.intr) | {"fx": 5.0}))
+    second = FakePipeline(fake_rs.devices, second_intr)
+    second.queue.extend(pair(number=n) for n in (1, 2, 3))
+    pipelines = iter((first, second))
+
+    def open_pipeline(_context):
+        pipeline = next(pipelines)
+        if pipeline is second:
+            assert first.stops == 1
+        return pipeline
+
+    monkeypatch.setattr(sys.modules["pyrealsense2"], "pipeline", open_pipeline)
+    backend = camera(startup_warmup_frames=2, startup_attempts=3, startup_retry_delay_s=0.01)
+    monkeypatch.setattr(live_perception, "load_backend", lambda *_: backend)
+
+    def build_pipeline(*_):
+        assert second.started_count == 1 and second.stops == 0
+        assert [f.color.number for f in fake_rs.align_inputs[:4]] == [100, 101, 1, 2]
+        return SimpleNamespace(estimator=None)
+
+    def make_record(frame, *_args, **_kwargs):
+        assert frame.K[0, 0] == 5
+        return dict(frame_number=frame.frame_number, stream_epoch=frame.stream_epoch,
+                    recovery_attempted=False, recovery_success=False)
+
+    result = SimpleNamespace(valid=True, status=SimpleNamespace(value="registered"))
+    monkeypatch.setattr(live_perception, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(live_perception, "process_frame_timed", lambda *_a, **_kw: (result, 0.1, 0.2))
+    monkeypatch.setattr(live_perception, "result_record", make_record)
+    config = tmp_path / "perception.yaml"
+    config.write_text(yaml.safe_dump({"live": {"source": {"startup_timeout_s": 0.01}}}))
+    rs = sys.modules["pyrealsense2"]
+    with (patch.object(realsense, "_rectification_maps", wraps=realsense._rectification_maps) as build_maps,
+          patch.object(rs, "align", wraps=rs.align) as align):
+        assert live_perception.main(["--config", str(config), "--backend", "mock:camera",
+                                     "--output", str(tmp_path), "--max-frames", "1"]) == 0
+    assert build_maps.call_count == align.call_count == 2
+    row = json.loads((tmp_path / "live_results.jsonl").read_text())
+    assert (row["frame_number"], row["stream_epoch"]) == (3, 1)
+    assert first.started_count == first.stops == second.started_count == second.stops == 1
+    assert "startup attempt 1/3 timed out" in startup_log.text and "longest streak 1/2" in startup_log.text
+    assert "startup attempt 2/3 ready" in startup_log.text
+
+
+def test_startup_exhaustion_classifies_rejections_and_releases_all_attempts(fake_rs, tmp_path, monkeypatch, startup_log):
+    pipelines = [FakePipeline(fake_rs.devices, fake_rs.intr) for _ in range(3)]
+    bad_shape = pair(number=6)
+    bad_shape.color.data = np.zeros((1, 1, 3), np.uint8)
+    pipelines[0].queue.extend([
+        pair(number=5), pair(number=6, depth_number=5), pair(number=4), pair(number=6, color_ms=2),
+        Frames(None, pair().depth), Frames(pair().color, None),
+        pair(number=6, depth_domain="hardware_clock"), pair(number=6, depth_ms=999),
+        pair(number=6, depth_ms=float("nan")), bad_shape,
+    ])
+    factory = iter(pipelines)
+    monkeypatch.setattr(sys.modules["pyrealsense2"], "pipeline", lambda _: next(factory))
+    backend = camera(startup_warmup_frames=2, startup_attempts=3, startup_retry_delay_s=0)
+    monkeypatch.setattr(live_perception, "load_backend", lambda *_: backend)
+    monkeypatch.setattr(live_perception, "build_pipeline", lambda *_: pytest.fail("GPU models loaded before readiness"))
+    config = tmp_path / "perception.yaml"
+    config.write_text("{}\n")
+    assert live_perception.main(["--config", str(config), "--backend", "mock:camera",
+                                "--output", str(tmp_path)]) == 1
+    metrics = json.loads((tmp_path / "live_metrics.json").read_text())
+    assert "startup failed after 3 attempts" in metrics["fatal_error"] and metrics["processed_frames"] == 0
+    for reason in ("no_sdk_frame", "missing_rgb", "missing_depth", "duplicate_frame", "old_frame_number",
+                   "old_timestamp", "timestamp_domain_mismatch", "timestamp_skew", "invalid_timestamp", "invalid_frame"):
+        assert reason in startup_log.text
+    assert "unexpected RealSense color image shape or dtype" in startup_log.text
+    assert startup_log.text.count("timed out:") == 3
+    assert [(pipeline.started_count, pipeline.stops) for pipeline in pipelines] == [(1, 1)] * 3
+
+
+@pytest.mark.parametrize("phase", ["warmup", "retry_delay"])
+def test_live_ctrl_c_cancels_camera_startup_and_releases_session(fake_rs, tmp_path, monkeypatch, phase):
+    pipeline = fake_rs.pipeline
+    pipeline.queue.clear()
+    backend = camera(startup_frame_timeout_s=1 if phase == "warmup" else 0.05, startup_attempts=3)
+    monkeypatch.setattr(live_perception, "load_backend", lambda *_: backend)
+    monkeypatch.setattr(live_perception, "build_pipeline", lambda *_: pytest.fail("GPU models loaded before readiness"))
+
+    def interrupt(_session):
+        event = pipeline.polled if phase == "warmup" else pipeline.stopped
+        assert event.wait(2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(live_perception, "_LivePreview", lambda: SimpleNamespace(run=interrupt, close=lambda: None))
+    config = tmp_path / "perception.yaml"
+    config.write_text("{}\n")
+    assert live_perception.main(["--config", str(config), "--backend", "mock:camera",
+                                "--output", str(tmp_path), "--show"]) == 0
+    assert pipeline.started_count == pipeline.stops == 1
+    metrics = json.loads((tmp_path / "live_metrics.json").read_text())
+    assert metrics["interrupted"] and metrics["fatal_error"] is None and metrics["processed_frames"] == 0
+
+
 def test_d456_remaps_rgbd_and_uses_calibrated_color_rays(fake_rs, d456_intrinsics):
     intr = d456_intrinsics
     vars(fake_rs.intr).update(vars(intr))
@@ -253,7 +391,9 @@ def test_d456_remaps_rgbd_and_uses_calibrated_color_rays(fake_rs, d456_intrinsic
     cosine, sine = math.cos(theta), math.sin(theta)
     rotation = np.array([[cosine, 0, sine], [0, 1, 0], [-sine, 0, cosine]])
     fake_rs.pipeline.extrinsics = SimpleNamespace(rotation=rotation.ravel(order="F"), translation=[0, 0, 0.02])
-    fake_rs.pipeline.queue.extend(Frames(Frame(rgb, number=n), pair().depth) for n in (1, 2))
+    fake_rs.pipeline.queue.clear()
+    fake_rs.pipeline.queue.extend(Frames(Frame(rgb, number=n, ms=40 + 33 * n),
+                                         pair(number=n, color_ms=40 + 33 * n).depth) for n in (0, 1, 2))
     backend = camera(width=intr.width, height=intr.height, fps=30)
     with patch.object(realsense, "_rectification_maps", wraps=realsense._rectification_maps) as build_maps:
         backend.start()
@@ -279,14 +419,14 @@ def test_d456_remaps_rgbd_and_uses_calibrated_color_rays(fake_rs, d456_intrinsic
 @pytest.mark.parametrize("color_format, expected", [("rgb8", [1, 2, 3]), ("bgr8", [3, 2, 1])])
 def test_selects_streams_and_converts_owned_aligned_rgbd(fake_rs, color_format, expected):
     backend = camera(color_format=color_format, frame_id="lab_color_optical_frame")
-    frames = pair(number=15)
+    frames = pair(number=15, color_ms=40)
     fake_rs.pipeline.queue.append(frames)
     fake_rs.aligned.data[0, :3] = [0, 25, 3000]
     backend.start()
     frame = backend.read(0.1)
     assert fake_rs.pipeline.started.serial == "two"
     assert fake_rs.pipeline.started.streams == [("color", 8, 6, color_format, 15), ("depth", 8, 6, "z16", 15)]
-    assert fake_rs.align_inputs == [frames]
+    assert fake_rs.align_inputs[1:] == [frames]
     assert frame.rgb[0, 0].tolist() == expected
     assert frame.rgb.flags.c_contiguous
     assert frame.depth_m.dtype == np.float32
@@ -338,13 +478,14 @@ def test_skips_bad_pairs_and_duplicate_frames_and_preserves_clock_semantics(fake
     skewed = pair(depth_ms=100)
     device_clock = pair(number=5, domain="hardware_clock", depth_ms=700)
     mixed_clock = pair(number=6, domain="system_time", depth_domain="hardware_clock", depth_ms=700)
-    fake_rs.pipeline.queue.extend([Frames(None, None), skewed, device_clock, device_clock, mixed_clock])
+    host_clock = pair(number=7, domain="system_time", color_ms=40)
+    fake_rs.pipeline.queue.extend([Frames(None, None), skewed, device_clock, device_clock, mixed_clock, host_clock])
     backend = camera()
     backend.start()
     first, second = backend.read(0.1), backend.read(0.1)
     assert first.timestamp_ns is None and first.frame_number == 5
-    assert second.timestamp_ns == 40_000_000 and second.frame_number == 6
-    assert fake_rs.align_inputs == [device_clock, mixed_clock]
+    assert second.timestamp_ns == 40_000_000 and second.frame_number == 7
+    assert fake_rs.align_inputs[1:] == [device_clock, host_clock]
     assert backend.read(0.01) is None
     backend.stop()
 
@@ -418,6 +559,7 @@ def test_disconnect_or_sdk_error_is_reported_and_pipeline_stops(fake_rs, set_err
 def test_stop_wakes_long_read(fake_rs):
     backend = camera()
     backend.start()
+    fake_rs.pipeline.polled.clear()
     values = []
     thread = threading.Thread(target=lambda: values.append(backend.read(5)), daemon=True)
     thread.start()

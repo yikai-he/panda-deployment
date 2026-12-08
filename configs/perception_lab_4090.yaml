@@ -65,4 +65,8 @@ live:
     min_depth_m: 0.1
     max_depth_m: 3.0
     max_pair_skew_ms: 20.0
+    startup_warmup_frames: 10
+    startup_frame_timeout_s: 5.0
+    startup_attempts: 3
+    startup_retry_delay_s: 2.5
     frame_id: camera_color_optical_frame

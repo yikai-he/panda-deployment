@@ -73,13 +73,26 @@ to express that depth along the color optical axis. Field checks should
 compare known distances and grid alignment on the actual hardware.
 [Lab USB commands](../LAB_DEPLOYMENT_QUICKSTART.md#realsense-usb-验收) · [SDK projection source](https://github.com/realsenseai/librealsense/blob/v2.56.5/src/rs.cpp#L3699) · [SDK alignment source](https://github.com/realsenseai/librealsense/blob/v2.56.5/src/proc/align.cpp#L84)
 
-RealSense logs its active calibration and time domains. It compares RGB/depth
-skew in a shared SDK system or global domain. With device-local hardware clocks
-it uses the SDK's frameset synchronization. Device-local time is left out of
-`timestamp_ns`. Host monotonic time records when the application received the
-frameset. A poll timeout with a connected camera returns no frame. A confirmed
-disconnect ends the session and releases the pipeline. Start a new run after
-reconnecting. [SDK pipeline behavior](https://github.com/realsenseai/librealsense/blob/v2.56.5/wrappers/python/pyrs_pipeline.cpp)
+RealSense startup requires 10 consecutive valid RGB-D pairs by default. Each
+attempt has a 5-second frame deadline after opening the SDK pipeline. A timeout
+releases the session, then waits 2.5 seconds before a fresh attempt. There are
+at most 3 attempts by default. Each attempt builds its own SDK alignment and
+rectification state. The live CLI starts continuous acquisition on the ready
+session before loading the models. Warm-up frames are discarded, and the first
+session has `stream_epoch: 0`. Its value advances with each startup attempt.
+
+The startup log reports success, cancellation, or failure per attempt. It
+counts polls without an SDK frameset, missing RGB/depth, duplicate or older
+frames, clock-domain mismatches, excessive skew and other validation failures
+separately. Empty polls between frames are normal. A rejected frameset breaks
+the warm-up streak. Mixed timestamp domains are rejected. The default 20 ms
+skew gate applies in a shared SDK system or global domain, while device-local
+clocks rely on SDK frameset synchronization. Device-local time stays out of
+`timestamp_ns`. Host monotonic time records application receipt.
+
+Startup retry uses SDK session stop and reopen. A run that loses its camera
+after startup reports a timeout or disconnect and releases the session.
+[Lab startup checks](DAILY_STARTUP.md#realsense-启动验收) · [SDK pipeline behavior](https://github.com/realsenseai/librealsense/blob/v2.56.5/wrappers/python/pyrs_pipeline.cpp) · [Similar upstream startup report](https://github.com/realsenseai/librealsense/issues/15424)
 
 ## Diagnostic policy overlay
 

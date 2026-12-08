@@ -6,6 +6,7 @@ import logging
 import math
 import threading
 import time
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from .rgbd import bgr_to_rgb, depth_to_metres
 log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Stream:
     pipeline: Any
     device: Any
@@ -31,6 +32,10 @@ class _Stream:
     depth_axis_on_color_rays: np.ndarray
     depth_axis_offset_m: float
     host_clock_domains: tuple[Any, Any]
+    epoch: int
+    last_numbers: tuple[int, int] | None = None
+    last_domains: tuple[Any, Any] | None = None
+    last_times: tuple[Any, float, float] | None = None
 
 
 def _rectification_maps(intrinsics, distortion, K):
@@ -74,7 +79,7 @@ def _rectification_maps(intrinsics, distortion, K):
 
 
 class RealSenseCameraBackend:
-    """One USB acquisition session. Reopen with a fresh backend after disconnect."""
+    """Confirm a USB session at startup and keep it open for live capture."""
 
     def __init__(
         self,
@@ -88,6 +93,10 @@ class RealSenseCameraBackend:
         max_depth_m: float = 3.0,
         max_pair_skew_ms: float = 20.0,
         frame_id: str = "camera_color_optical_frame",
+        startup_warmup_frames: int = 10,
+        startup_frame_timeout_s: float = 5.0,
+        startup_attempts: int = 3,
+        startup_retry_delay_s: float = 2.5,
     ) -> None:
         if serial is not None and (not isinstance(serial, str) or not serial.strip()):
             raise ValueError("RealSense serial must be a quoted nonempty string or null")
@@ -101,17 +110,31 @@ class RealSenseCameraBackend:
             raise ValueError("max_pair_skew_ms must be finite and positive")
         if not isinstance(frame_id, str) or not frame_id.strip():
             raise ValueError("RealSense frame_id must be nonempty")
+        for name, value in (("startup_warmup_frames", startup_warmup_frames), ("startup_attempts", startup_attempts)):
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"RealSense {name} must be a positive integer")
+        if not math.isfinite(startup_frame_timeout_s) or startup_frame_timeout_s <= 0:
+            raise ValueError("RealSense startup_frame_timeout_s must be finite and positive")
+        if not math.isfinite(startup_retry_delay_s) or startup_retry_delay_s < 0:
+            raise ValueError("RealSense startup_retry_delay_s must be finite and nonnegative")
         self.serial = serial
         self.width, self.height, self.fps = width, height, fps
         self.color_format = color_format
         self.min_depth_m, self.max_depth_m = min_depth_m, max_depth_m
         self.max_pair_skew_ms = max_pair_skew_ms
         self.frame_id = frame_id
+        self.startup_warmup_frames = startup_warmup_frames
+        self.startup_frame_timeout_s = startup_frame_timeout_s
+        self.startup_attempts = startup_attempts
+        self.startup_retry_delay_s = startup_retry_delay_s
         self._stop_requested = threading.Event()
         self._lock = threading.Lock()
         self._stream: _Stream | None = None
-        self._last_frame_number: int | None = None
-        self._last_domains: tuple[Any, Any] | None = None
+
+    @property
+    def startup_retry_budget_s(self) -> float:
+        return (self.startup_attempts * self.startup_frame_timeout_s
+                + (self.startup_attempts - 1) * self.startup_retry_delay_s)
 
     def start(self) -> None:
         if self._stop_requested.is_set():
@@ -123,6 +146,30 @@ class RealSenseCameraBackend:
         except ImportError as exc:
             raise RuntimeError("install the optional pyrealsense2 dependency for USB input") from exc
 
+        for epoch in range(self.startup_attempts):
+            if self._stop_requested.is_set():
+                return
+            attempt = epoch + 1
+            log.info("RealSense startup attempt %d/%d", attempt, self.startup_attempts)
+            try:
+                self._start_attempt(rs, epoch)
+            except TimeoutError as exc:
+                log.warning("RealSense startup attempt %d/%d timed out: %s", attempt, self.startup_attempts, exc)
+                if attempt == self.startup_attempts:
+                    raise TimeoutError(f"RealSense startup failed after {attempt} attempts: {exc}") from exc
+            except KeyboardInterrupt:
+                log.info("RealSense startup attempt %d/%d cancelled", attempt, self.startup_attempts)
+                raise
+            except Exception as exc:
+                log.error("RealSense startup attempt %d/%d failed: %s", attempt, self.startup_attempts, exc)
+                raise
+            else:
+                return
+            if self._stop_requested.wait(self.startup_retry_delay_s):
+                log.info("RealSense startup cancelled before the next attempt")
+                return
+
+    def _start_attempt(self, rs, epoch: int) -> None:
         context = rs.context()
         serials = [device.get_info(rs.camera_info.serial_number)
                    for device in context.query_devices()
@@ -142,8 +189,10 @@ class RealSenseCameraBackend:
                              getattr(rs.format, self.color_format), self.fps)
         config.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
         published = False
+        sdk_started = False
         try:
             profile = pipeline.start(config)
+            sdk_started = True
             device = profile.get_device()
             color = profile.get_stream(rs.stream.color).as_video_stream_profile()
             depth = profile.get_stream(rs.stream.depth)
@@ -170,24 +219,74 @@ class RealSenseCameraBackend:
                 raise ValueError("invalid RealSense color-to-depth extrinsics")
             stream = _Stream(
                 pipeline, device, rs.align(rs.stream.color), serial, K, maps, scale,
-                depth_axis_on_rays, offset, (rs.timestamp_domain.global_time, rs.timestamp_domain.system_time),
+                depth_axis_on_rays, offset, (rs.timestamp_domain.global_time, rs.timestamp_domain.system_time), epoch,
             )
+            rejects = self._warm_up(stream)
             with self._lock:
                 if not self._stop_requested.is_set():
                     self._stream = stream
                     published = True
             if published:
+                log.info("RealSense startup attempt %d/%d ready: %d consecutive valid RGB-D frames; rejected=%s",
+                         epoch + 1, self.startup_attempts, self.startup_warmup_frames, rejects)
                 log.info("RealSense %s at %sx%s @ %s Hz (%s), K=%s, distortion=%s %s, depth_scale=%s m/unit",
                          serial, intr.width, intr.height, color.fps(), self.color_format, K.tolist(),
                          intr.model, list(intr.coeffs), scale)
+            else:
+                log.info("RealSense startup attempt %d/%d cancelled; rejected=%s",
+                         epoch + 1, self.startup_attempts, rejects)
+        except TimeoutError:
+            raise
         except Exception as exc:
             raise RuntimeError(f"RealSense {serial} failed to start: {exc}") from exc
         finally:
             if not published:
                 # stop() can race initialization. Only the thread that owns the
                 # local pipeline closes it until initialization publishes it.
-                with suppress(RuntimeError):
+                if sdk_started:
                     pipeline.stop()
+                else:
+                    with suppress(RuntimeError):
+                        pipeline.stop()
+
+    def _warm_up(self, stream: _Stream) -> dict[str, int]:
+        deadline = time.monotonic() + self.startup_frame_timeout_s
+        rejects: Counter[str] = Counter()
+        streak = longest = 0
+        last_error = None
+        while not self._stop_requested.is_set():
+            if time.monotonic() >= deadline:
+                details = f"; last frame validation error: {last_error}" if last_error else ""
+                raise TimeoutError(f"no stable RGB-D stream within {self.startup_frame_timeout_s:g} s "
+                                   f"(longest streak {longest}/{self.startup_warmup_frames}; "
+                                   f"rejected={dict(rejects)}){details}")
+            frames = self._poll_frames(stream)
+            if frames:
+                try:
+                    result = self._convert(stream, frames, time.monotonic_ns())
+                except (ValueError, OverflowError) as exc:
+                    result = "invalid_frame"
+                    last_error = str(exc)
+                if isinstance(result, RGBDFrame):
+                    streak += 1
+                    longest = max(longest, streak)
+                    if streak == self.startup_warmup_frames and time.monotonic() <= deadline:
+                        break
+                    continue
+                rejects[result] += 1
+                streak = 0
+            else:
+                # Empty SDK polls are expected between frames at the configured FPS.
+                rejects["no_sdk_frame"] += 1
+            self._stop_requested.wait(min(0.005, max(0, deadline - time.monotonic())))
+        return dict(rejects)
+
+    @staticmethod
+    def _poll_frames(stream: _Stream):
+        try:
+            return stream.pipeline.poll_for_frames()
+        except RuntimeError as exc:
+            raise RuntimeError(f"RealSense {stream.serial} frame poll failed: {exc}") from exc
 
     def read(self, timeout_s: float) -> RGBDFrame | None:
         if not math.isfinite(timeout_s) or timeout_s < 0:
@@ -200,14 +299,13 @@ class RealSenseCameraBackend:
                     if self._stop_requested.is_set():
                         return None
                     raise RuntimeError("start the RealSense backend before reading")
-                try:
-                    frames = stream.pipeline.poll_for_frames()
-                except RuntimeError as exc:
-                    raise RuntimeError(f"RealSense {stream.serial} frame poll failed: {exc}") from exc
+                frames = self._poll_frames(stream)
             if frames:
                 frame = self._convert(stream, frames, time.monotonic_ns())
-                if frame is not None:
+                if isinstance(frame, RGBDFrame):
                     return None if self._stop_requested.is_set() else frame
+                if frame == "old_frame_number":
+                    raise RuntimeError(f"RealSense {stream.serial} frame numbering restarted")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 if not self._stop_requested.is_set() and not stream.device.is_connected():
@@ -216,32 +314,40 @@ class RealSenseCameraBackend:
             self._stop_requested.wait(min(remaining, 0.005))
         return None
 
-    def _convert(self, stream, frames, acquisition_ns):
+    def _convert(self, stream: _Stream, frames, acquisition_ns: int) -> RGBDFrame | str:
         color, raw_depth = frames.get_color_frame(), frames.get_depth_frame()
-        if not color or not raw_depth:
-            return None
-        number = color.get_frame_number()
-        if number == self._last_frame_number:
-            return None
-        if self._last_frame_number is not None and number < self._last_frame_number:
-            raise RuntimeError(f"RealSense {stream.serial} frame numbering restarted")
+        if not color:
+            return "missing_rgb"
+        if not raw_depth:
+            return "missing_depth"
+        numbers = color.get_frame_number(), raw_depth.get_frame_number()
+        if stream.last_numbers is not None:
+            if any(number < last for number, last in zip(numbers, stream.last_numbers)):
+                return "old_frame_number"
+            if any(number == last for number, last in zip(numbers, stream.last_numbers)):
+                return "duplicate_frame"
         domains = color.get_frame_timestamp_domain(), raw_depth.get_frame_timestamp_domain()
-        if domains != self._last_domains:
+        if domains != stream.last_domains:
             log.info("RealSense %s timestamp domains: color=%s depth=%s", stream.serial, *domains)
-            self._last_domains = domains
+            stream.last_domains = domains
+        if domains[0] != domains[1]:
+            return "timestamp_domain_mismatch"
         color_ms, depth_ms = color.get_timestamp(), raw_depth.get_timestamp()
+        if not all(math.isfinite(ms) and ms > 0 for ms in (color_ms, depth_ms)):
+            return "invalid_timestamp"
+        if stream.last_times is not None:
+            domain, last_color_ms, last_depth_ms = stream.last_times
+            if domains[0] == domain and (color_ms <= last_color_ms or depth_ms <= last_depth_ms):
+                return "old_timestamp"
         timestamp_ns = None
-        if domains[0] in stream.host_clock_domains and math.isfinite(color_ms) and color_ms > 0:
-            if domains[0] == domains[1] and (
-                not math.isfinite(depth_ms) or depth_ms <= 0
-                or abs(color_ms - depth_ms) > self.max_pair_skew_ms
-            ):
-                return None
+        if domains[0] in stream.host_clock_domains:
+            if abs(color_ms - depth_ms) > self.max_pair_skew_ms:
+                return "timestamp_skew"
             timestamp_ns = round(color_ms * 1_000_000)
 
         depth_frame = stream.align.process(frames).get_depth_frame()
         if not depth_frame:
-            return None
+            return "missing_aligned_depth"
         image = np.asanyarray(color.get_data())
         depth = np.asanyarray(depth_frame.get_data())
         if image.shape != (self.height, self.width, 3) or image.dtype != np.uint8:
@@ -264,12 +370,14 @@ class RealSenseCameraBackend:
             rgb=rgb,
             depth_m=depth_m,
             K=stream.K.copy(),
-            frame_number=number,
+            frame_number=numbers[0],
             timestamp_ns=timestamp_ns,
             frame_id=self.frame_id,
             acquisition_monotonic_ns=acquisition_ns,
+            stream_epoch=stream.epoch,
         )
-        self._last_frame_number = number
+        stream.last_numbers = numbers
+        stream.last_times = domains[0], color_ms, depth_ms
         return frame
 
     def stop(self) -> None:

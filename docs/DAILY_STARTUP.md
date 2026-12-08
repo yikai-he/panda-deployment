@@ -91,6 +91,30 @@ bash scripts/start_live_policy.sh --help
 `--no-show` 可在没有桌面时录制。`--video-fps` 设置播放帧率，D456 采集参数取自验收 YAML。
 在 Terminal B 按 **Q**、**Esc**、关闭预览窗口或按 **Ctrl+C** 保存输出并退出。
 
+## RealSense 启动验收
+
+每次启动先等到连续 10 对有效 RGB-D 帧，再在同一相机会话中加载模型。默认每次尝试
+等待有效帧最多 5 秒。超时后释放该会话，间隔 2.5 秒再试，最多 3 次。配置项位于验收
+YAML 的 `live.camera`，可分别设置 `startup_warmup_frames`、`startup_frame_timeout_s`、
+`startup_attempts` 和 `startup_retry_delay_s`。20 ms 同步阈值继续用于可比较的时间戳。
+
+现场可先做四轮独立的纯感知启动，核对每轮是否处理满 60 帧，再做双终端 200 帧验收。
+
+```bash
+(
+  set -e
+  for run in 1 2 3 4; do
+    printf '\nRealSense startup check %s/4\n' "$run"
+    bash scripts/start_live_policy.sh --mode perception --max-frames 60 --no-show --no-video
+    if [[ $run != 4 ]]; then sleep 2.5; fi
+  done
+)
+```
+
+每轮检查输出目录的 `run.log` 和 `live_metrics.json`，确认 `RealSense startup attempt`
+有成功记录、`processed_frames` 为 60 且 `fatal_error` 为 `null`。如发生重试，查看
+前一次的 `rejected` 计数及超时原因。 [RealSense 帧校验与诊断说明](LIVE_PERCEPTION.md#direct-usb-realsense)
+
 ## 结果与复现
 
 每次启动打印 `Results:` 后的独立结果目录，位于 `$LAB_ROOT/results`。正常结束后
@@ -121,6 +145,7 @@ Terminal A 按 **Ctrl+C** 停止 Reader。原目录保留，运行中的 Termina
 | IPC 路径或权限错误 | 选择当前用户拥有的本机私有目录。默认由 Reader 以 `0700` 创建，路径各级使用真实目录。 |
 | 缺少资源或 FoundationPose 路径不符 | 查明报错路径，确认 `LIVE_CFG` 指向验收版本、私人 checkout 与其权重一致。 |
 | `FoundationPose mycpp check failed` 或 `cluster_poses` 不可用 | 核对 `FP_CPP_BUILD` 指向现有扩展目录，确认扩展匹配当前 Conda Python，再查看终端输出中的实际模块路径。 |
+| `RealSense startup failed after 3 attempts` | 查看每次尝试的拒绝类别与最长有效帧序列。`no_sdk_frame` 表示当次 SDK 轮询未返回帧组。 |
 | OpenCV 显示失败 | 检查实验室桌面会话，或使用 `--no-show`。 |
 
 可在项目根目录通过已有只读 CLI 检查本机快照。

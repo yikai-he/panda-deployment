@@ -68,7 +68,7 @@ class LiveFrameSource:
         self.dropped_frames = 0
         self._condition = threading.Condition()
         self._stop_event = threading.Event()
-        self._started_event = threading.Event()
+        self._started = False
         self._backend_stop_lock = threading.Lock()
         self._backend_stopped = False
         self._thread: threading.Thread | None = None
@@ -78,20 +78,29 @@ class LiveFrameSource:
         self._error: BaseException | None = None
         self._startup_error: BaseException | None = None
 
-    def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._thread = threading.Thread(
-            target=self._acquire, name="rgbd-camera-acquisition", daemon=True
-        )
-        self._thread.start()
-        if not self._started_event.wait(self.startup_timeout_s):
+    def start(self) -> bool:
+        """Wait for backend readiness. Return false when the run was stopped."""
+        with self._condition:
+            if self._stop_event.is_set():
+                return False
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._acquire, name="rgbd-camera-acquisition", daemon=True
+                )
+                self._thread.start()
+            # An optional backend warm-up and retry budget is separate from SDK initialization time.
+            timeout = self.startup_timeout_s + getattr(self.backend, "startup_retry_budget_s", 0.0)
+            ready = self._condition.wait_for(lambda: self._started or self._stop_event.is_set(), timeout)
+            if self._stop_event.is_set():
+                return False
+        if not ready:
             self.close()
             raise TimeoutError("camera backend initialization timed out")
         if self._startup_error is not None:
             error = self._startup_error
             self.close()
             raise RuntimeError(f"camera backend initialization failed: {error}") from error
+        return True
 
     def _stop_backend_once(self) -> None:
         with self._backend_stop_lock:
@@ -102,13 +111,16 @@ class LiveFrameSource:
     def _acquire(self) -> None:
         try:
             try:
-                self.backend.start()
+                if not self._stop_event.is_set():
+                    self.backend.start()
             except BaseException as exc:
                 self._startup_error = exc
                 self._error = exc
                 return
             finally:
-                self._started_event.set()
+                with self._condition:
+                    self._started = True
+                    self._condition.notify_all()
             while not self._stop_event.is_set():
                 try:
                     frame = self.backend.read(self.read_timeout_s)
@@ -140,9 +152,8 @@ class LiveFrameSource:
                 self._condition.notify_all()
 
     def __iter__(self) -> Iterator[RGBDFrame]:
-        if self._stop_event.is_set():
+        if not self.start():
             return
-        self.start()
         while True:
             with self._condition:
                 ready = self._condition.wait_for(

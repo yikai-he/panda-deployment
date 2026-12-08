@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .control_protocol import PERIOD_NS, Quaternion, RobotMeasurement, XYZ, positive_int
+from .control_protocol import PERIOD_NS, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
 from .policy import NATIVE_CONTRACT, checked_action
 
@@ -25,6 +25,12 @@ def action_vector(value) -> np.ndarray:
     return checked_action(array.astype(np.float64))
 
 
+def robotiq_rpr(gripper_action: float) -> int:
+    """Map the SAC absolute gripper target to a candidate Robotiq position byte."""
+    action = finite_number(gripper_action, "gripper action")
+    return round(255 * (min(1.0, max(-1.0, action)) + 1.0) / 2.0)
+
+
 @dataclass(frozen=True)
 class Candidate:
     raw_action: tuple[float, ...]
@@ -33,6 +39,7 @@ class Candidate:
     candidate_target_base_m: XYZ  # TCP target, in base coordinates
     candidate_gripper_command: float  # Original continuous SAC driver input
     simulated_gripper_driver: float
+    candidate_robotiq_rpr: int
     training_target_clipped: bool
     actual_ee_base_m: XYZ | None
     actual_tcp_base_m: XYZ | None
@@ -86,8 +93,9 @@ class ActionAdapter:
             ee_target = tuple((target_base - rotation_matrix_xyzw(desired_orientation) @ self.tcp_offset_in_ee).tolist())
         if not np.isfinite(target_base).all() or (ee_target is not None and not np.isfinite(ee_target).all()):
             raise ValueError("candidate target must be finite")
+        gripper = float(raw[3])
         return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), tuple(target_base.tolist()),
-                         float(raw[3]), float(0.41 * (1 + raw[3])), bool(np.any(integrated != target_world)),
+                         gripper, 0.41 * (1 + gripper), robotiq_rpr(gripper), bool(np.any(integrated != target_world)),
                          actual_ee, actual_tcp, ee_target, desired_orientation)
 
     def accept(self, candidate: Candidate) -> None:

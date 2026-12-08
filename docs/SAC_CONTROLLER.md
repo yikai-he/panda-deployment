@@ -10,7 +10,9 @@
 `cartesian-dls-pd-v1` 和 `policy_hz: 20`。训练端每步在上一 **TCP 位置目标**上
 累加 `0.005 × action[:3]` 米，再用训练场景的 Policy World 边界裁剪。训练端 TCP 是
 两指垫中点。第四维是连续输入 `[-1, 1]`，仿真 driver 得到 `0.41 × (1 + action[3])`。
-这两个连续量可供诊断。物理夹爪命令需要独立的映射和验证。
+Robotiq 候选目标使用 `round(255 × (clip(action[3], -1, 1) + 1) / 2)`，即张开 0、
+中间 128、闭合 255。离线回放将该字节记为 `candidate_robotiq_rpr` 并保持
+`execution_disabled: true`。候选映射仍待实机验证。 [人工夹爪验收](PANDA_HARDWARE_ROS.md#人工夹爪单次验收)
 [已有 Policy 契约](POLICY_INFERENCE.md)
 
 Adapter 先预览目标，接纳该步后才更新累计值。回放用该连续段的首个观测 TCP 或

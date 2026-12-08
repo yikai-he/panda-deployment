@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from panda_deployment.action_adapter import ActionAdapter, ControlScheduler, TimedAction
+from panda_deployment.action_adapter import ActionAdapter, ControlScheduler, TimedAction, robotiq_rpr
 from panda_deployment.control_protocol import PERIOD_NS, RobotMeasurement
 from panda_deployment.policy import CONTROLLER, FORMAT, NATIVE_CONTRACT, TASK
 from scripts import dry_run_sac_control as dry
@@ -22,6 +22,7 @@ def test_target_accumulates_and_transforms_from_policy_world_to_base():
     np.testing.assert_allclose(first.candidate_target_base_m, (0.4975, -0.205, 0.25125))
     assert first.candidate_gripper_command == -0.25
     assert first.simulated_gripper_driver == pytest.approx(0.3075)
+    assert first.candidate_robotiq_rpr == 96
     assert first.execution_disabled and first.candidate_ee_target_base_m is None
     assert adapter.target_world_m is None
     adapter.accept(first)
@@ -30,6 +31,16 @@ def test_target_accumulates_and_transforms_from_policy_world_to_base():
     assert adapter.target_world_m == first.accumulated_target_world_m
     adapter.reset()
     assert adapter.preview([0, 0, 0, 0], seed_tcp_world_m=(0, 0.6, 0.2)).accumulated_target_world_m == (0, 0.6, 0.2)
+
+
+@pytest.mark.parametrize(("action", "position"), [(-2, 0), (-1, 0), (-0.5, 64), (0, 128), (0.5, 191), (1, 255), (2, 255)])
+def test_robotiq_rpr_is_an_absolute_clipped_position(action, position):
+    assert robotiq_rpr(action) == position
+
+
+def test_robotiq_rpr_rejects_nonfinite_action():
+    with pytest.raises(ValueError, match="finite"):
+        robotiq_rpr(float("nan"))
 
 
 def test_training_clip_and_rolled_end_effector_tcp_offset():

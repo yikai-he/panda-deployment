@@ -189,3 +189,31 @@ Controller 接受 `gACT=1`、`gSTA=3`、`gFLT=0` 的有效输入，沿用现场�
 如果现场要求保留独立 `11331`，可保持上述双机隔离配置，在经批准的双网段主机上仅从
 `11311` 转发活动的 `/Robotiq2FGripperRobotInput` 消息到 `11331`。转发路径只涉及反馈，
 并应在输入中断时停止转发，使现有开度时效检查继续生效。
+
+## 人工夹爪单次验收
+
+在 OptiPlex 复用已授权的 `11311` ROS 环境和现有 Robotiq Catkin setup。确认 Driver
+已运行且夹爪已激活、静止，手指活动范围内已清场，旧控制器已交出夹爪指令权。
+输入现场批准的 `rPR`、`rSP`、`rFR` 十进制字节值，范围均为 0 至 255。速度和力需要
+显式填写。先预览参数，核对后再运行带 `--execute` 的命令。
+
+```bash
+read -r -p '输入现场批准的 rPR rSP rFR: ' RPR RSP RFR
+/usr/bin/python3 -B scripts/panda_hardware_controller.py gripper \
+  --position "$RPR" --speed "$RSP" --force "$RFR"
+```
+
+核对预览及现场条件后提交一次请求。
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py gripper \
+  --position "$RPR" --speed "$RSP" --force "$RFR" --execute
+```
+
+人工 CLI 直接订阅 `/Robotiq2FGripperRobotInput`，从 `/Robotiq2FGripperRobotOutput` 发送
+一次位置请求，沿用已激活状态。它使用新鲜、无故障的反馈和唯一的 Driver 连接，检查命令
+Topic 的其他发布者。`gPR` 回显该请求、`gOBJ` 报告到位且编码器 `gPO` 距目标不超过 3 个
+计数时报告 `completed`。已满足同一目标时报告 `already_at_target`。接触、故障或超时会报告
+目标未确认。CLI 结束只停止等待，已被 Driver 接纳的请求仍由 Driver 处理，现场使用既有停止措施。
+`state-only` 节点持续提供遥测，GPU Policy 继续 `inference_only`。
+[Robotiq 输出及状态寄存器](https://assets.robotiq.com/website-assets/support_documents/document/2F-85_2F-140_UR_PDF_20210623.pdf#page=50)

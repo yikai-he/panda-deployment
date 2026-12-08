@@ -78,7 +78,8 @@ def base_record(row, calibration, line):
         "robot_state": state or None, "observation": policy.get("observation"), "raw_action": policy.get("action"),
         "calibration": {key: calibration.get(key) for key in ("status", "reference", "camera_frame")},
         "delta_policy_world_m": None, "accumulated_target_world_m": None, "candidate_target_base_m": None,
-        "candidate_gripper_command": None, "state_age": None, "tracking_error_m": None, "tracking_reference": None,
+        "candidate_gripper_command": None, "candidate_robotiq_rpr": None,
+        "state_age": None, "tracking_error_m": None, "tracking_reference": None,
         "scheduled_tick_ns": None, "missed_control_cycles": 0, "safety_status": "rejected",
         "rejection_reason": None, "execution_disabled": True,
     }

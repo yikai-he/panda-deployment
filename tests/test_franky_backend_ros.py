@@ -13,9 +13,11 @@ import pytest
 
 from panda_deployment.control_protocol import CommandReceipt, MotionResult, RobotCommand, RobotState, decode, encode
 from panda_deployment.franky_motion import Limits
+from panda_deployment import franky_readonly
 from scripts import panda_hardware_controller as hardware
 from scripts.panda_hardware_controller import (
-    ARM, COMMAND, RECEIPT, RESULT, ROBOTIQ_INPUT, STATE, STOP, check_ros_transport, run_controller, send_target,
+    ARM, COMMAND, RECEIPT, RESULT, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, STATE, STOP, check_ros_transport, run_controller,
+    send_gripper, send_target,
 )
 
 
@@ -270,7 +272,7 @@ def test_loopback_only_hardware_transport():
     with pytest.raises(ValueError, match="loopback"):
         check_ros_transport(dict(env, ROS_HOSTNAME="localhost"))
     network = {"ROS_MASTER_URI": "http://192.0.2.10:11331", "ROS_IP": "192.0.2.10"}
-    check_ros_transport(network, state_only=True)
+    check_ros_transport(network, networked=True)
     with pytest.raises(ValueError, match="loopback"):
         check_ros_transport(network)
 
@@ -311,6 +313,119 @@ def test_robotiq_feedback_estimates_width_and_expires_independently(setup):
     wait_width(0.04)  # Multiple robot samples can use the same fresh gripper feedback.
     wait_width(None)  # The gripper stopped publishing while robot samples continued.
     assert not robot.moves and robot.stops == 0
+
+
+@pytest.fixture
+def gripper_bus(monkeypatch):
+    initial = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=10, gPO=10, gCU=0)
+    bus = SimpleNamespace(before=[initial], after=[], initial=initial, now_ns=0)
+    bus.publisher = SimpleNamespace(publish=Mock(), get_num_connections=lambda: 1, unregister=Mock())
+    bus.subscriber = SimpleNamespace(get_num_connections=lambda: 1, unregister=Mock())
+    bus.master = SimpleNamespace(getSystemState=Mock(return_value=(1, "", [[], [], []])))
+    bus.ros = SimpleNamespace(
+        resolve_name=lambda name: name, Subscriber=Mock(return_value=bus.subscriber),
+        Publisher=Mock(return_value=bus.publisher), is_shutdown=lambda: False,
+        get_name=lambda: "/manual_gripper_test", get_master=lambda: bus.master,
+    )
+
+    def sleep(seconds):
+        bus.now_ns += round(seconds * 1e9)
+        frames = bus.after if bus.publisher.publish.called else bus.before
+        if frames:
+            bus.ros.Subscriber.call_args.args[2](SimpleNamespace(**frames.pop(0)))
+
+    clock = SimpleNamespace(monotonic_ns=lambda: bus.now_ns, monotonic=lambda: bus.now_ns / 1e9, sleep=sleep)
+    monkeypatch.setattr(hardware, "time", clock)
+    monkeypatch.setattr(franky_readonly, "time", clock)
+    return bus
+
+
+def test_manual_gripper_sends_once_and_confirms_position_from_fresh_feedback(gripper_bus):
+    bus = gripper_bus
+    bus.after = [bus.initial, dict(bus.initial, gPR=50, gPO=35, gOBJ=0), dict(bus.initial, gPR=50, gPO=48)]
+    assert send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 50, 20, 5) == ("completed", 48)
+    output = SimpleNamespace(rACT=1, rGTO=1, rATR=0, rPR=50, rSP=20, rFR=5)
+    bus.publisher.publish.assert_called_once_with(output)
+    bus.ros.Publisher.assert_called_once_with(ROBOTIQ_OUTPUT, SimpleNamespace, queue_size=1)
+    assert bus.ros.Subscriber.call_args.args[:2] == (ROBOTIQ_INPUT, SimpleNamespace)
+    assert not bus.after
+    bus.subscriber.unregister.assert_called_once_with()
+    bus.publisher.unregister.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("feedback", "reason"), [
+    ({"gFLT": 14}, "gFLT=14"), ({"gACT": 0}, "gACT=0"), ({"gOBJ": 0}, "already moving"),
+    ({"gPO": -1}, "input byte"), ({"_connection_header": {"latching": "1"}}, "live Robotiq feedback"),
+])
+def test_manual_gripper_refuses_unusable_feedback(gripper_bus, feedback, reason):
+    bus = gripper_bus
+    bus.before = [dict(bus.initial, **feedback)]
+    with pytest.raises(RuntimeError, match=reason):
+        send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 50, 20, 5)
+    bus.publisher.publish.assert_not_called()
+
+
+def test_manual_gripper_refuses_another_command_publisher(gripper_bus):
+    bus = gripper_bus
+    bus.master.getSystemState.return_value = (1, "", [[(ROBOTIQ_OUTPUT, ["/other_publisher"])], [], []])
+    with pytest.raises(RuntimeError, match="another publisher"):
+        send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 50, 20, 5)
+    bus.publisher.publish.assert_not_called()
+
+
+@pytest.mark.parametrize(("feedback", "reason"), [
+    ({"gFLT": 14}, "gFLT=14"), ({"gPR": 50, "gPO": 30, "gOBJ": 2}, "contact.*gPO=30"),
+    (None, "feedback became stale"),
+])
+def test_manual_gripper_reports_unconfirmed_motion_without_retry(gripper_bus, feedback, reason):
+    bus = gripper_bus
+    if feedback is not None:
+        bus.after = [dict(bus.initial, **feedback)]
+    with pytest.raises(RuntimeError, match=reason):
+        send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 50, 20, 5)
+    assert bus.publisher.publish.call_count == 1
+    bus.subscriber.unregister.assert_called_once_with()
+    bus.publisher.unregister.assert_called_once_with()
+
+
+def test_manual_gripper_requires_encoder_agreement_even_when_echoed(gripper_bus, monkeypatch):
+    bus = gripper_bus
+    bus.after = [dict(bus.initial, gPR=50, gPO=39)]
+    monkeypatch.setattr(hardware, "ROBOTIQ_MOVE_TIMEOUT_S", 0.1)
+    with pytest.raises(RuntimeError, match="unconfirmed.*gPO=39"):
+        send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 50, 20, 5)
+    assert bus.publisher.publish.call_count == 1
+
+
+def test_manual_gripper_cli_dry_run_and_explicit_execute_do_not_open_franky(monkeypatch, capsys):
+    ros = SimpleNamespace(init_node=Mock())
+    monkeypatch.setitem(sys.modules, "rospy", ros)
+    monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg", SimpleNamespace(
+        Robotiq2FGripper_robot_input=dict, Robotiq2FGripper_robot_output=SimpleNamespace,
+    ))
+    connect = Mock()
+    monkeypatch.setattr(hardware, "open_robot", connect)
+    transport = Mock()
+    monkeypatch.setattr(hardware, "check_ros_transport", transport)
+    send = Mock(return_value=("completed", 48))
+    monkeypatch.setattr(hardware, "send_gripper", send)
+    argv = ["gripper", "--position", "50", "--speed", "20", "--force", "5"]
+    assert hardware.main(argv) == 0
+    assert "Dry run" in capsys.readouterr().out
+    transport.assert_not_called()
+    ros.init_node.assert_not_called()
+    send.assert_not_called()
+    with pytest.raises(SystemExit) as missing:
+        hardware.main(argv[:-2] + ["--execute"])
+    assert missing.value.code == 2
+    with pytest.raises(SystemExit) as invalid:
+        hardware.main([*argv[:-1], "256", "--execute"])
+    assert invalid.value.code == 2
+    assert hardware.main([*argv, "--execute"]) == 0
+    transport.assert_called_once_with(networked=True)
+    send.assert_called_once_with(ros, dict, SimpleNamespace, 50, 20, 5)
+    assert "completed: rPR=50, gPO=48" in capsys.readouterr().out
+    connect.assert_not_called()
 
 
 def test_hardware_rejects_expired_and_outside_workspace_without_submitting(setup):
@@ -556,7 +671,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     assert hardware.main([*argv, "--confirm-fci-and-collision-settings"]) == 0
     load.assert_called_once_with(path)
     connect.assert_called_once_with(load.return_value, "mock-address")
-    hardware.check_ros_transport.assert_called_once_with(state_only=mode == "state-only")
+    hardware.check_ros_transport.assert_called_once_with(networked=mode == "state-only")
     run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
                                 state_only=mode == "state-only", robotiq_message_type=message_type)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

@@ -36,22 +36,25 @@ RESULT = NAMESPACE + "/result"
 ARM = NAMESPACE + "/arm"
 STOP = NAMESPACE + "/stop"
 ROBOTIQ_INPUT = "/Robotiq2FGripperRobotInput"
+ROBOTIQ_OUTPUT = "/Robotiq2FGripperRobotOutput"
 ROBOTIQ_MAX_AGE_NS = 300_000_000
 ROBOTIQ_MAX_WIDTH_M = 0.08
+ROBOTIQ_MOVE_TIMEOUT_S = 5.0
+ROBOTIQ_POSITION_TOLERANCE = 3  # Encoder counts, including the observed open endpoint offset.
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
 SEND_WAIT_S = 3.0
 
 
-def check_ros_transport(environ=None, *, state_only=False):
+def check_ros_transport(environ=None, *, networked=False):
     environ = os.environ if environ is None else environ
     master = urlparse(environ.get("ROS_MASTER_URI", ""))
     ros_ip = environ.get("ROS_IP", "")
     ipv4 = not environ.get("ROS_HOSTNAME") and environ.get("ROS_IPV6") != "on"
-    if state_only:
+    if networked:
         if not (ipv4 and master.scheme == "http" and master.port and not master.username
                 and master.path in ("", "/") and not master.query and not master.fragment):
-            raise ValueError("state-only mode needs an HTTP IPv4 ROS Master and ROS_HOSTNAME unset")
+            raise ValueError("networked ROS mode needs an HTTP IPv4 ROS Master and ROS_HOSTNAME unset")
         for value in (master.hostname, ros_ip):
             address = ipaddress.IPv4Address(value)
             if address.is_unspecified or address.is_multicast or address.is_reserved:
@@ -63,6 +66,10 @@ def check_ros_transport(environ=None, *, state_only=False):
 def check_names(ros):
     if any(ros.resolve_name(name) != name for name in (STATE, COMMAND, RECEIPT, RESULT, ARM, STOP)):
         raise ValueError("hardware topics and services cannot be remapped")
+
+
+def robotiq_ready(registers):
+    return registers["gACT"] == 1 and registers["gSTA"] == 3 and registers["gFLT"] == 0
 
 
 class Controller:
@@ -99,7 +106,7 @@ class Controller:
             except ValueError:
                 return
             registers = sample["registers"]
-            if registers["gACT"] == 1 and registers["gSTA"] == 3 and registers["gFLT"] == 0:
+            if robotiq_ready(registers):
                 width = (229 - registers["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M
                 self.gripper_sample = (sample["host_observed_monotonic_ns"], min(ROBOTIQ_MAX_WIDTH_M, max(0.0, width)))
 
@@ -454,6 +461,103 @@ def send_target(ros, string_type, target, *, request_arm=None):
         pub.unregister()
 
 
+def send_gripper(ros, input_type, output_type, position, speed, force):
+    """Submit one request to the existing driver and observe its encoder feedback."""
+    if any(ros.resolve_name(name) != name for name in (ROBOTIQ_INPUT, ROBOTIQ_OUTPUT)):
+        raise ValueError("Robotiq topics cannot be remapped")
+    latest, failures = deque(maxlen=1), deque(maxlen=1)
+
+    def receive(message):
+        try:
+            if (getattr(message, "_connection_header", None) or {}).get("latching") == "1":
+                raise ValueError("live Robotiq feedback is required")
+            sample = read_robotiq_registers(message)
+            registers = sample["registers"]
+            if not robotiq_ready(registers):
+                raise ValueError(f"Robotiq is not active and fault-free (gACT={registers['gACT']}, "
+                                 f"gSTA={registers['gSTA']}, gFLT={registers['gFLT']})")
+            if registers["gGTO"] not in (0, 1) or registers["gOBJ"] not in (0, 1, 2, 3):
+                raise ValueError("invalid Robotiq action or object status")
+        except ValueError as exc:
+            failures.append(str(exc))
+        else:
+            latest.append(sample)
+
+    command = output_type(rACT=1, rGTO=1, rATR=0, rPR=position, rSP=speed, rFR=force)
+    sub = ros.Subscriber(ROBOTIQ_INPUT, input_type, receive, queue_size=1)
+    pub = None
+    try:
+        pub = ros.Publisher(ROBOTIQ_OUTPUT, output_type, queue_size=1)
+        deadline = time.monotonic() + SEND_WAIT_S
+        submitted_ns = None
+        checked_publishers = acknowledged = False
+        while time.monotonic() < deadline and not ros.is_shutdown():
+            if failures:
+                raise RuntimeError(failures[0])
+            connections = (sub.get_num_connections(), pub.get_num_connections())
+            if max(connections) > 1:
+                raise RuntimeError("expected one Robotiq feedback publisher and one command subscriber")
+            sample = latest[-1] if latest else None
+            now = time.monotonic_ns()
+            fresh = sample is not None and 0 <= now - sample["host_observed_monotonic_ns"] <= ROBOTIQ_MAX_AGE_NS
+            if submitted_ns is not None and (not fresh or connections != (1, 1)):
+                raise RuntimeError("Robotiq feedback became stale or disconnected after submission")
+            if not fresh or connections != (1, 1):
+                time.sleep(POLL_S)
+                continue
+
+            registers = sample["registers"]
+            actual = registers["gPO"]
+            at_target = registers["gOBJ"] == 3 and abs(actual - position) <= ROBOTIQ_POSITION_TOLERANCE
+            echo = registers["gGTO"] == 1 and registers["gPR"] == position
+            if submitted_ns is None:
+                if registers["gGTO"] == 1 and registers["gOBJ"] == 0:
+                    raise RuntimeError("Robotiq is already moving")
+                if not checked_publishers:
+                    code, _, graph = ros.get_master().getSystemState()
+                    if code != 1:
+                        raise RuntimeError("could not check Robotiq command publishers")
+                    if set(dict(graph[0]).get(ROBOTIQ_OUTPUT, ())) - {ros.get_name()}:
+                        raise RuntimeError("another publisher owns the Robotiq command topic")
+                    checked_publishers = True
+                    continue  # Recheck feedback freshness after the Master call.
+                if registers["gPR"] == position and at_target:
+                    return "already_at_target", actual
+                if ros.is_shutdown() or failures:
+                    raise RuntimeError("Robotiq submission interrupted")
+                submitted_ns = now
+                pub.publish(command)
+                deadline = time.monotonic() + ROBOTIQ_MOVE_TIMEOUT_S
+            elif sample["host_observed_monotonic_ns"] > submitted_ns:
+                if echo:
+                    acknowledged = True
+                    if registers["gOBJ"] in (1, 2):
+                        raise RuntimeError(f"Robotiq reported contact at gPO={actual}; target unconfirmed")
+                    if at_target:
+                        return "completed", actual
+                elif acknowledged:
+                    raise RuntimeError("Robotiq stopped echoing the submitted position")
+            time.sleep(POLL_S)
+        if submitted_ns is not None:
+            last_position = latest[-1]["registers"]["gPO"]
+            raise RuntimeError(f"Robotiq target unconfirmed after submission (last gPO={last_position})")
+        raise RuntimeError("no fresh Robotiq feedback and unique command connection before timeout")
+    finally:
+        sub.unregister()
+        if pub is not None:
+            pub.unregister()
+
+
+def register_byte(value):
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a register integer from 0 to 255") from None
+    if not 0 <= number <= 255:
+        raise argparse.ArgumentTypeError("expected a register integer from 0 to 255")
+    return number
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -465,23 +569,43 @@ def main(argv=None):
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
     send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
+    gripper = modes.add_parser("gripper", help="preview or submit one approved Robotiq position")
+    gripper.add_argument("--position", type=register_byte, required=True, metavar="RPR")
+    gripper.add_argument("--speed", type=register_byte, required=True, metavar="RSP")
+    gripper.add_argument("--force", type=register_byte, required=True, metavar="RFR")
+    gripper.add_argument("--execute", action="store_true",
+                         help="confirm site approval for these exact values and exclusive driver control")
     args, launch_args = parser.parse_known_args(argv)
     if launch_args and (args.mode != "serve" or any(
         item != "__name:=panda_hardware_controller" and not item.startswith("__log:=") for item in launch_args
     )):
         parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
+        manual_gripper = args.mode == "gripper"
+        if manual_gripper and not args.execute:
+            print(f"Dry run: Robotiq rPR={args.position}, rSP={args.speed}, rFR={args.force}")
+            return 0
         state_only = args.mode == "serve" and args.ros_mode == "state-only"
         robotiq_message_type = None
-        if args.mode == "serve" and args.robotiq_feedback == "true":
-            if not state_only:
+        serve_feedback = args.mode == "serve" and args.robotiq_feedback == "true"
+        if manual_gripper or serve_feedback:
+            if serve_feedback and not state_only:
                 raise ValueError("Robotiq feedback requires --ros-mode state-only")
             try:
                 from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as robotiq_message_type
+                if manual_gripper:
+                    from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_output
             except ImportError as exc:
-                raise RuntimeError("source the existing Robotiq driver Catkin setup to load its input message") from exc
-        check_ros_transport(state_only=state_only)
+                raise RuntimeError("source the existing Robotiq driver Catkin setup to load its messages") from exc
+        check_ros_transport(networked=state_only or manual_gripper)
         import rospy
+        if manual_gripper:
+            rospy.init_node("panda_manual_gripper", argv=[sys.argv[0]], anonymous=True,
+                            disable_rosout=True, disable_rostime=True)
+            status, actual = send_gripper(rospy, robotiq_message_type, Robotiq2FGripper_robot_output,
+                                          args.position, args.speed, args.force)
+            print(f"Robotiq {status}: rPR={args.position}, gPO={actual}")
+            return 0
         from std_msgs.msg import String
 
         rospy.init_node("panda_hardware_controller" if args.mode == "serve" else "panda_manual_target",

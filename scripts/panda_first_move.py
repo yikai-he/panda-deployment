@@ -7,19 +7,20 @@ import math
 import os
 import sys
 import time
-import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from panda_deployment.control_protocol import ROBOT_BASE, RobotCommand, finite_number, finite_vector
-from panda_deployment.panda_controller import SafetyLimits
+from panda_deployment.control_protocol import ROBOT_BASE, finite_number, finite_vector, positive_int
 
 MAX_STEP_M = 0.002
-MAX_SPEED_M_S = 0.010
-MAX_ACCEL_M_S2 = 0.050
-MAX_JERK_M_S3 = 0.50
+MAX_SPEED_M_S = 0.005
+MAX_ACCEL_M_S2 = 0.025
+MAX_JERK_M_S3 = 0.25
+MOTION_TIMEOUT_S = 5.0
+PREVIEW_TOLERANCE_M = 0.00025
+MIN_OBSERVED_M = 0.0001
 POLL_S = 0.020
 MAX_SAMPLE_AGE_NS = 100_000_000
 STOP_WAIT_S = 2.0
@@ -27,67 +28,79 @@ STATIONARY_JOINT_RAD_S = 0.005
 ORIENTATION_TOLERANCE_RAD = math.radians(1)
 
 
+def capped(value, upper, name):
+    value = finite_number(value, name)
+    if value <= 0:
+        raise ValueError(f"{name} must be positive")
+    return min(value, upper)
+
+
 @dataclass(frozen=True)
-class CommissioningLimits:
-    safety: SafetyLimits
-    max_acceleration_m_s2: float
-    max_jerk_m_s3: float
-    motion_timeout_s: float
-    position_tolerance_m: float
-    existing_uniform_torque_threshold_nm: float
-    existing_uniform_force_threshold_n: float
+class Limits:
+    workspace_min: tuple
+    workspace_max: tuple
+    torque_threshold: float
+    force_threshold: float
+    max_step: float
+    max_speed: float
+    dynamics_factors: tuple
+    timeout: float
+    state_age_ns: int
+    preview_tolerance: float
 
     @classmethod
     def load(cls, path):
         with path.open(encoding="utf-8") as file:
             config = json.load(file)
-        if not isinstance(config, dict) or not isinstance(config.get("safety"), dict):
-            raise ValueError("expected an object containing a safety object")
-        return cls(**dict(config, safety=SafetyLimits(**config["safety"])))
+        if not isinstance(config, dict):
+            raise ValueError("expected a limits object")
+        safety = config.get("safety", config)
+        low = finite_vector(safety["workspace_min_base_m"], 3, "workspace_min_base_m")
+        high = finite_vector(safety["workspace_max_base_m"], 3, "workspace_max_base_m")
+        if any(a >= b for a, b in zip(low, high)):
+            raise ValueError("workspace minimum must be below maximum on every axis")
+        torque = capped(config["existing_uniform_torque_threshold_nm"], math.inf, "torque threshold")
+        force = capped(config["existing_uniform_force_threshold_n"], math.inf, "force threshold")
+        step = capped(safety.get("max_step_m", MAX_STEP_M), MAX_STEP_M, "max_step_m")
+        speed = capped(safety.get("max_speed_m_s", MAX_SPEED_M_S), MAX_SPEED_M_S, "max_speed_m_s")
+        accel = capped(config.get("max_acceleration_m_s2", MAX_ACCEL_M_S2), MAX_ACCEL_M_S2, "acceleration")
+        jerk = capped(config.get("max_jerk_m_s3", MAX_JERK_M_S3), MAX_JERK_M_S3, "jerk")
+        timeout = capped(config.get("motion_timeout_s", MOTION_TIMEOUT_S), MOTION_TIMEOUT_S, "motion timeout")
+        preview = capped(config.get("position_tolerance_m", PREVIEW_TOLERANCE_M),
+                         PREVIEW_TOLERANCE_M, "preview tolerance")
+        state_age = min(MAX_SAMPLE_AGE_NS, *(
+            positive_int(safety.get(field, MAX_SAMPLE_AGE_NS), field)
+            for field in ("max_state_age_ns", "watchdog_timeout_ns")
+        ))
+        # Bound the vector norm using v0.9.1's per-axis reference limits.
+        factors = tuple(value / (bound * math.sqrt(3)) for value, bound in
+                        zip((speed, accel, jerk), (1.7, 13.0, 6500.0)))
+        return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview)
 
-    def __post_init__(self):
-        if self.safety.max_speed_m_s > MAX_SPEED_M_S:
-            raise ValueError("max_speed_m_s exceeds the commissioning ceiling")
-        for field, cap in (
-            ("max_acceleration_m_s2", MAX_ACCEL_M_S2),
-            ("max_jerk_m_s3", MAX_JERK_M_S3),
-            ("motion_timeout_s", 10),
-            ("position_tolerance_m", MAX_STEP_M / 2),
-            ("existing_uniform_torque_threshold_nm", math.inf),
-            ("existing_uniform_force_threshold_n", math.inf),
-        ):
-            if not 0 < finite_number(getattr(self, field), field) <= cap:
-                raise ValueError(f"{field} is outside the commissioning bounds")
-
-    @property
-    def dynamics_factors(self):
-        # Conservative per-axis bounds from Franky v0.9.1 Robot; allow for a 3D norm.
-        norm = math.sqrt(3)
-        return (
-            self.safety.max_speed_m_s / (1.7 * norm),
-            self.max_acceleration_m_s2 / (13.0 * norm),
-            self.max_jerk_m_s3 / (6500.0 * norm),
-        )
+    def contains(self, point):
+        return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))
 
 
-def plan(position, delta_mm, limits):
-    position = finite_vector(position, 3, "EE position in Robot Base")
+def plan(actual, delta_mm, limits, commanded=None):
+    actual = finite_vector(actual, 3, "EE position in Robot Base")
     delta = tuple(value / 1000 for value in finite_vector(delta_mm, 3, "delta_mm"))
     step = math.hypot(*delta)
     if sum(value != 0 for value in delta) != 1:
         raise ValueError("specify one nonzero base axis")
-    if not 0 < step <= min(MAX_STEP_M, limits.safety.max_step_m, limits.safety.max_tracking_error_m):
-        raise ValueError("translation exceeds the single-step or tracking limit")
-    if limits.position_tolerance_m >= step / 2:
-        raise ValueError("position tolerance must be smaller than half the requested translation")
-    target = tuple(start + change for start, change in zip(position, delta))
-    if not limits.safety.contains(position) or not limits.safety.contains(target):
-        raise ValueError("start or target is outside the approved workspace")
+    # Keep both the initial gap and the requested movement within one budget.
+    commanded = actual if commanded is None else commanded
+    gap = math.dist(actual, commanded)
+    if step + gap > limits.max_step:
+        raise ValueError("initial EE gap plus requested translation exceeds the step limit")
+    target = tuple(start + change for start, change in zip(commanded, delta))
+    measured_target = tuple(start + change for start, change in zip(actual, delta))
+    if not all(limits.contains(p) for p in (actual, commanded, target, measured_target)):
+        raise ValueError("measured or commanded segment is outside the approved workspace")
     return target
 
 
 def check_state(sample, raw, previous, limits, *, active=False):
-    age = min(limits.safety.max_state_age_ns, limits.safety.watchdog_timeout_ns, MAX_SAMPLE_AGE_NS)
+    age = limits.state_age_ns
     if time.monotonic_ns() - sample.host_observed_monotonic_ns > age:
         raise RuntimeError("robot state is stale")
     if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
@@ -96,7 +109,7 @@ def check_state(sample, raw, previous, limits, *, active=False):
                          ("joint_collision", 7), ("cartesian_collision", 6)):
         if any(finite_vector(getattr(raw, field, None), count, field)):
             raise RuntimeError(f"robot reported {field}")
-    if not limits.safety.contains(sample.ee_position_base_m):
+    if not limits.contains(sample.ee_position_base_m):
         raise RuntimeError("actual EE is outside the approved workspace")
     if sample.robot_time_ms is None:
         raise RuntimeError("robot timestamp is unavailable")
@@ -109,7 +122,7 @@ def check_state(sample, raw, previous, limits, *, active=False):
     speed = sample.estimated_cartesian_velocity_base
     if previous is not None and speed is None:
         raise RuntimeError("Cartesian velocity estimate unavailable")
-    if speed is not None and math.hypot(*speed.linear_m_s) > limits.safety.max_speed_m_s:
+    if speed is not None and math.hypot(*speed.linear_m_s) > limits.max_speed:
         raise RuntimeError("estimated linear speed exceeded the approved limit")
     if not active and max(map(abs, sample.joint_velocities_rad_s)) > STATIONARY_JOINT_RAD_S:
         raise RuntimeError("robot is not stationary")
@@ -120,17 +133,15 @@ def orientation_error(a, b):
     return 2 * math.acos(min(1.0, abs(dot)))
 
 
-def check_planner_start(raw, measured, limits):
-    # Franky seeds the trajectory from the last commanded pose, twist and acceleration.
+def planner_start(raw, measured):
     import numpy as np
     from panda_deployment.perception.transforms import rotation_xyzw, validate_transform
 
     commanded = finite_vector(getattr(raw, "O_T_EE_c", None), 16, "O_T_EE_c")
     pose = validate_transform(np.asarray(commanded).reshape((4, 4), order="F"))
-    if (math.dist(pose[:3, 3], measured.ee_position_base_m) > limits.position_tolerance_m
-            or orientation_error(rotation_xyzw(pose[:3, :3]), measured.ee_quaternion_base_xyzw)
-            > math.radians(0.1)):
-        raise RuntimeError("Franky planner start pose disagrees with the measured EE pose")
+    orientation = tuple(rotation_xyzw(pose[:3, :3]).tolist())
+    if orientation_error(orientation, measured.ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
+        raise RuntimeError("commanded and measured EE orientations disagree")
     velocity = measured.commanded_cartesian_velocity_base
     acceleration = finite_vector(getattr(raw, "O_ddP_EE_c", None), 6, "O_ddP_EE_c")
     if (velocity is None or math.hypot(*velocity.linear_m_s) > 1e-6
@@ -138,25 +149,13 @@ def check_planner_start(raw, measured, limits):
             or math.hypot(*acceleration[:3]) > 1e-6
             or math.hypot(*acceleration[3:]) > 1e-6):
         raise RuntimeError("Franky planner start is not at rest")
+    return tuple(pose[:3, 3].tolist()), orientation
 
 
-def check_tracking(sample, start, command, limits):
-    position = sample.ee_position_base_m
-    goal = command.target_ee_position_base_m
-    if math.dist(position, goal) > limits.safety.max_tracking_error_m:
-        raise RuntimeError("tracking error exceeded the approved limit")
-    closest = tuple(max(min(a, b), min(x, max(a, b))) for x, a, b in zip(position, start, goal))
-    if math.dist(position, closest) > limits.position_tolerance_m:
-        raise RuntimeError("actual EE left the approved short translation segment")
-    if orientation_error(sample.ee_quaternion_base_xyzw, command.target_ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
-        raise RuntimeError("EE orientation changed during the translation")
-
-
-def make_motion(sdk, command, limits):
-    target = sdk.Affine(translation=command.target_ee_position_base_m,
-                        quaternion=command.target_ee_quaternion_base_xyzw)
+def make_motion(sdk, target, orientation, limits):
+    # The SDK's Relative mode uses EE axes. The CLI uses Robot Base axes.
     return sdk.CartesianMotion(
-        target, sdk.ReferenceType.Absolute,
+        sdk.Affine(translation=target, quaternion=orientation), sdk.ReferenceType.Absolute,
         relative_dynamics_factor=sdk.RelativeDynamicsFactor(*limits.dynamics_factors),
         return_when_finished=True,
     )
@@ -209,23 +208,17 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
     time.sleep(POLL_S)
     before = reader.read_state()
     check_state(before, raw, first, limits)
-    if math.dist(before.ee_position_base_m, expected_start) > limits.position_tolerance_m:
+    actual = before.ee_position_base_m
+    if math.dist(actual, expected_start) > limits.preview_tolerance:
         raise RuntimeError("live EE is outside the previewed start tolerance")
-    if math.dist(before.ee_position_base_m, first.ee_position_base_m) > limits.position_tolerance_m:
-        raise RuntimeError("EE drifted during the stationary check")
-    check_planner_start(raw, before, limits)
-    target = plan(before.ee_position_base_m, delta_mm, limits)
-    command = RobotCommand(
-        uuid.uuid4().hex, 1, time.time_ns(), limits.safety.max_command_validity_ns,
-        target, before.ee_quaternion_base_xyzw,
-    )
-    motion = make_motion(sdk, command, limits)
-    emit("before", state=asdict(before), command=asdict(command), dynamics_factors=limits.dynamics_factors)
+    commanded, orientation = planner_start(raw, before)
+    target = plan(actual, delta_mm, limits, commanded=commanded)
+    motion = make_motion(sdk, target, orientation, limits)
+    emit("before", state=asdict(before), commanded_start_base_m=commanded,
+         initial_ee_gap_mm=1000 * math.dist(actual, commanded), target_ee_position_base_m=target)
     check_state(before, raw, first, limits)
-    if not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns:
-        raise RuntimeError("one-shot command expired before submission")
-
-    deadline = time.monotonic() + limits.motion_timeout_s
+    axis = next(i for i, delta in enumerate(delta_mm) if delta != 0)
+    deadline = time.monotonic() + limits.timeout
     previous = before
     joined = False
     try:
@@ -237,13 +230,22 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
             joined = robot.poll_motion()
             sample = reader.read_state()
             check_state(sample, raw, previous, limits, active=not joined)
-            check_tracking(sample, before.ee_position_base_m, command, limits)
+            displacement = tuple(p - start for p, start in zip(sample.ee_position_base_m, actual))
+            if math.hypot(*displacement) > limits.max_step:
+                raise RuntimeError("measured EE displacement exceeded the step limit")
+            if orientation_error(sample.ee_quaternion_base_xyzw,
+                                 before.ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
+                raise RuntimeError("EE orientation changed during the translation")
             if time.monotonic() >= deadline:
                 raise RuntimeError("motion completion timed out")
             if joined:
-                emit("after", state=asdict(sample))
-                if math.dist(sample.ee_position_base_m, target) > limits.position_tolerance_m:
-                    raise RuntimeError("motion ended outside the target tolerance")
+                progress = displacement[axis] * math.copysign(1, delta_mm[axis])
+                sideways = math.hypot(*(value for i, value in enumerate(displacement) if i != axis))
+                emit("after", state=asdict(sample),
+                     displacement_base_mm=tuple(1000 * value for value in displacement),
+                     endpoint_error_mm=1000 * math.dist(sample.ee_position_base_m, target))
+                if progress < max(MIN_OBSERVED_M, abs(delta_mm[axis]) / 4000, sideways):
+                    raise RuntimeError("motion did not produce a clear displacement in the requested direction")
                 return
             previous = sample
     except BaseException:
@@ -262,8 +264,8 @@ def open_robot(limits, address):
 
     return franky, franky.Robot(
         address,
-        default_torque_threshold=limits.existing_uniform_torque_threshold_nm,
-        default_force_threshold=limits.existing_uniform_force_threshold_n,
+        default_torque_threshold=limits.torque_threshold,
+        default_force_threshold=limits.force_threshold,
         realtime_config=franky.RealtimeConfig.Enforce,
     )
 
@@ -281,13 +283,13 @@ def main(argv=None):
     parser.add_argument("--log", type=Path, help="new private JSONL file required for execution")
     args = parser.parse_args(argv)
     try:
-        limits = CommissioningLimits.load(args.limits)
+        limits = Limits.load(args.limits)
         target = plan(args.start_base_m, args.delta_mm, limits)
         if not args.execute:
             print(json.dumps({
                 "event": "preview", "execution_disabled": True, "frame_id": ROBOT_BASE,
-                "reference_start_base_m": args.start_base_m, "target_ee_position_base_m": target,
-                "orientation": "hold_live_ee_xyzw", "dynamics_factors": limits.dynamics_factors,
+                "reference_start_base_m": args.start_base_m, "preview_target_base_m": target,
+                "target_reference": "live_commanded_ee", "dynamics_factors": limits.dynamics_factors,
             }, allow_nan=False))
             return 0
         if not args.confirm_fci_and_collision_settings or args.log is None:

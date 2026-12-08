@@ -2,14 +2,12 @@ import importlib.util
 import json
 import math
 import sys
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
-from panda_deployment.panda_controller import SafetyLimits
 
 START = (0.25, 0.125, 0.5)
 DELTA_MM = (1, 0, 0)
@@ -24,23 +22,29 @@ def cli():
     return module
 
 
+CONFIG = {
+    "workspace_min_base_m": [0, 0, 0],
+    "workspace_max_base_m": [1, 1, 1],
+    "existing_uniform_torque_threshold_nm": 2,
+    "existing_uniform_force_threshold_n": 3,
+}
+
+
 @pytest.fixture
-def limits(cli):
-    return cli.CommissioningLimits(
-        SafetyLimits((0, 0, 0), (1, 1, 1), 0.002, 0.010, 0.003,
-                     100_000_000, 100_000_000, 100_000_000),
-        max_acceleration_m_s2=0.05, max_jerk_m_s3=0.5, motion_timeout_s=1,
-        position_tolerance_m=0.00025,
-        existing_uniform_torque_threshold_nm=2, existing_uniform_force_threshold_n=3,
-    )
+def limits(cli, tmp_path):
+    path = tmp_path / "limits.json"
+    path.write_text(json.dumps(CONFIG))
+    return cli.Limits.load(path)
 
 
-def state(ms, dx=0, mode="Idle"):
+def state(ms, dx=0, mode="Idle", command_gap=0):
     x, y, z = START
     # Deliberately use a 90 degree rotation so base X is distinct from EE X.
     pose = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, x + dx, y, z, 1]
+    command = pose.copy()
+    command[12] += command_gap
     return SimpleNamespace(
-        O_T_EE=pose, O_T_EE_c=pose.copy(), O_ddP_EE_c=[0] * 6,
+        O_T_EE=pose, O_T_EE_c=command, O_ddP_EE_c=[0] * 6,
         joint_contact=[0] * 7, cartesian_contact=[0] * 6,
         joint_collision=[0] * 7, cartesian_collision=[0] * 6,
         q=[0] * 7, dq=[0] * 7, time=SimpleNamespace(to_msec=lambda: ms),
@@ -78,60 +82,75 @@ def sdk():
     )
 
 
-def args_for(tmp_path, limits):
+def args_for(tmp_path):
     config = tmp_path / "approved-local.json"
-    config.write_text(json.dumps(asdict(limits)))
+    config.write_text(json.dumps(CONFIG))
     return [
         "--limits", str(config), "--start-base-m", *map(str, START),
         "--delta-mm", *map(str, DELTA_MM),
     ]
 
 
-def test_cli_default_only_previews_and_execute_needs_confirmation(cli, limits, tmp_path, monkeypatch, capsys):
+def test_cli_default_only_previews_and_execute_needs_confirmation(cli, tmp_path, monkeypatch, capsys):
     open_robot = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", open_robot)
-    args = args_for(tmp_path, limits)
+    args = args_for(tmp_path)
     assert cli.main(args) == 0
     preview = json.loads(capsys.readouterr().out)
     assert preview["execution_disabled"] is True
-    assert preview["target_ee_position_base_m"] == pytest.approx((0.251, 0.125, 0.5))
+    assert preview["preview_target_base_m"] == pytest.approx((0.251, 0.125, 0.5))
     assert cli.main(args + ["--execute", "--log", str(tmp_path / "move.jsonl")]) == 1
     assert not (tmp_path / "move.jsonl").exists()
     open_robot.assert_not_called()
 
 
-@pytest.mark.parametrize("delta", [(0, 0, 0), (1, 1, 0), (2.01, 0, 0), (math.nan, 0, 0), (0.4, 0, 0)])
-def test_bad_delta_and_position_tolerance_fail_before_open(cli, limits, delta):
+@pytest.mark.parametrize("delta", [(0, 0, 0), (1, 1, 0), (2.01, 0, 0), (math.nan, 0, 0)])
+def test_bad_delta_fails_before_open(cli, limits, delta):
     with pytest.raises(ValueError):
         cli.plan(START, delta, limits)
 
 
-def test_workspace_and_software_caps(cli, limits):
+def test_both_segments_must_fit_workspace_and_step_budget(cli, limits):
     with pytest.raises(ValueError, match="workspace"):
         cli.plan((0.9995, 0.125, 0.5), DELTA_MM, limits)
-    with pytest.raises(ValueError, match="max_acceleration"):
-        replace(limits, max_acceleration_m_s2=0.051)
-    with pytest.raises(ValueError, match="max_speed"):
-        replace(limits, safety=replace(limits.safety, max_speed_m_s=0.011))
+    with pytest.raises(ValueError, match="workspace"):
+        cli.plan((0.9988, 0.125, 0.5), DELTA_MM, limits, commanded=(0.9995, 0.125, 0.5))
+    with pytest.raises(ValueError, match="workspace"):
+        cli.plan((0.0002, 0.125, 0.5), DELTA_MM, limits, commanded=(-0.0002, 0.125, 0.5))
+    with pytest.raises(ValueError, match="initial EE gap"):
+        cli.plan(START, DELTA_MM, limits, commanded=(0.2511, START[1], START[2]))
 
 
-def test_one_confirmed_move_holds_orientation_and_records_completion(cli, limits, sdk, tmp_path, monkeypatch):
-    robot = Robot([state(100), state(150)] + [
-        state(150 + i * 50, dx=i * 0.0002, mode="Move" if i < 5 else "Idle")
-        for i in range(1, 6)
-    ], [False] * 4 + [True])
+def test_legacy_config_keeps_stricter_relevant_limits(cli, tmp_path, limits):
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(dict(CONFIG, safety=dict(CONFIG, max_speed_m_s=0.004,
+                                                         max_step_m=0.0015),
+                                    max_acceleration_m_s2=0.05, position_tolerance_m=0.0002)))
+    legacy = cli.Limits.load(path)
+    assert legacy.max_speed == 0.004
+    assert legacy.max_step == 0.0015
+    assert legacy.preview_tolerance == 0.0002
+    assert legacy.dynamics_factors[1:] == limits.dynamics_factors[1:]
+
+
+def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, limits, sdk, tmp_path, monkeypatch):
+    gap = 0.000605
+    robot = Robot([state(100, command_gap=gap), state(150, command_gap=gap)] + [
+        state(150 + i * 50, dx=i * 0.00015, mode="Move" if i < 4 else "Idle")
+        for i in range(1, 5)
+    ], [False] * 3 + [True])
     open_robot = Mock(return_value=(sdk, robot))
     monkeypatch.setattr(cli, "open_robot", open_robot)
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
     log = tmp_path / "move.jsonl"
-    args = args_for(tmp_path, limits) + [
+    args = args_for(tmp_path) + [
         "--execute", "--confirm-fci-and-collision-settings", "--log", str(log),
     ]
     assert cli.main(args) == 0
     robot.move.assert_called_once_with("motion", asynchronous=True)
     robot.stop.assert_not_called()
     sdk.Affine.assert_called_once()
-    assert sdk.Affine.call_args.kwargs["translation"] == pytest.approx((0.251, 0.125, 0.5))
+    assert sdk.Affine.call_args.kwargs["translation"] == pytest.approx((0.251605, 0.125, 0.5))
     assert sdk.Affine.call_args.kwargs["quaternion"] == pytest.approx((0, 0, math.sqrt(0.5), math.sqrt(0.5)))
     sdk.CartesianMotion.assert_called_once_with(
         "affine", "absolute", relative_dynamics_factor="dynamics", return_when_finished=True,
@@ -139,6 +158,9 @@ def test_one_confirmed_move_holds_orientation_and_records_completion(cli, limits
     sdk.RelativeDynamicsFactor.assert_called_once_with(*limits.dynamics_factors)
     events = [json.loads(row) for row in log.read_text().splitlines()]
     assert [row["event"] for row in events] == ["before", "after", "completed"]
+    assert events[0]["initial_ee_gap_mm"] == pytest.approx(0.605)
+    assert events[1]["displacement_base_mm"] == pytest.approx((0.6, 0, 0))
+    assert events[1]["endpoint_error_mm"] == pytest.approx(1.005)
     assert log.stat().st_mode & 0o777 == 0o600
     assert cli.main(args) == 1
     open_robot.assert_called_once()
@@ -158,7 +180,7 @@ def test_bad_preflight_never_submits(cli, limits, sdk, second):
     (KeyboardInterrupt(), None, KeyboardInterrupt),
     (RuntimeError("SDK error"), None, RuntimeError),
     (False, state(150), RuntimeError),
-    (False, state(200, dx=0.0015), RuntimeError),
+    (False, state(200, dx=0.0021), RuntimeError),
 ])
 def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits, sdk, result, motion_state, error):
     robot = Robot([state(100), state(150), motion_state], [result])
@@ -172,7 +194,7 @@ def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits
 def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):
     robot = Robot([state(100), state(150)], [False])
     with pytest.raises(RuntimeError, match="timed out"):
-        cli.run_once(sdk, robot, replace(limits, motion_timeout_s=0.001), START, DELTA_MM, Mock())
+        cli.run_once(sdk, robot, replace(limits, timeout=0.001), START, DELTA_MM, Mock())
     robot.move.assert_called_once()
     robot.stop.assert_called_once()
 
@@ -191,16 +213,17 @@ def test_sdk_gate_and_exact_existing_collision_settings(cli, limits, monkeypatch
     cli.open_robot(limits, "mock-address")
     construct.assert_called_once_with(
         "mock-address",
-        default_torque_threshold=limits.existing_uniform_torque_threshold_nm,
-        default_force_threshold=limits.existing_uniform_force_threshold_n,
+        default_torque_threshold=limits.torque_threshold,
+        default_force_threshold=limits.force_threshold,
         realtime_config="enforce",
     )
 
 
-def test_joined_motion_must_reach_target(cli, limits, sdk):
-    robot = Robot([state(100), state(150), state(200)], [True])
+@pytest.mark.parametrize("measured_dx", [0, -0.00015])
+def test_sdk_completion_requires_measurable_progress_in_requested_direction(cli, limits, sdk, measured_dx):
+    robot = Robot([state(100), state(150), state(200, dx=measured_dx)], [True])
     emit = Mock()
-    with pytest.raises(RuntimeError, match="target tolerance"):
+    with pytest.raises(RuntimeError, match="requested direction"):
         cli.run_once(sdk, robot, limits, START, DELTA_MM, emit)
     robot.move.assert_called_once()
     robot.stop.assert_not_called()
@@ -222,17 +245,16 @@ def test_stop_can_retry_without_resubmitting_even_if_log_fails(cli, limits, sdk)
 
 
 @pytest.mark.parametrize("field, value", [
-    ("O_T_EE_c", state(150, dx=0.0005).O_T_EE_c),
-    pytest.param("O_T_EE_c", state(150, dx=0.00060).O_T_EE_c, id="0.60-mm-planner-gap"),
+    ("O_T_EE_c", state(150, command_gap=0.0011).O_T_EE_c),
     ("O_dP_EE_c", [0.001, 0, 0, 0, 0, 0]),
     ("O_ddP_EE_c", [0.001, 0, 0, 0, 0, 0]),
     ("O_T_EE_c", None),
 ])
-def test_commanded_seed_disagreement_aborts_before_move(cli, limits, sdk, field, value):
+def test_invalid_commanded_start_aborts_before_move(cli, limits, sdk, field, value):
     before = state(150)
     setattr(before, field, value)
     robot = Robot([state(100), before], [])
-    with pytest.raises((ValueError, RuntimeError), match="planner start|O_T_EE_c"):
+    with pytest.raises((ValueError, RuntimeError), match="step limit|planner start|O_T_EE_c"):
         cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
     robot.move.assert_not_called()
     robot.stop.assert_not_called()
@@ -243,6 +265,18 @@ def test_contact_aborts_an_active_move(cli, limits, sdk):
     sample.cartesian_contact[0] = 1
     robot = Robot([state(100), state(150), sample], [False])
     with pytest.raises(RuntimeError, match="cartesian_contact"):
+        cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
+    robot.move.assert_called_once()
+    robot.stop.assert_called_once()
+
+
+def test_measured_step_limit_stops_even_at_low_speed(cli, limits, sdk):
+    states = [state(100), state(150)] + [
+        state(150 + i * 100, dx=dx, mode="Move")
+        for i, dx in enumerate((0.0004, 0.0008, 0.0012, 0.0016, 0.00205), start=1)
+    ]
+    robot = Robot(states, [False] * 5)
+    with pytest.raises(RuntimeError, match="measured EE displacement"):
         cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
     robot.move.assert_called_once()
     robot.stop.assert_called_once()

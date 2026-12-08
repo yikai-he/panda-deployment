@@ -34,7 +34,7 @@ Launch 使用这个 checkout 自带的 ROS 包描述，并可启动配置指定�
 export ROS_PACKAGE_PATH="$PWD${ROS_PACKAGE_PATH:+:$ROS_PACKAGE_PATH}"
 roslaunch panda_deployment panda_hardware_controller.launch \
   limits:="$PWD/configs/local/panda_cartesian_move.json" \
-  confirm_fci_and_collision_settings:=true
+  confirm_fci_and_collision_settings:=true ros_mode:=local
 ```
 
 `confirm_fci_and_collision_settings` 默认关闭。启动前可用
@@ -144,7 +144,8 @@ bash scripts/start_live_policy.sh --mode ros --max-frames 200
 
 此时感知可运行，Policy 保持 `inference_only`。夹爪反馈默认关闭，`gripper_width_m` 为 `null`，
 相关诊断会给出 `robot_gripper_unavailable` 和 `action: null`。恢复本机运动验收时，
-先退出双机 Launch，再使用上面的回环环境和默认 `ros_mode:=local`。
+先退出双机 Launch，再使用上面的回环环境并显式指定 `ros_mode:=local`。Launch 默认使用
+`state-only`。
 
 ## 同一 Master 上读取 Robotiq 反馈
 
@@ -189,6 +190,52 @@ Controller 接受 `gACT=1`、`gSTA=3`、`gFLT=0` 的有效输入，沿用现场�
 如果现场要求保留独立 `11331`，可保持上述双机隔离配置，在经批准的双网段主机上仅从
 `11311` 转发活动的 `/Robotiq2FGripperRobotInput` 消息到 `11331`。转发路径只涉及反馈，
 并应在输入中断时停止转发，使现有开度时效检查继续生效。
+
+## 双机单步 SAC Action 预览
+
+**OptiPlex** 沿用已验收的 `state-only` 及 Robotiq 只读反馈环境。通过授权方式在本机保存
+4090 所用的同一份私有 Policy YAML，保持其中的 `T_policy_world_base` 和 `tcp_offset_ee_m`。
+正常退出原 Launch 后，用下面的命令开启预览。使用之前用于双机遥测的授权链路和 ROS Master。
+
+```bash
+read -r -e -p '本机私有 Policy YAML: ' PREVIEW_YAML
+roslaunch panda_deployment panda_hardware_controller.launch \
+  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  confirm_fci_and_collision_settings:=true ros_mode:=state-only \
+  robotiq_feedback:=true action_preview_config:="$(realpath -- "$PREVIEW_YAML")"
+```
+
+**4090** 继续使用现有 ROS Reader 和实时推理。分别在两个终端启动，再记下推理打印的
+`Results:` 目录。
+
+```bash
+bash scripts/start_ros_reader.sh
+bash scripts/start_live_policy.sh --mode ros
+```
+
+推理仍在运行时，在另一个系统 Noetic 终端运行下面的命令，输入该目录下的完整日志路径。
+客户端等待下一条新产生的有效 SAC Action，只发送一次。已有日志行不会被回放。
+
+```bash
+source configs/local/lab.env
+source "$ROS_SETUP"
+export ROS_MASTER_URI ROS_IP
+unset ROS_HOSTNAME ROS_IPV6
+read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
+/usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" --preview-log "$ACTION_LOG"
+```
+
+如需先隔离验收传输，可将 `--preview-log "$ACTION_LOG"` 换为 `--preview-action 0.4 0 0 0`。
+预期 `delta_policy_world_m` 为 `[0.002, 0, 0]`，`candidate_robotiq_rpr` 为 `128`。核对
+`candidate_target_base_m`（TCP）、`candidate_ee_target_base_m`（EE）和 `execution_disabled: true`。
+`preview_accepted` 只表示候选结果通过本次预览的工作区及步长检查。重复状态序号、过期状态、
+控制器会话变更和超限都有拒绝原因。有效期使用各端本机单调时钟，控制端最多接受 1 秒内
+采到的关联状态。首步用该状态的实测 TCP 初始化，后续通过预览的步骤累加到上一 TCP 目标。
+候选目标依赖未验证的坐标变换和 TCP 偏移，重启 Launch 可从当前实测 TCP 重新开始预览。
+
+预览接口只在 `state-only` 下显式开启。它仅发布诊断结果，`/arm`、机械臂运动命令和 Robotiq
+输出均未接入。现场完成方向和标定确认后，实机验收沿用上文独立回环 Master **本机模式**的
+显式运动授权和停止流程。预览结果没有运动授权。
 
 ## 人工夹爪单次验收
 

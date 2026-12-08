@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Franky ROS1 endpoint for local one-shot motion or network state only."""
+"""Franky ROS1 endpoint for local one-shot motion, telemetry and action previews."""
 
 import argparse
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -11,14 +12,15 @@ import threading
 import time
 import uuid
 from collections import deque
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import (
-    HARDWARE_STATE_TOPIC, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
-    finite_vector,
+    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_STATE_TOPIC,
+    ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode, finite_vector,
 )
 from panda_deployment.franky_motion import (
     Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_motion_safety, check_robot_interlocks,
@@ -64,12 +66,29 @@ def check_ros_transport(environ=None, *, networked=False):
 
 
 def check_names(ros):
-    if any(ros.resolve_name(name) != name for name in (STATE, COMMAND, RECEIPT, RESULT, ARM, STOP)):
+    if any(ros.resolve_name(name) != name for name in (
+            STATE, COMMAND, RECEIPT, RESULT, ARM, STOP, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC)):
         raise ValueError("hardware topics and services cannot be remapped")
 
 
 def robotiq_ready(registers):
     return registers["gACT"] == 1 and registers["gSTA"] == 3 and registers["gFLT"] == 0
+
+
+def load_preview_adapter(path):
+    import numpy as np
+    import yaml
+
+    from panda_deployment.action_adapter import ActionAdapter
+
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    state = config["robot_state"]
+    if (state["source"] != "ros1" or state["frame"] != "robot_base" or state["tcp_reference"] != "ee_proxy"
+            or state.get("topic", STATE) != STATE):
+        raise ValueError("action preview requires the hardware ROS policy YAML with the existing EE-to-TCP offset")
+    ee_from_tcp = np.eye(4)
+    ee_from_tcp[:3, 3] = finite_vector(state.get("tcp_offset_ee_m"), 3, "robot_state.tcp_offset_ee_m")
+    return ActionAdapter(config["calibration"]["T_policy_world_base"], ee_from_tcp=ee_from_tcp)
 
 
 class Controller:
@@ -322,9 +341,46 @@ class Controller:
             self._finish("stopped", "stop_requested")
 
 
+def preview_action(controller, adapter, request, measurements, last_sequence):
+    result = {"request_id": request.request_id, "session_id": request.session_id,
+              "state_sequence": request.state_sequence, "controller_session_id": controller.session_id,
+              "raw_action": request.action, "preview_accepted": False, "execution_disabled": True,
+              "tcp_validation_status": "unverified", "rejection_reason": None}
+    if request.session_id != controller.session_id:
+        result["rejection_reason"] = "controller_session_mismatch"
+    elif request.state_sequence <= last_sequence:
+        result["rejection_reason"] = "duplicate_or_old_preview"
+    elif controller.measurement is None or controller.measurement.robot_mode != "Idle":
+        result["rejection_reason"] = "valid_idle_state_required"
+    else:
+        result["rejection_reason"] = "expired_or_unknown_preview_state"
+        for sequence, stamp, measurement in reversed(measurements):
+            if sequence != request.state_sequence:
+                continue
+            if 0 <= time.monotonic_ns() - stamp <= ACTION_PREVIEW_TTL_NS:
+                last_sequence = sequence
+                try:
+                    candidate = adapter.preview(request.action, measurement=measurement)
+                    result.update(asdict(candidate))
+                    if candidate.candidate_ee_target_base_m is None:
+                        raise ValueError("EE-to-TCP offset is required for action preview")
+                    commanded, _ = commanded_pose(controller.raw)
+                    check_translation(controller.measurement.ee_position_base_m, commanded,
+                                      candidate.candidate_ee_target_base_m, controller.limits, allow_zero=True)
+                except ValueError as exc:
+                    result["rejection_reason"] = str(exc)
+                else:
+                    adapter.accept(candidate)
+                    result.update(preview_accepted=True, rejection_reason=None)
+            break
+    return result, last_sequence
+
+
 def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
-                   state_only=False, robotiq_message_type=None):
+                   state_only=True, robotiq_message_type=None, preview_adapter=None):
     check_names(ros)
+    if preview_adapter is not None and not state_only:
+        raise ValueError("action preview requires state-only mode")
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     resources = []
@@ -361,6 +417,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             resources.append(ros.Subscriber(
                 ROBOTIQ_INPUT, robotiq_message_type, controller.receive_gripper, queue_size=1,
             ).unregister)
+        if preview_adapter is not None:
+            recent = deque(maxlen=64)
+            last_preview_sequence = 0
+            preview_pub = ros.Publisher(ACTION_PREVIEW_RESULT_TOPIC, string_type, queue_size=1)
+            resources.append(preview_pub.unregister)
+            resources.append(ros.Subscriber(
+                ACTION_PREVIEW_TOPIC, string_type, lambda msg: pending.append(msg.data), queue_size=1,
+            ).unregister)
         if not state_only:
             resources.append(ros.Subscriber(
                 COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
@@ -382,7 +446,26 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         ros.logwarn(f"Panda arm refused: {issue}")
                 elif pending:
                     receipt_pub.publish(encode(controller.submit(pending.popleft(), interrupted)))
-            state_pub.publish(encode(controller.state()))
+            state = controller.state()
+            if preview_adapter is not None:
+                if state.valid and state.measurement.robot_mode == "Idle":
+                    recent.append((state.sequence, controller.sample.host_observed_monotonic_ns, state.measurement))
+                else:
+                    recent.clear()
+                    preview_adapter.reset()
+                if pending and not interrupted():
+                    try:
+                        request = decode(pending.popleft())
+                        if not isinstance(request, ActionPreview):
+                            raise ValueError("expected an action_preview message")
+                    except (ValueError, RecursionError, OverflowError) as exc:
+                        ros.logwarn(f"Panda preview: {exc}")
+                    else:
+                        reply, last_preview_sequence = preview_action(
+                            controller, preview_adapter, request, recent, last_preview_sequence,
+                        )
+                        preview_pub.publish(json.dumps(reply, allow_nan=False))
+            state_pub.publish(encode(state))
             shutdown.wait(POLL_S)
     finally:
         try:
@@ -564,8 +647,9 @@ def main(argv=None):
     serve = modes.add_parser("serve")
     serve.add_argument("--limits", required=True, type=Path)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
-    serve.add_argument("--ros-mode", choices=("local", "state-only"), default="local")
+    serve.add_argument("--ros-mode", choices=("local", "state-only"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
+    serve.add_argument("--action-preview-config", help="enable preview only using the existing ROS policy YAML")
     send = modes.add_parser("send")
     send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
     send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
@@ -586,6 +670,11 @@ def main(argv=None):
             print(f"Dry run: Robotiq rPR={args.position}, rSP={args.speed}, rFR={args.force}")
             return 0
         state_only = args.mode == "serve" and args.ros_mode == "state-only"
+        preview_adapter = None
+        if args.mode == "serve" and args.action_preview_config:
+            if not state_only:
+                raise ValueError("action preview requires state-only mode")
+            preview_adapter = load_preview_adapter(Path(args.action_preview_config))
         robotiq_message_type = None
         serve_feedback = args.mode == "serve" and args.robotiq_feedback == "true"
         if manual_gripper or serve_feedback:
@@ -621,7 +710,8 @@ def main(argv=None):
                 raise ValueError("set PANDA_ROBOT_ADDRESS locally")
             sdk, robot = open_robot(limits, address)
             run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
-                           state_only=state_only, robotiq_message_type=robotiq_message_type)
+                           state_only=state_only, robotiq_message_type=robotiq_message_type,
+                           preview_adapter=preview_adapter)
         else:
             request_arm = None
             if args.arm:

@@ -8,6 +8,9 @@ from typing import Optional, Tuple
 SCHEMA_VERSION = 1
 ROBOT_BASE = "robot_base"
 HARDWARE_STATE_TOPIC = "/panda_hardware/state"
+ACTION_PREVIEW_TOPIC = "/panda_hardware/action_preview"
+ACTION_PREVIEW_RESULT_TOPIC = "/panda_hardware/action_preview_result"
+ACTION_PREVIEW_TTL_NS = 1_000_000_000
 POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
 CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
@@ -46,9 +49,13 @@ def unit_quaternion(value, name):
     return quaternion
 
 
-def check_header(session_id, sequence, timestamp_ns, frame_id):
+def check_session_id(session_id):
     if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
         raise ValueError("session_id must identify one controller session")
+
+
+def check_header(session_id, sequence, timestamp_ns, frame_id):
+    check_session_id(session_id)
     positive_int(sequence, "sequence")
     positive_int(timestamp_ns, "timestamp_ns")
     if frame_id != ROBOT_BASE:
@@ -149,6 +156,22 @@ class RobotCommand:
 
 
 @dataclass(frozen=True)
+class ActionPreview:
+    session_id: str
+    state_sequence: int
+    request_id: str
+    action: Tuple[float, float, float, float]
+
+    def __post_init__(self):
+        check_session_id(self.session_id)
+        positive_int(self.state_sequence, "state_sequence")
+        if (not isinstance(self.request_id, str) or len(self.request_id) != 32
+                or any(c not in "0123456789abcdef" for c in self.request_id)):
+            raise ValueError("request_id must be a UUID hex string")
+        object.__setattr__(self, "action", finite_vector(self.action, 4, "action"))
+
+
+@dataclass(frozen=True)
 class CommandReceipt:
     session_id: str
     timestamp_ns: int
@@ -197,7 +220,7 @@ class MotionResult:
 
 def encode(message):
     kinds = {RobotState: "robot_state", RobotCommand: "robot_command",
-             CommandReceipt: "command_receipt", MotionResult: "motion_result"}
+             CommandReceipt: "command_receipt", MotionResult: "motion_result", ActionPreview: "action_preview"}
     kind = kinds.get(type(message))
     if kind is None:
         raise ValueError("unsupported control message")
@@ -235,6 +258,8 @@ def decode(text):
             return CommandReceipt(**payload)
         if envelope["kind"] == "motion_result":
             return MotionResult(**payload)
+        if envelope["kind"] == "action_preview":
+            return ActionPreview(**payload)
     except TypeError as exc:
         raise ValueError("invalid control message fields") from exc
     raise ValueError("unsupported control message kind")

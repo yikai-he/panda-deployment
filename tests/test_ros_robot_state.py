@@ -6,10 +6,13 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from panda_deployment.control_protocol import ACTION_PREVIEW_TTL_NS
 from panda_deployment.robot_state import LatestStateWriter, gripper_ratio, parse_pose7, read_snapshot
+from scripts import ros_state_reader
 
 ROOT = Path(__file__).resolve().parents[1]
 POSE = [0.42, -0.03, 0.31, 0.0, 0.0, 1.25, 0.07]
@@ -66,6 +69,30 @@ def test_refuses_nonprivate_directory_and_nonregular_snapshot(tmp_path):
     os.mkfifo(tmp_path / "latest.json")
     with pytest.raises(ValueError, match="regular"):
         read_snapshot(tmp_path)
+
+
+def test_preview_log_sends_only_one_new_valid_live_action(tmp_path, monkeypatch):
+    path = tmp_path / "live_results.jsonl"
+    now = time.monotonic_ns()
+    policy = {"execution_mode": "inference_only", "action_valid": True, "action_ready_monotonic_ns": now,
+              "action": [0, 0, 0, 1]}
+
+    def row(**changes):
+        return json.dumps({"policy": dict(policy, **changes)}) + "\n"
+
+    path.write_text(row() + '{"policy":', encoding="utf-8")
+    fragments = iter(("null}\n" + row(action_ready_monotonic_ns=now - ACTION_PREVIEW_TTL_NS - 1),
+                      row(action_valid=False) + row(action=[0.1, 0, 0, 1]) + row(action=[0.2, 0, 0, 0])))
+
+    def append_next(_):
+        with path.open("a", encoding="utf-8") as file:
+            file.write(next(fragments))
+
+    monkeypatch.setattr(ros_state_reader, "time", SimpleNamespace(
+        monotonic=lambda: 0, monotonic_ns=lambda: now, sleep=append_next,
+    ))
+    result = ros_state_reader.wait_for_policy_action(path, SimpleNamespace(is_shutdown=lambda: False))
+    assert result["action"] == [0.1, 0, 0, 1]
 
 
 def test_reader_cli_across_processes_with_mock_rospy(tmp_path):

@@ -96,12 +96,12 @@ def plan(actual, delta_mm, limits, commanded=None):
     return target
 
 
-def check_translation(actual, commanded, target, limits, *, delta=None):
+def check_translation(actual, commanded, target, limits, *, delta=None, allow_zero=False):
     if delta is None:
         delta = tuple(goal - start for goal, start in zip(target, commanded))
     # Keep both the initial gap and the requested movement within one budget.
     step = math.hypot(*delta)
-    if step == 0:
+    if step == 0 and not allow_zero:
         raise ValueError("specify a nonzero Robot Base translation")
     if step + math.dist(actual, commanded) > limits.max_step:
         raise ValueError("initial EE gap plus requested translation exceeds the step limit")

@@ -15,6 +15,10 @@ Robotiq 候选目标使用 `round(255 × (clip(action[3], -1, 1) + 1) / 2)`，�
 `execution_disabled: true`。候选映射仍待实机验证。 [人工夹爪验收](PANDA_HARDWARE_ROS.md#人工夹爪单次验收)
 [已有 Policy 契约](POLICY_INFERENCE.md)
 
+4090 可从运行中的推理日志选取下一条有效 4D Action，发给控制电脑的 `state-only` 节点
+预览。OptiPlex 使用同一 Action Adapter 和现场已有的变换配置，返回候选 TCP、EE 及 `rPR`。
+[双机预览命令](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)
+
 Adapter 先预览目标，接纳该步后才更新累计值。回放用该连续段的首个观测 TCP 或
 明确标记的 EE proxy 初始化目标，后续动作积到上一目标。记录的 `T_policy_world_base`
 将累计目标反变换到 Robot Base。`candidate_target_base_m` 是 **TCP 目标**。传入有效的

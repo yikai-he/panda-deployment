@@ -11,10 +11,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from panda_deployment.control_protocol import CommandReceipt, MotionResult, RobotCommand, RobotState, decode, encode
+from panda_deployment.control_protocol import (
+    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, ActionPreview, CommandReceipt,
+    MotionResult, RobotCommand, RobotState, decode, encode,
+)
 from panda_deployment.franky_motion import Limits
 from panda_deployment import franky_readonly
+from panda_deployment.robot_state import LatestStateWriter, read_snapshot
 from scripts import panda_hardware_controller as hardware
+from scripts.ros_state_reader import send_action_preview
 from scripts.panda_hardware_controller import (
     ARM, COMMAND, RECEIPT, RESULT, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, STATE, STOP, check_ros_transport, run_controller,
     send_gripper, send_target,
@@ -107,7 +112,8 @@ class FakeRos:
     def Subscriber(self, name, typ, callback, queue_size):
         self.subscriptions.append(name)
         self.subscribers[name] = callback
-        return SimpleNamespace(unregister=lambda: self.subscribers.pop(name))
+        return SimpleNamespace(get_num_connections=lambda: int(name in self.publishers),
+                               unregister=lambda: self.subscribers.pop(name))
 
     def Service(self, name, typ, callback):
         self.services[name] = callback
@@ -161,12 +167,17 @@ def setup(tmp_path, monkeypatch, request):
     )
     ros = FakeRos()
     errors = []
+    preview_adapter = None
+    if param == "preview":
+        config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_push_cube_ros_smoke.yaml"
+        preview_adapter = hardware.load_preview_adapter(config)
 
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq"),
-                           robotiq_message_type=SimpleNamespace if param == "robotiq" else None)
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview"),
+                           robotiq_message_type=SimpleNamespace if param == "robotiq" else None,
+                           preview_adapter=preview_adapter)
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -312,6 +323,65 @@ def test_robotiq_feedback_estimates_width_and_expires_independently(setup):
     wait_width(0.04)
     wait_width(0.04)  # Multiple robot samples can use the same fresh gripper feedback.
     wait_width(None)  # The gripper stopped publishing while robot samples continued.
+    assert not robot.moves and robot.stops == 0
+
+
+@pytest.mark.parametrize("setup", ["preview"], indirect=True)
+def test_two_host_action_preview_uses_reader_state_and_cumulative_tcp(setup, tmp_path):
+    ros, robot, _ = setup
+    assert set(ros.publishers) == {STATE, ACTION_PREVIEW_RESULT_TOPIC}
+    assert ros.subscriptions == [ACTION_PREVIEW_TOPIC] and not ros.services
+    with LatestStateWriter(tmp_path, topic=STATE) as reader:
+        sub = ros.Subscriber(STATE, str, lambda msg: reader.receive(msg.data), queue_size=1)
+        try:
+            wait(lambda: read_snapshot(tmp_path)["controller_state"])
+            first = send_action_preview(ros, str, tmp_path, action=[0.4, 0, 0, 0])
+            assert first["preview_accepted"] and first["execution_disabled"], first
+            assert first["delta_policy_world_m"] == pytest.approx([0.002, 0, 0])
+            assert first["candidate_ee_target_base_m"] == pytest.approx([0.25, 0.123, 0.5])
+            assert first["candidate_target_base_m"] == pytest.approx([0.25, 0.123, 0.401])
+            assert first["candidate_robotiq_rpr"] == 128
+            wait(lambda: read_snapshot(tmp_path)["controller_state"]["sequence"] > first["state_sequence"] or None)
+            second = send_action_preview(ros, str, tmp_path, action=[0.4, 0, 0, 1])
+            assert second["preview_accepted"] and second["execution_disabled"], second
+            assert second["candidate_ee_target_base_m"] == pytest.approx([0.25, 0.121, 0.5])
+            assert second["candidate_robotiq_rpr"] == 255
+        finally:
+            sub.unregister()
+    assert not robot.moves and robot.stops == 0
+    assert not {COMMAND, ARM, STOP, ROBOTIQ_OUTPUT}.intersection(ros.publishers + ros.subscriptions)
+
+
+@pytest.mark.parametrize("setup", ["preview"], indirect=True)
+def test_action_preview_rejects_wrong_session_old_state_invalid_action_and_step_limit(setup, monkeypatch):
+    ros, robot, initial = setup
+
+    def request(session, sequence, action):
+        request_id = f"{len(ros.messages):032x}"
+        wire = encode(ActionPreview(session, sequence, request_id, action))
+        ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=wire))
+        return wait(lambda: next((row for topic, value in reversed(ros.messages)
+                                  if topic == ACTION_PREVIEW_RESULT_TOPIC
+                                  for row in [json.loads(value)] if row["request_id"] == request_id), None))
+
+    session = initial.session_id
+    assert request("retired", initial.sequence, [0] * 4)["rejection_reason"] == "controller_session_mismatch"
+    assert request(session, initial.sequence, [2, 0, 0, 0])["rejection_reason"] == \
+        "expected a finite action of shape (4,) within [-1, 1]"
+    assert request(session, initial.sequence, [0] * 4)["rejection_reason"] == "duplicate_or_old_preview"
+    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", 0)
+    state = matching(ros, STATE, lambda state: state.valid)
+    expired = request(session, state.sequence, [0] * 4)
+    assert expired["rejection_reason"] == "expired_or_unknown_preview_state"
+    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
+    for _ in range(4):
+        state = wait(lambda: matching(ros, STATE, lambda value: value.sequence > state.sequence))
+        assert request(session, state.sequence, [0.9, 0, 0, 0])["preview_accepted"]
+    state = wait(lambda: matching(ros, STATE, lambda value: value.sequence > state.sequence))
+    preview = request(session, state.sequence, [0.9, 0, 0, 0])
+    assert not preview["preview_accepted"] and preview["execution_disabled"]
+    assert "step limit" in preview["rejection_reason"]
+    assert preview["candidate_ee_target_base_m"] == pytest.approx([0.25, 0.1025, 0.5])
     assert not robot.moves and robot.stops == 0
 
 
@@ -630,8 +700,9 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     assert [path.name for path in (root / "launch").glob("*.launch")] == ["panda_hardware_controller.launch"]
     launch = ElementTree.parse(root / "launch/panda_hardware_controller.launch").getroot()
     assert launch.find("arg[@name='confirm_fci_and_collision_settings']").get("default") == "false"
-    assert launch.find("arg[@name='ros_mode']").get("default") == "local"
+    assert launch.find("arg[@name='ros_mode']").get("default") == "state-only"
     assert launch.find("arg[@name='robotiq_feedback']").get("default") == "false"
+    assert launch.find("arg[@name='action_preview_config']").get("default") == ""
     node = launch.find("node")
     assert node.get("pkg") == ElementTree.parse(root / "package.xml").findtext("name")
     assert node.get("type") == Path(hardware.__file__).name and node.get("launch-prefix") == "/usr/bin/python3 -B"
@@ -656,8 +727,12 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     monkeypatch.setattr(hardware, "run_controller", run)
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
     path = tmp_path / "approved limits.json"
-    argv = ["serve", "--limits", str(path), "--ros-mode", mode,
-            "__name:=panda_hardware_controller", "__log:=synthetic.log"]
+    argv = ["serve", "--limits", str(path), "__name:=panda_hardware_controller", "__log:=synthetic.log"]
+    if mode == "local":
+        argv += ["--ros-mode", "local"]
+        assert hardware.main([*argv, "--confirm-fci-and-collision-settings",
+                              "--action-preview-config", "synthetic.yaml"]) == 1
+        connect.assert_not_called()
     with pytest.raises(SystemExit) as missing:
         hardware.main(argv)
     assert missing.value.code == 2
@@ -673,5 +748,5 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     connect.assert_called_once_with(load.return_value, "mock-address")
     hardware.check_ros_transport.assert_called_once_with(networked=mode == "state-only")
     run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
-                                state_only=mode == "state-only", robotiq_message_type=message_type)
+                                state_only=mode == "state-only", robotiq_message_type=message_type, preview_adapter=None)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))

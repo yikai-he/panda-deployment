@@ -12,6 +12,7 @@ displayed 4D action in inference-only mode.
 - [Policy contract and checkpoint parity](docs/POLICY_INFERENCE.md)
 - [Offline SAC action adapter and Mock Controller](docs/SAC_CONTROLLER.md)
 - [Isolated SAC Mock ROS1 deployment](docs/SAC_MOCK_ROS.md)
+- [Franka read-only status diagnostics and lab acceptance](docs/FRANKY_READONLY.md)
 - [Runtime architecture](docs/architecture/README.md)
 - [Position Kalman filter and diagnostics](docs/architecture/current_perception_architecture.md#position-estimation)
 - [Live preview, video and timestamps](docs/LIVE_PERCEPTION.md)

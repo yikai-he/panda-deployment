@@ -74,19 +74,9 @@ python scripts/dry_run_sac_control.py \
 
 ## 硬件边界和后续部署
 
-- **Franky**。参考接口包括 `current_cartesian_state` 和
-  `current_cartesian_velocity.end_effector_twist`。后续只读验收先确认目标 Noetic 环境中
-  Franky Python 包、Python ABI、实际链接的 libfranka 和机器人系统的组合。确认 EE pose
-  的基座参考系、四元数顺序、测量 `q/dq` 来源、线速度和角速度的来源及时间一致性。
-  停稳确认须使用经验证的实际速度。
-  再核对绝对 `CartesianMotion` 的参考帧、异步替换及异常语义，以及
-  `CartesianPoseStopMotion` 与 `join_motion` 在该版本中的行为。停稳验收应分别检查
-  实际线速度和角速度，覆盖超时及 SDK 阻塞。 [Franky API](https://timschneider42.github.io/franky/api/generated/franky.Robot.html) · [libfranka 0.9.2 状态字段](https://rpc.lirmm.net/rpc-framework/packages/libfranka/api_doc/structfranka_1_1RobotState.html)
-- **Robotiq**。后续通过独立的输入消息读取 `gPO`、`gACT`、`gOBJ`、`gFLT`，并为
-  每个样本保留新鲜度。输出消息的 `rPR`、`rSP` 和 `rFR` 分别涉及位置、速度和力。
-  先核对消息版本、实际夹爪行程、位置寄存器与开度方向、接触及故障语义。
-  连续 SAC 输入到物理开度、速度和力的映射以及停止时夹爪策略需要独立验收。
-  [Robotiq ROS 驱动](https://github.com/ros-industrial-attic/robotiq)
+- **Franky 与 Robotiq**。只读诊断独立于本控制器。它区分实测关节和位姿、基座下的
+  命令速度和位姿估计速度，并保留夹爪原始输入反馈。现场版本检查、独立采样、控制权交接及
+  后续运动接口见[只读验收指南](FRANKY_READONLY.md)。
 - **部署**。4090 上的 Python 3.11 进程保留感知和推理，通过有界、最新值的本机 IPC
   与系统 Noetic 通信进程隔离。机器人控制电脑以 Python 3.8 运行独立控制进程和其 ROS
   桥接，设备操作归单一所有者。ROS 回调只提交最新输入或停止事件。所有者优先处理停止，

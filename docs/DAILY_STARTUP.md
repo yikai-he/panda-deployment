@@ -7,7 +7,7 @@
 ## 首次配置
 
 先获取代码并保留现场配置及资产。有 `configs/local/lab.env` 时沿用该文件。
-在尚未配置的项目根目录运行以下命令，输入已验收 D456 YAML 的绝对路径。
+在尚未配置的项目根目录运行以下命令，输入已验收 D455 YAML 的绝对路径。
 有多份候选时，按验收记录确认文件。命令以私有权限创建配置，已有文件时停止。
 [GitHub 首次迁移与更新](GITHUB_SYNC.md)
 
@@ -21,7 +21,7 @@
     printf '请核对现有配置目录或配置文件 %s\n' "$cfg" >&2
     exit 1
   fi
-  read -r -e -p '输入已验收 D456 感知 YAML 的绝对路径: ' live_cfg
+  read -r -e -p '输入已验收 D455 感知 YAML 的绝对路径: ' live_cfg
   if [[ $live_cfg != /* || ! -f $live_cfg || ! -r $live_cfg ]]; then
     printf '需要可读取的绝对文件路径\n' >&2
     exit 1
@@ -63,7 +63,7 @@ bash scripts/start_ros_reader.sh
 ```
 
 Terminal B 初始化 `metaworld`，载入感知缓存设置，确认 Reader 已收到有效新鲜的
-消息，并启动 D456、感知和策略。直接运行会持续显示和录制。首次现场验收可先加
+消息，并启动 D455、感知和策略。直接运行会持续显示和录制。首次现场验收可先加
 `--max-frames 200`。
 
 感知进程使用 `$LAB_ROOT/.cache/panda-deployment` 下现场已用的 PyTorch 扩展、Warp
@@ -88,8 +88,51 @@ bash scripts/start_live_policy.sh --help
 ```
 
 `manual` 使用手动机器人状态，`perception` 仅运行感知。这两种模式只需 Terminal B。
-`--no-show` 可在没有桌面时录制。`--video-fps` 设置播放帧率，D456 采集参数取自验收 YAML。
+`--no-show` 可在没有桌面时录制。`--video-fps` 设置播放帧率，采集参数取自验收 YAML。
 在 Terminal B 按 **Q**、**Esc**、关闭预览窗口或按 **Ctrl+C** 保存输出并退出。
+
+## L515 私人配置
+
+D455 继续读取 `LIVE_CFG`、`CAMERA_SERIAL` 和 `POLICY_CFG`，沿用 `metaworld` 内的
+`pyrealsense2 2.56.5.9235`。原有 `width` 和 `height` 仍同时为两路流提供默认尺寸。
+L515 使用同一 Conda Python 与 GPU 依赖，从已有 `l515-test` venv 直接加载
+`pyrealsense2 2.54.2.5684` 的包目录。[D455 SDK](https://pypi.org/project/pyrealsense2/2.56.5.9235/) · [L515 SDK 与 CPython 3.11 wheel](https://pypi.org/project/pyrealsense2/2.54.2.5684/)
+
+用现有 venv 的实际路径替换下面的占位符，打印需要填入 YAML 的包目录。
+
+```bash
+/path/to/l515-test/bin/python -c 'from pathlib import Path; import sysconfig; print(Path(sysconfig.get_path("platlib")) / "pyrealsense2")'
+```
+
+1. 在 `configs/local/` 创建独立的 `perception_l515.yaml`。可用已验收 D455 感知 YAML
+   作为起点，保留模型、感知和采集以外的设置，将其中的 `live.camera` 映射换成
+   L515 模板的映射。将 `sdk_package_dir` 填为上一步打印的包目录，并核对模型与 CAD 路径。
+   Hardware Reset 默认关闭。确认允许中断指定 L515 的采集后，可仅在此 YAML 设置
+   `startup_hardware_reset: true`。[L515 相机模板](../configs/realsense_l515.yaml)
+2. 如果运行 `manual` 或 `ros`，从公开诊断模板创建独立的
+   `configs/local/policy_l515_diagnostic.yaml`。将 `artifact` 改为已验收策略权重目录的绝对
+   路径，将 `calibration.camera_frame` 改为 `l515_color_optical_frame`。保留
+   `status: uncalibrated`、诊断用的单位阵 `T_base_camera` 和手动状态配置。
+   L515 需要独立的现场外参标定记录，当前策略输出仅用于 `inference_only` 链路检查。
+   [公开策略诊断模板](../configs/policy_push_cube_smoke.yaml)
+3. 在已有 `configs/local/lab.env` 添加以下设置，把占位符换成实际值。
+   `L515_POLICY_CFG` 只在使用策略的模式中必需。
+
+```bash
+L515_LIVE_CFG="/path/to/project/configs/local/perception_l515.yaml"
+L515_CAMERA_SERIAL="REPLACE_WITH_L515_SERIAL"
+L515_POLICY_CFG="/path/to/project/configs/local/policy_l515_diagnostic.yaml"
+```
+
+完成相机验收后，先运行 200 帧纯感知。验收完整链路时，在另一个终端启动
+`bash scripts/start_ros_reader.sh`，等 Reader 接收状态后再执行 ROS 模式。
+退出当前进程后可以切回 D455。每次启动都建立独立的 Python 进程。
+
+```bash
+bash scripts/start_live_policy.sh --camera l515 --mode perception --max-frames 200
+bash scripts/start_live_policy.sh --camera l515 --mode ros --max-frames 200
+bash scripts/start_live_policy.sh --camera d455
+```
 
 ## RealSense 启动验收
 
@@ -133,19 +176,26 @@ live:
   set -e -o pipefail
   umask 077
   source configs/local/lab.env
+  camera=d455  # L515 验收改为 l515
+  live_cfg=$LIVE_CFG
+  serial=$CAMERA_SERIAL
+  if [[ $camera == l515 ]]; then
+    live_cfg=${L515_LIVE_CFG:?}
+    serial=${L515_CAMERA_SERIAL:?}
+  fi
   unset PYTHONPATH PYTHONHOME
   source "$CONDA_SH"
   conda activate "$CONDA_ENV"
   unset PYTHONPATH PYTHONHOME
   export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
   mkdir -p -- "$LAB_ROOT/results"
-  report=$(mktemp -d "$LAB_ROOT/results/realsense-startup.XXXXXXXX")
+  report=$(mktemp -d "$LAB_ROOT/results/${camera}-startup.XXXXXXXX")
   printf '验收报告 %s\n' "$report"
   passed=0
   for run in {01..10}; do
     status=0
     "$CONDA_PREFIX/bin/python" scripts/check_realsense_startup.py \
-      --config "$LIVE_CFG" --serial "$CAMERA_SERIAL" \
+      --camera "$camera" --config "$live_cfg" --serial "$serial" \
       > "$report/run-$run.json" 2> "$report/run-$run.log" || status=$?
     if [[ $status == 0 ]]; then
       passed=$((passed + 1))
@@ -167,7 +217,31 @@ live:
 `Camera reconnected` 和 `Camera ready`。最后跑完整双终端流程，在 Terminal A 运行
 `bash scripts/start_ros_reader.sh`，在 Terminal B 运行 `bash scripts/start_live_policy.sh --max-frames 200`。
 检查 `live_metrics.json` 的 `camera_startup.status` 为 `ready`、`processed_frames` 为 200、
-`fatal_error` 为 `null`，以及 ROS 和策略输出。 [RealSense 帧校验与诊断说明](LIVE_PERCEPTION.md#direct-usb-realsense)
+`fatal_error` 为 `null`，以及 ROS 和策略输出。可以用 JSON 的
+`camera_startup.sdk` 和 `camera_startup.profile` 核对实际模块路径、版本、帧尺寸、畸变模型和深度单位。
+[RealSense 帧校验与诊断说明](LIVE_PERCEPTION.md#direct-usb-realsense)
+
+L515 的 300 对验证在同一个会话中读取 warm-up 之后的帧。以下命令输出 JSON，
+可保存在本地验收目录。
+
+```bash
+(
+  set -e
+  source configs/local/lab.env
+  unset PYTHONPATH PYTHONHOME
+  source "$CONDA_SH"
+  conda activate "$CONDA_ENV"
+  unset PYTHONPATH PYTHONHOME
+  export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  "$CONDA_PREFIX/bin/python" scripts/check_realsense_startup.py --camera l515 \
+    --config "$L515_LIVE_CFG" --serial "$L515_CAMERA_SERIAL" --frames 300
+)
+```
+
+核对 `received`、`unique_rgb_frames`、`unique_depth_frames`、`comparable_pairs` 和
+`pairs_within_threshold` 均为 300。检查 RGB 为 `[720, 1280, 3]`，原始 Z16 为
+`[480, 640]`，对齐后的深度为 `[720, 1280]`。记录深度非零覆盖率、最大时差及中位时差。
+再用现场标靶和已知距离验证 Brown-Conrady 校正与空间对齐精度。
 
 ## 结果与复现
 

@@ -10,11 +10,13 @@ from collections import Counter
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .interfaces import RGBDFrame
+from .realsense_sdk import load_realsense_sdk
 from .rgbd import bgr_to_rgb, depth_to_metres
 
 log = logging.getLogger(__name__)
@@ -93,6 +95,10 @@ class RealSenseCameraBackend:
         serial: str | None = None,
         width: int = 640,
         height: int = 480,
+        color_width: int | None = None,
+        color_height: int | None = None,
+        depth_width: int | None = None,
+        depth_height: int | None = None,
         fps: int = 30,
         color_format: str = "rgb8",
         min_depth_m: float = 0.1,
@@ -107,11 +113,17 @@ class RealSenseCameraBackend:
         hardware_reset_max_attempts: int = 1,
         hardware_reset_settle_s: float = 5.0,
         hardware_reset_reconnect_timeout_s: float = 20.0,
+        camera_model: str | None = None,
+        sdk_package_dir: str | None = None,
+        sdk_version: str | None = None,
     ) -> None:
         if serial is not None and (not isinstance(serial, str) or not serial.strip()):
             raise ValueError("RealSense serial must be a quoted nonempty string or null")
         if any(type(value) is not int or value <= 0 for value in (width, height, fps)):
             raise ValueError("RealSense width, height and fps must be positive integers")
+        for value in (color_width, color_height, depth_width, depth_height):
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ValueError("RealSense color/depth dimensions must be positive integers")
         if color_format not in ("rgb8", "bgr8"):
             raise ValueError("RealSense color_format must be rgb8 or bgr8")
         if not (math.isfinite(max_depth_m) and 0 <= min_depth_m < max_depth_m):
@@ -120,6 +132,24 @@ class RealSenseCameraBackend:
             raise ValueError("max_pair_skew_ms must be finite and positive")
         if not isinstance(frame_id, str) or not frame_id.strip():
             raise ValueError("RealSense frame_id must be nonempty")
+        if camera_model not in (None, "d455", "l515"):
+            raise ValueError("RealSense camera_model must be d455 or l515")
+        if sdk_package_dir is not None and (not isinstance(sdk_package_dir, str) or not Path(sdk_package_dir).is_absolute()):
+            raise ValueError("RealSense sdk_package_dir must be an absolute path to the pyrealsense2 package")
+        if sdk_version is not None and (not isinstance(sdk_version, str) or not sdk_version.strip()):
+            raise ValueError("RealSense sdk_version must be a nonempty string")
+        if camera_model == "d455":
+            if sdk_package_dir is not None:
+                raise ValueError("the D455 profile uses pyrealsense2 from the active Python environment")
+            sdk_version = sdk_version or "2.56.5.9235"
+        if camera_model == "l515":
+            if sdk_package_dir is None or sdk_version not in (None, "2.54.2.5684"):
+                raise ValueError("the L515 profile requires sdk_package_dir for pyrealsense2 2.54.2.5684")
+            if frame_id != "l515_color_optical_frame":
+                raise ValueError("the L515 profile requires frame_id: l515_color_optical_frame")
+            sdk_version = "2.54.2.5684"
+        if sdk_package_dir is not None and sdk_version is None:
+            raise ValueError("RealSense sdk_package_dir requires an exact sdk_version")
         if type(startup_hardware_reset) is not bool:
             raise ValueError("RealSense startup_hardware_reset must be a boolean")
         if startup_hardware_reset and serial is None:
@@ -137,7 +167,14 @@ class RealSenseCameraBackend:
         if not math.isfinite(hardware_reset_reconnect_timeout_s) or hardware_reset_reconnect_timeout_s <= 0:
             raise ValueError("RealSense hardware_reset_reconnect_timeout_s must be finite and positive")
         self.serial = serial
-        self.width, self.height, self.fps = width, height, fps
+        self.width = width if color_width is None else color_width
+        self.height = height if color_height is None else color_height
+        self.depth_width = width if depth_width is None else depth_width
+        self.depth_height = height if depth_height is None else depth_height
+        self.fps = fps
+        self.camera_model = camera_model
+        self.sdk_package_dir = Path(sdk_package_dir) if sdk_package_dir is not None else None
+        self.sdk_version = sdk_version
         self.color_format = color_format
         self.min_depth_m, self.max_depth_m = min_depth_m, max_depth_m
         self.max_pair_skew_ms = max_pair_skew_ms
@@ -187,10 +224,9 @@ class RealSenseCameraBackend:
                      metrics["status"], metrics["attempt_count"], metrics["hardware_reset_count"], metrics["failure_reason"])
 
     def _start_with_recovery(self) -> None:
-        try:
-            import pyrealsense2 as rs
-        except ImportError as exc:
-            raise RuntimeError("install the optional pyrealsense2 dependency for USB input") from exc
+        rs, sdk = load_realsense_sdk(self.sdk_package_dir, self.sdk_version)
+        self.startup_metrics["sdk"] = sdk
+        log.info("RealSense SDK %s at %s (%s)", sdk["version"], sdk["module_path"], sdk["python_abi"])
 
         for epoch in range(self.startup_attempts):
             if self._stop_requested.is_set():
@@ -314,20 +350,25 @@ class RealSenseCameraBackend:
         config.enable_device(serial)
         config.enable_stream(rs.stream.color, self.width, self.height,
                              getattr(rs.format, self.color_format), self.fps)
-        config.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
+        config.enable_stream(rs.stream.depth, self.depth_width, self.depth_height, rs.format.z16, self.fps)
         published = False
         sdk_started = False
         try:
             profile = pipeline.start(config)
             sdk_started = True
             device = profile.get_device()
+            if self.camera_model is not None and self.camera_model not in device.get_info(rs.camera_info.name).lower():
+                raise ValueError(f"active RealSense device is not the requested {self.camera_model} model")
             color = profile.get_stream(rs.stream.color).as_video_stream_profile()
-            depth = profile.get_stream(rs.stream.depth)
+            depth = profile.get_stream(rs.stream.depth).as_video_stream_profile()
             intr = color.get_intrinsics()
+            depth_intr = depth.get_intrinsics()
             K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]],
                          dtype=np.float32)
             if (intr.width, intr.height) != (self.width, self.height):
                 raise ValueError("active RealSense color dimensions differ from requested profile")
+            if (depth_intr.width, depth_intr.height) != (self.depth_width, self.depth_height):
+                raise ValueError("active RealSense depth dimensions differ from requested profile")
             if not np.isfinite(K).all() or min(intr.fx, intr.fy) <= 0:
                 raise ValueError("invalid RealSense color intrinsics")
             scale = device.first_depth_sensor().get_depth_scale()
@@ -354,6 +395,12 @@ class RealSenseCameraBackend:
                     self._stream = stream
                     published = True
             if published:
+                self.startup_metrics["profile"] = {
+                    "camera_model": self.camera_model, "rgb_shape": [intr.height, intr.width, 3],
+                    "raw_depth_shape": [depth_intr.height, depth_intr.width],
+                    "aligned_depth_shape": [intr.height, intr.width], "fps": color.fps(),
+                    "color_distortion": str(intr.model), "depth_scale_m": scale,
+                }
                 log.info("Camera ready: RealSense startup attempt %d/%d ready: %d consecutive valid RGB-D frames; rejected=%s",
                          epoch + 1, self.startup_attempts, self.startup_warmup_frames, rejects)
                 log.info("RealSense %s at %sx%s @ %s Hz (%s), K=%s, distortion=%s %s, depth_scale=%s m/unit",
@@ -508,6 +555,15 @@ class RealSenseCameraBackend:
         stream.last_numbers = numbers
         stream.last_times = domains[0], color_ms, depth_ms
         return frame
+
+    def last_pair_metadata(self) -> tuple[int, int, float | None]:
+        """Return source counters and comparable skew after a read on this thread."""
+        stream = self._stream
+        if stream is None or stream.last_numbers is None or stream.last_times is None:
+            raise RuntimeError("no validated RealSense frameset is available")
+        domain, color_ms, depth_ms = stream.last_times
+        skew = abs(color_ms - depth_ms) if domain in stream.host_clock_domains else None
+        return (*stream.last_numbers, skew)
 
     def stop(self) -> None:
         self._stop_requested.set()

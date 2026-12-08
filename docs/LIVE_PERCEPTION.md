@@ -62,8 +62,14 @@ encoding, and disk I/O can affect subsequent processed FPS and camera drops.
 Select `--backend panda_deployment.perception.realsense:create_camera` and use
 `live.camera` from the lab YAML, or override camera fields with `--backend-config`.
 The optional `pyrealsense2` SDK initializes only when this backend starts.
-Set an actual supported color/Z16 profile and quote the serial if multiple
-devices are present. The SDK aligns depth to color. The backend then rectifies
+Set a supported RGB and Z16 stream profile and quote the serial if multiple
+devices are present. Legacy `width` and `height` supply defaults for both
+streams. `color_width`, `color_height`, `depth_width` and `depth_height` can set
+each native size independently. The L515 template requests 1280×720 RGB and
+640×480 Z16 at 30 Hz. The SDK projects depth onto the 1280×720 color grid.
+[L515 profile](../configs/realsense_l515.yaml) · [SDK alignment source](https://github.com/realsenseai/librealsense/blob/v2.54.2/src/proc/align.cpp)
+
+The backend then rectifies
 both images to the same pinhole grid for Brown–Conrady, Modified Brown–Conrady,
 and Inverse Brown–Conrady color calibrations. A profile with zero distortion
 coefficients can skip remapping. The map is built from the active profile at
@@ -72,6 +78,14 @@ backend converts the aligned Z16 sample to metres and uses the sensor extrinsics
 to express that depth along the color optical axis. Field checks should
 compare known distances and grid alignment on the actual hardware.
 [Lab USB commands](../LAB_DEPLOYMENT_QUICKSTART.md#realsense-usb-验收) · [SDK projection source](https://github.com/realsenseai/librealsense/blob/v2.56.5/src/rs.cpp#L3699) · [SDK alignment source](https://github.com/realsenseai/librealsense/blob/v2.56.5/src/proc/align.cpp#L84)
+
+The D455 launcher uses the active Conda SDK. For L515, set `camera_model: l515`
+and point `sdk_package_dir` at the companion environment's `pyrealsense2` package.
+The loader checks the exact distribution version, native extension ABI and
+loaded origin in the main inference process before opening a camera. Each
+process uses one SDK for its full lifetime. The SDK path is read from the YAML
+after the launcher clears the inherited `PYTHONPATH`.
+[Camera selection and private setup](DAILY_STARTUP.md#l515-私人配置)
 
 RealSense startup requires 10 consecutive valid RGB-D pairs by default. Each
 attempt has a 5-second frame deadline after opening the SDK pipeline. A timeout
@@ -102,9 +116,12 @@ After startup, a timeout or disconnect ends acquisition and releases the session
 `live_metrics.json` includes `camera_startup` for RealSense. It records the
 attempt count and outcomes, reset enablement, reset request count, whether each
 request was submitted, time spent settling and waiting for re-enumeration, and
-the corresponding warm-up outcome. `Camera ready` marks successful warm-up.
-Use `scripts/check_realsense_startup.py --config /path/to/perception.yaml --serial SERIAL`
-to run one check with a JSON report on stdout. Logs go to stderr.
+the corresponding warm-up outcome. It also records the selected SDK and the
+active profile. `Camera ready` marks successful warm-up. Run
+`scripts/check_realsense_startup.py --camera l515 --config /path/to/perception.yaml --serial SERIAL`
+for a camera-only JSON report on stdout. Add `--frames 300` to capture
+new pairs after warm-up and report unique stream counters, aligned shapes,
+nonzero depth coverage and skew for comparable timestamps. Logs go to stderr.
 
 ## Diagnostic policy overlay
 
@@ -117,6 +134,10 @@ nested `policy` field. `live_metrics.json` includes the validated input settings
 model digest and contract, and valid action count.
 [Lab inference commands](../LAB_DEPLOYMENT_QUICKSTART.md#policy-inference)
 · [Policy contract](POLICY_INFERENCE.md)
+
+L515 uses `l515_color_optical_frame` and a separate diagnostic policy YAML.
+Its temporary transform is marked `uncalibrated`. Physical use requires an
+independently validated camera-to-robot transform for the L515 installation.
 
 `--backend MODULE:FACTORY` loads a camera factory accepting the `live.camera`
 mapping and optional overrides. A backend implements bounded

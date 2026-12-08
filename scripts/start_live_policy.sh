@@ -6,6 +6,7 @@ if [[ $# == 1 && $1 == --help ]]; then
 Usage: bash scripts/start_live_policy.sh [options]
 
   --mode ros|manual|perception  Default: ros
+  --camera d455|l515            Default: d455 (existing LIVE_CFG and CAMERA_SERIAL)
   --max-frames N                Stop after N processed frames (default: continuous)
   --no-show                     Disable the live window
   --no-video                    Disable MP4 recording
@@ -22,16 +23,18 @@ PROJECT=$(cd -P -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/lab_startup_common.sh
 source "$PROJECT/scripts/lab_startup_common.sh"
 mode=ros
+camera=d455
 show=(--show)
 video=(--save-visualization)
 options=()
 fps_override=''
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --mode|--max-frames|--video-fps|--state-estimation-config)
+        --mode|--camera|--max-frames|--video-fps|--state-estimation-config)
             [[ $# -ge 2 && -n $2 && $2 != --* ]] || lab_error "Missing value for $1"
             case $1 in
                 --mode) mode=$2 ;;
+                --camera) camera=$2 ;;
                 --max-frames)
                     [[ $2 =~ ^[0-9]*[1-9][0-9]*$ ]] || lab_error '--max-frames must be a positive integer.'
                     options+=("$1" "$2")
@@ -51,8 +54,20 @@ while [[ $# -gt 0 ]]; do
 done
 [[ $mode == ros || $mode == manual || $mode == perception ]] ||
     lab_error '--mode must be ros, manual or perception.'
+[[ $camera == d455 || $camera == l515 ]] || lab_error '--camera must be d455 or l515.'
 
 load_lab_config
+d455_policy_cfg=${POLICY_CFG:-}
+if [[ $camera == l515 ]]; then
+    require_absolute L515_LIVE_CFG "${L515_LIVE_CFG:-}"
+    [[ ${L515_CAMERA_SERIAL:-} =~ ^[0-9]+$ ]] || lab_error 'Set L515_CAMERA_SERIAL to the RealSense numeric serial.'
+    if [[ $mode != perception ]]; then
+        require_absolute L515_POLICY_CFG "${L515_POLICY_CFG:-}"
+    fi
+    LIVE_CFG=$L515_LIVE_CFG
+    CAMERA_SERIAL=$L515_CAMERA_SERIAL
+    POLICY_CFG=${L515_POLICY_CFG:-}
+fi
 cd -- "$PROJECT"
 require_absolute CONDA_SH "${CONDA_SH:-}"
 [[ -r $CONDA_SH && -f $CONDA_SH ]] || lab_error "Conda initialization file not found: $CONDA_SH"
@@ -95,14 +110,14 @@ fi
 video_fps=${fps_override:-${VIDEO_FPS:-20}}
 
 run_dir=$("$python_bin" - "$mode" "$LIVE_CFG" "$FOUNDATIONPOSE_REPO" "${POLICY_CFG:-}" \
-    "${ROS_STATE_DIR:-}" "$LAB_ROOT/results" "$CAMERA_SERIAL" "$video_fps" <<'PY'
+    "${ROS_STATE_DIR:-}" "$LAB_ROOT/results" "$CAMERA_SERIAL" "$video_fps" "$camera" "$d455_policy_cfg" <<'PY'
 import math
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-mode, live_file, expected_fp, manual_file, ipc, results, serial, fps = sys.argv[1:]
+mode, live_file, expected_fp, manual_file, ipc, results, serial, fps, camera, d455_policy = sys.argv[1:]
 sys.path.insert(0, str(Path.cwd() / "src"))
 
 try:
@@ -116,7 +131,18 @@ try:
     playback_fps = float(fps)
     if not math.isfinite(playback_fps) or playback_fps <= 0:
         raise ValueError("video FPS must be finite and positive")
-    models = yaml.safe_load(Path(live_file).read_text(encoding="utf-8"))["models"]
+    perception = yaml.safe_load(Path(live_file).read_text(encoding="utf-8"))
+    camera_config = perception.get("live", {}).get("camera", {})
+    model = camera_config.get("camera_model")
+    if camera == "l515":
+        if model != "l515":
+            raise ValueError("L515_LIVE_CFG must set live.camera.camera_model: l515")
+        from panda_deployment.perception.realsense import create_camera
+
+        create_camera({**camera_config, "serial": serial})
+    elif model not in (None, "d455") or camera_config.get("sdk_package_dir") is not None:
+        raise ValueError("the D455 launcher needs a D455 profile and the active Python SDK")
+    models = perception["models"]
     repository = Path(models["foundationpose_repository"]).expanduser().resolve()
     if repository != Path(expected_fp).resolve():
         raise ValueError(f"LIVE_CFG uses FoundationPose at {repository}; expected {expected_fp}")
@@ -130,10 +156,14 @@ try:
         from panda_deployment.inference import PolicyInputs, RosPolicyState
 
         manual = Path(manual_file).resolve()
+        if camera == "l515" and d455_policy and manual == Path(d455_policy).resolve():
+            raise ValueError("L515_POLICY_CFG must be separate from the D455 POLICY_CFG")
         policy = yaml.safe_load(manual.read_text(encoding="utf-8"))
         if policy["calibration"]["status"] != "uncalibrated" or policy["robot_state"]["source"] != "manual":
             raise ValueError("POLICY_CFG must use uncalibrated calibration and manual robot state")
         inputs = PolicyInputs.from_config(policy)
+        if camera == "l515" and inputs.camera_frame != camera_config["frame_id"]:
+            raise ValueError("L515_POLICY_CFG must use the L515 optical frame l515_color_optical_frame")
         artifact = (manual.parent / Path(policy["artifact"]).expanduser()).resolve()
         for name in ("manifest.json", "model.npz", "parity.npz"):
             if not (artifact / name).is_file():
@@ -154,7 +184,8 @@ try:
 
     root = Path(results)
     root.mkdir(parents=True, exist_ok=True)
-    prefix = "d456-perception." if mode == "perception" else f"d456-{mode}-policy."
+    camera_prefix = "d456" if camera == "d455" else "l515"
+    prefix = f"{camera_prefix}-perception." if mode == "perception" else f"{camera_prefix}-{mode}-policy."
     output = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
     (output / "camera.yaml").write_text(yaml.safe_dump({"serial": serial}), encoding="utf-8")
     if policy is not None:

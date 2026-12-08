@@ -36,7 +36,7 @@ flowchart TD
 | Detection | [YoloSegmenter](../../src/panda_deployment/perception/segmenter.py) uses the configured device and chooses one candidate by class, RGB-D geometry and optional pose hint. Nominal detection and recovery share the selector. |
 | Pose estimation | [FoundationPoseEstimator](../../src/panda_deployment/perception/foundationpose.py) verifies the configured assets, initializes CUDA only on construction, and requires fresh tracking state after registration. The output is a 4×4 transform from native CAD to camera coordinates. |
 | State and exceptions | [PerceptionPipeline](../../src/panda_deployment/perception/tracker.py) validates masks and poses, emits invalid output after failed recovery, and uses the last valid pose only as a detection hint. Detector or estimator exceptions during registration/recovery become diagnostics. An exception in the optional drift detector is inconclusive while the tracker passes its primary checks. |
-| USB | [RealSenseCameraBackend](../../src/panda_deployment/perception/realsense.py) activates the selected camera, aligns depth to color in the SDK, remaps both streams into a pinhole grid, and returns owned arrays. It records monotonic frame arrival separately from SDK system or global timestamps. A confirmed disconnect ends the camera session. |
+| USB | RealSense uses one SDK per process. The backend requests independent native color and depth profiles, aligns depth to color in the SDK, then rectifies RGB and depth onto their shared pinhole grid using the active camera calibration. It returns owned arrays and tracks monotonic arrival separately from SDK timestamps. A confirmed disconnect ends the session. [Backend](../../src/panda_deployment/perception/realsense.py) · [SDK loader](../../src/panda_deployment/perception/realsense_sdk.py) |
 | Live acquisition | [LiveFrameSource](../../src/panda_deployment/perception/sources.py) keeps only the latest camera frame and exposes a no-frame deadline. A new stream epoch or camera frame ID resets tracking and discards the old pose hint. |
 
 Legacy v7 profiles explicitly use detector-specific eligibility gates for YOLO
@@ -49,6 +49,11 @@ pass an accepted estimate into the optional diagnostic stage. Live mode can
 also read the latest controller state from a private file with explicit
 age, receive skew, and unverified EE proxy checks. Replay uses manual robot
 state. [Pipeline overview](README.md) · [ROS1 state and IPC diagram](../ROS_STATE_ACQUISITION.md)
+
+L515 publishes the `l515_color_optical_frame` ID. The RGB, depth, detector mask,
+pose input and visualization sizes follow the shared color grid. L515 policy
+diagnostics use their own explicit uncalibrated extrinsic.
+[L515 deployment](../DAILY_STARTUP.md#l515-私人配置)
 
 ## Position estimation
 

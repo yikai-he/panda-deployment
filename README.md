@@ -1,7 +1,7 @@
 # Panda Deployment
 
 Standalone RGB-D perception and diagnostic policy inference for Franka Panda.
-Both recorded sequences and a USB RealSense D456 can supply poses for one
+Recorded sequences and USB RealSense D455 or L515 can supply poses for one
 red cube. The optional policy stage builds the verified 39D Panda observation
 and evaluates a trained cube SAC actor on CPU. The output is a logged and
 displayed 4D action in inference-only mode.

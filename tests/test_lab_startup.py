@@ -104,7 +104,7 @@ assert os.environ['PYTHONNOUSERSITE'] == os.environ['PYTHONDONTWRITEBYTECODE'] =
 cache_paths = {key: Path(os.environ[key]) for key in ('TORCH_EXTENSIONS_DIR', 'WARP_CACHE_PATH', 'YOLO_CONFIG_DIR')}
 assert all(path.is_dir() for path in cache_paths.values())
 assert args.backend == 'panda_deployment.perception.realsense:create_camera'
-assert args.config.name == 'validated.yaml'
+assert args.config.name in ('validated.yaml', 'l515.yaml')
 assert args.backend_config == args.output / 'camera.yaml'
 for name in ('config.yaml', 'live_results.jsonl', 'live_metrics.json', 'live_tracking.mp4'):
     assert not (args.output / name).exists()
@@ -215,12 +215,12 @@ def run(lab, launcher, *args):
                           capture_output=True, text=True, timeout=10)
 
 
-def result_directory(result):
+def result_directory(result, serial="123456789012"):
     assert result.returncode == 0, result.stderr
     line = next(line for line in result.stdout.splitlines() if line.startswith("Results: "))
     output = Path(line.removeprefix("Results: "))
     assert "mock live launched" in (output / "run.log").read_text()
-    assert yaml.safe_load((output / "camera.yaml").read_text()) == {"serial": "123456789012"}
+    assert yaml.safe_load((output / "camera.yaml").read_text()) == {"serial": serial}
     return output, json.loads((output / "live_metrics.json").read_text())
 
 
@@ -366,6 +366,50 @@ def test_manual_and_perception_keep_separate_outputs_without_ros(lab):
     assert options["video_fps"] == 30
     assert options["policy_config"] is None and not (second / "policy_config.yaml").exists()
     assert first != second and (first / "policy_config.yaml").is_file() and not lab.ipc.exists()
+
+
+def test_l515_uses_separate_profiles_in_all_launcher_modes(lab):
+    live = yaml.safe_load(lab.live.read_text())
+    live.update(yaml.safe_load((ROOT / "configs" / "realsense_l515.yaml").read_text()))
+    l515_live = lab.live.with_name("l515.yaml")
+    l515_live.write_text(yaml.safe_dump(live))
+    d455_policy = Path(lab.values["POLICY_CFG"])
+    l515_policy = d455_policy.with_name("l515-policy.yaml")
+    policy = yaml.safe_load(d455_policy.read_text())
+    policy["calibration"]["camera_frame"] = "l515_color_optical_frame"
+    l515_policy.write_text(yaml.safe_dump(policy))
+    serial = "000000000001"
+    with lab.config.open("a") as env:
+        for key, value in {"L515_LIVE_CFG": l515_live, "L515_CAMERA_SERIAL": serial,
+                           "L515_POLICY_CFG": l515_policy}.items():
+            env.write(f"{key}={shlex.quote(str(value))}\n")
+
+    def assert_l515(mode):
+        output, options = result_directory(run(lab, "live", "--camera", "l515", "--mode", mode), serial)
+        assert output.name.startswith(f"l515-{mode}") and options["config"] == str(l515_live)
+        if mode == "perception":
+            assert options["policy_config"] is None
+        else:
+            config = yaml.safe_load((output / "policy_config.yaml").read_text())
+            assert config["calibration"] == policy["calibration"]
+            assert config["robot_state"]["source"] == ("ros1" if mode == "ros" else "manual")
+
+    assert_l515("perception")
+    assert_l515("manual")
+    with foreground(lab, "reader"):
+        wait_for(lambda: read_snapshot(lab.ipc)["reader_status"] == "receiving")
+        assert_l515("ros")
+    _, default = result_directory(run(lab, "live", "--mode", "perception"))
+    _, d455 = result_directory(run(lab, "live", "--camera", "d455", "--mode", "perception"))
+    assert default["config"] == d455["config"] == str(lab.live)
+
+    l515_policy.write_text(d455_policy.read_text())
+    missing_frame = run(lab, "live", "--camera", "l515", "--mode", "manual")
+    assert missing_frame.returncode == 1 and "l515_color_optical_frame" in missing_frame.stderr
+    with lab.config.open("a") as env:
+        env.write(f"L515_POLICY_CFG={shlex.quote(str(d455_policy))}\n")
+    shared_policy = run(lab, "live", "--camera", "l515", "--mode", "manual")
+    assert shared_policy.returncode == 1 and "must be separate" in shared_policy.stderr
 
 
 def test_ipc_path_rejects_missing_insecure_and_symlink_directories(lab):

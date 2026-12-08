@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import yaml
 
-from panda_deployment.perception import realsense
+from panda_deployment.perception import realsense, realsense_sdk
 from panda_deployment.perception.realsense import create_camera
 from panda_deployment.perception.sources import LiveFrameSource
 from scripts import check_realsense_startup, live_perception
@@ -51,13 +51,14 @@ class FakeDevice:
 
     def __init__(self, serial):
         self.serial = serial
+        self.name = "Intel RealSense D455"
 
     def supports(self, info):
-        return info == "serial_number"
+        return info in ("serial_number", "name")
 
     def get_info(self, info):
         assert self.supports(info)
-        return self.serial
+        return self.serial if info == "serial_number" else self.name
 
     def is_connected(self):
         return self.connected
@@ -69,6 +70,7 @@ class FakeDevice:
 class FakePipeline:
     def __init__(self, devices, intrinsics):
         self.devices, self.intrinsics = devices, intrinsics
+        self.depth_profile = self
         self.queue = deque()
         self.started = None
         self.start_error = self.poll_error = None
@@ -90,7 +92,7 @@ class FakePipeline:
 
     def get_stream(self, stream):
         assert stream in ("color", "depth")
-        return self
+        return self if stream == "color" else self.depth_profile
 
     def as_video_stream_profile(self):
         return self
@@ -99,7 +101,7 @@ class FakePipeline:
         return self.intrinsics
 
     def get_extrinsics_to(self, depth_profile):
-        assert depth_profile is self
+        assert depth_profile is self.depth_profile
         return self.extrinsics
 
     def fps(self):
@@ -129,6 +131,7 @@ class FakeConfig:
 
 @pytest.fixture
 def fake_rs(monkeypatch):
+    monkeypatch.setattr(realsense_sdk, "PathFinder", SimpleNamespace(find_spec=lambda _: None))
     devices = [FakeDevice("one"), FakeDevice("two")]
     intr = SimpleNamespace(width=8, height=6, fx=4.0, fy=4.2, ppx=3.0, ppy=2.0,
                            model="none", coeffs=[0.0] * 5)
@@ -151,7 +154,7 @@ def fake_rs(monkeypatch):
         pipeline=lambda _: pipeline, config=FakeConfig, align=align,
         stream=SimpleNamespace(color="color", depth="depth"),
         format=SimpleNamespace(rgb8="rgb8", bgr8="bgr8", z16="z16"),
-        camera_info=SimpleNamespace(serial_number="serial_number"),
+        camera_info=SimpleNamespace(serial_number="serial_number", name="name"),
         timestamp_domain=SimpleNamespace(global_time="global_time", system_time="system_time"),
         distortion=SimpleNamespace(none="none", brown_conrady="brown",
                                    modified_brown_conrady="modified", inverse_brown_conrady="inverse"),
@@ -389,7 +392,7 @@ def reset_rs(fake_rs, monkeypatch):
     new_intr = SimpleNamespace(**(vars(fake_rs.intr) | {"fx": 5.0}))
     fake_rs.pipeline.queue.clear()
     state = SimpleNamespace(requests=0, polls=0, can_reconnect=True, reset_error=None, reset_matches=1,
-                            submitted=threading.Event(), probing=threading.Event(), started=[],
+                            submitted=threading.Event(), probing=threading.Event(), started=[], new_device=new_device,
                             pipelines=[fake_rs.pipeline, FakePipeline([], new_intr), FakePipeline([], new_intr)])
 
     def request_reset():
@@ -566,6 +569,123 @@ def test_camera_only_cli_reports_one_startup_and_releases_session(fake_rs, tmp_p
     assert summary["camera_startup"]["status"] == "ready" and summary["fatal_error"] is None
     assert not summary["camera_startup"]["hardware_reset_enabled"]
     assert fake_rs.pipeline.started.serial == "two" and fake_rs.pipeline.stops == 1
+    assert fake_rs.pipeline.started.streams == [("color", 8, 6, "rgb8", 15), ("depth", 8, 6, "z16", 15)]
+
+
+@pytest.fixture
+def l515_rs(fake_rs, monkeypatch):
+    template = Path(__file__).resolve().parents[1] / "configs" / "realsense_l515.yaml"
+    options = yaml.safe_load(template.read_text())["live"]["camera"]
+    options.update(serial="two", startup_warmup_frames=1, startup_attempts=1)
+    vars(fake_rs.intr).update(width=1280, height=720, fx=850, fy=860, ppx=639, ppy=359, model="brown",
+                             coeffs=[0.02, -0.01, 0.008, -0.004, 0.002])
+    depth_intr = SimpleNamespace(width=640, height=480)
+    depth_profile = SimpleNamespace(get_intrinsics=lambda: depth_intr)
+    depth_profile.as_video_stream_profile = lambda: depth_profile
+    fake_rs.pipeline.depth_profile = depth_profile
+    device = fake_rs.devices[1]
+    device.name = "Intel RealSense L515"
+    device.first_depth_sensor = lambda: SimpleNamespace(get_depth_scale=lambda: 0.00025)
+    fake_rs.aligned.data = np.full((720, 1280), 4000, dtype=np.uint16)
+    fake_rs.aligned.data[359, 638] = 0
+    sdk = sys.modules["pyrealsense2"]
+
+    def select(package, version):
+        assert package == Path(options["sdk_package_dir"]) and version == "2.54.2.5684"
+        assert fake_rs.pipeline.started_count == 0
+        return sdk, {"version": version, "module_path": str(package / "__init__.py"), "python_abi": "mock"}
+
+    monkeypatch.setattr(realsense, "load_realsense_sdk", select)
+    colors = np.zeros((720, 1280, 3), dtype=np.uint8)
+    depths = np.ones((480, 640), dtype=np.uint16)
+    fake_rs.pipeline.queue.clear()
+    for number, skew in enumerate((7, 21, 8, 20, 10), start=1):
+        timestamp = 40 * number
+        fake_rs.pipeline.queue.append(Frames(Frame(colors, number=number, ms=timestamp),
+                                             Frame(depths, number=number + 10, ms=timestamp + skew)))
+    return fake_rs, options
+
+
+def test_l515_uses_independent_stream_profiles_and_dynamic_scale(l515_rs):
+    fake, options = l515_rs
+    backend = create_camera(options)
+    try:
+        backend.start()
+        frame = backend.read(0.1)
+        assert backend.last_pair_metadata() == (3, 13, 8)
+        assert fake.pipeline.started.streams == [("color", 1280, 720, "rgb8", 30), ("depth", 640, 480, "z16", 30)]
+        assert fake.align_inputs[-1].depth.data.shape == (480, 640)
+        assert frame.rgb.shape == (720, 1280, 3) and frame.depth_m.shape == (720, 1280)
+        assert frame.depth_m[359, 639] == 1 and frame.depth_m[359, 638] == 0
+        np.testing.assert_array_equal(frame.K, camera_matrix(fake.intr))
+        assert frame.frame_id == "l515_color_optical_frame"
+    finally:
+        backend.stop()
+    assert fake.pipeline.stops == 1
+
+
+def test_l515_startup_cli_reports_capture_alignment_and_sync(l515_rs, tmp_path, capsys):
+    fake, options = l515_rs
+    config = tmp_path / "perception.yaml"
+    config.write_text(yaml.safe_dump({"live": {"camera": options}}))
+    assert check_realsense_startup.main(["--camera", "l515", "--config", str(config), "--frames", "3"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["fatal_error"] is None
+    startup = report["camera_startup"]
+    assert startup["status"] == "ready" and startup["sdk"]["version"] == "2.54.2.5684"
+    assert startup["profile"] == {
+        "camera_model": "l515", "rgb_shape": [720, 1280, 3], "raw_depth_shape": [480, 640],
+        "aligned_depth_shape": [720, 1280], "fps": 30, "color_distortion": "brown", "depth_scale_m": 0.00025,
+    }
+    capture = report["capture"]
+    assert capture["requested"] == capture["received"] == capture["comparable_pairs"] == 3
+    assert capture["unique_rgb_frames"] == capture["unique_depth_frames"] == capture["pairs_within_threshold"] == 3
+    assert capture["median_skew_ms"] == 10 and capture["max_skew_ms"] == capture["max_pair_skew_ms"] == 20
+    assert capture["rgb_shape"] == [720, 1280, 3] and capture["aligned_depth_shape"] == [720, 1280]
+    assert 0.9 < capture["mean_nonzero_depth_coverage"] < 1
+    assert fake.pipeline.started_count == fake.pipeline.stops == 1
+
+
+def test_l515_reuses_startup_reset_and_revalidates_the_new_profile(reset_rs, l515_rs):
+    fake, options = l515_rs
+    recovered = reset_rs.pipelines[1]
+    recovered.intrinsics = SimpleNamespace(**(vars(fake.intr) | {"fx": 855}))
+    recovered.depth_profile = fake.pipeline.depth_profile
+    recovered.queue.extend(fake.pipeline.queue)
+    fake.pipeline.queue.clear()
+    reset_rs.new_device.name = "Intel RealSense L515"
+    reset_rs.new_device.first_depth_sensor = fake.devices[1].first_depth_sensor
+    backend = create_camera(options | {"startup_hardware_reset": True, "startup_attempts": 2,
+                                       "startup_frame_timeout_s": 0.02, "hardware_reset_settle_s": 0,
+                                       "hardware_reset_reconnect_timeout_s": 0.75, "startup_retry_delay_s": 0})
+
+    try:
+        backend.start()
+        frame = backend.read(0.1)
+        assert frame.stream_epoch == 1 and frame.K[0, 0] == 855
+        assert frame.depth_m.shape == (720, 1280)
+        assert backend.startup_metrics["hardware_reset_count"] == reset_rs.requests == 1
+        assert backend.startup_metrics["attempt_count"] == 2
+        assert backend.startup_metrics["hardware_resets"][0]["validation_status"] == "ready"
+    finally:
+        backend.stop()
+    assert [pipeline.stops for pipeline in reset_rs.started] == [1, 1]
+
+
+def test_l515_brown_map_matches_off_axis_pinhole_rays(l515_rs):
+    fake, _ = l515_rs
+    intr = fake.intr
+    map_x, map_y = realsense._rectification_maps(intr, sys.modules["pyrealsense2"].distortion, camera_matrix(intr))
+    assert map_x.shape == map_y.shape == (720, 1280)
+    for u, v in [(0, 0), (1279, 0), (639, 359), (220, 520), (1279, 719)]:
+        x, y = (u - intr.ppx) / intr.fx, (v - intr.ppy) / intr.fy
+        r2 = x * x + y * y
+        k1, k2, p1, p2, k3 = intr.coeffs
+        radial = 1 + k1 * r2 + k2 * r2**2 + k3 * r2**3
+        raw_x = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x**2)
+        raw_y = y * radial + 2 * p2 * x * y + p1 * (r2 + 2 * y**2)
+        assert map_x[v, u] == pytest.approx(intr.ppx + intr.fx * raw_x, abs=1e-4)
+        assert map_y[v, u] == pytest.approx(intr.ppy + intr.fy * raw_y, abs=1e-4)
 
 
 def test_d456_remaps_rgbd_and_uses_calibrated_color_rays(fake_rs, d456_intrinsics):

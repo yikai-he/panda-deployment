@@ -1,0 +1,16 @@
+# Use this live.camera mapping in a separate private perception YAML.
+live:
+  camera:
+    camera_model: l515
+    serial: null
+    sdk_package_dir: /path/to/l515-venv/lib/python3.11/site-packages/pyrealsense2
+    sdk_version: "2.54.2.5684"
+    color_width: 1280
+    color_height: 720
+    depth_width: 640
+    depth_height: 480
+    fps: 30
+    color_format: rgb8
+    max_pair_skew_ms: 20.0
+    startup_hardware_reset: false
+    frame_id: l515_color_optical_frame

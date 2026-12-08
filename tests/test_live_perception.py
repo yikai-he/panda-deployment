@@ -166,12 +166,16 @@ def test_preview_exits_while_camera_waits_without_a_frame(preview_cli, tmp_path,
     assert metrics["processed_frames"] == 0 and metrics["fatal_error"] is None
 
 
-@pytest.mark.parametrize("stop", ["max_frames", "q", "ctrl_c"])
-def test_preview_and_video_run_together_and_log_the_processed_pose(preview_cli, tmp_path, monkeypatch, stop):
+@pytest.mark.parametrize(("stop", "shape"), [
+    ("max_frames", (480, 640)), ("q", (480, 640)), ("ctrl_c", (480, 640)), ("max_frames", (720, 1280)),
+])
+def test_preview_and_video_run_together_and_log_the_processed_pose(preview_cli, tmp_path, monkeypatch, stop, shape):
     args, window = preview_cli
+    height, width = shape
+    center_x, center_y = width // 2, height // 2
     frame = RGBDFrame(
-        np.zeros((480, 640, 3), np.uint8), np.ones((480, 640), np.float32),
-        np.array([[450, 0, 319.5], [0, 420, 239.5], [0, 0, 1]], np.float32),
+        np.zeros((*shape, 3), np.uint8), np.ones(shape, np.float32),
+        np.array([[450, 0, center_x - 0.5], [0, 420, center_y - 0.5], [0, 0, 1]], np.float32),
         7, None, "camera",
     )
     camera = PreviewCamera(frame)
@@ -179,7 +183,7 @@ def test_preview_and_video_run_together_and_log_the_processed_pose(preview_cli, 
 
     def detect(_self, frame):
         mask = np.zeros_like(frame.depth_m, dtype=bool)
-        mask[220:260, 300:340] = True
+        mask[center_y - 20:center_y + 20, center_x - 20:center_x + 20] = True
         return Segmentation(mask, 0.9)
 
     monkeypatch.setattr(MockSegmenter, "detect", detect)
@@ -203,7 +207,7 @@ def test_preview_and_video_run_together_and_log_the_processed_pose(preview_cli, 
         return image
 
     def writer(_path, _fourcc, fps, size):
-        assert fps == 10.0 and size == (640, 600)
+        assert fps == 10.0 and size == (width, height + 120)
         return SimpleNamespace(isOpened=lambda: True, write=videos.append,
                                release=lambda: released.append(True))
 
@@ -213,7 +217,7 @@ def test_preview_and_video_run_together_and_log_the_processed_pose(preview_cli, 
     assert live_perception.main([*args, "--save-visualization", *limit]) == 0
     assert camera.stopped and len(window.closed) == len(released) == len(videos) == 1
     assert len(window.images) == 2 and window.images[-1].shape[0] > frame.rgb.shape[0]
-    assert np.any(window.images[-1][:480, 300:340] != 0)
+    assert np.any(window.images[-1][:height, center_x - 20:center_x + 20] != 0)
     assert len(rendered) == 1 and window.images[-1] is videos[0] is rendered[0]
     record = json.loads((tmp_path / "live_results.jsonl").read_text())
     assert record["frame_number"] == 7 and record["status"] == "registered"

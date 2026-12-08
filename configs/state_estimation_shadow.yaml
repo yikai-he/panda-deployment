@@ -1,0 +1,12 @@
+# Optional diagnostic preset for a single camera and one object. Initial values
+# are for repeatable experiments. Calibrate on held-out recordings before use.
+mode: shadow
+acceleration_spectral_density_m2_s3: [0.25, 0.25, 0.25]
+measurement_covariance_m2: [0.000025, 0.000025, 0.000025]
+initial_position_covariance_m2: [0.000025, 0.000025, 0.000025]
+initial_velocity_covariance_m2_s2: [0.04, 0.04, 0.04]
+innovation_gating: true
+mahalanobis_squared_threshold: 11.3448667301  # 3-DOF chi-square 99% (95%: 7.8147279)
+max_prediction_age_s: 0.30
+max_position_std_m: 0.06
+max_dt_s: 1.0

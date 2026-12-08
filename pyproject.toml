@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "panda-deployment"
+version = "0.1.0"
+description = "Standalone Franka Panda policy deployment framework, with RGB-D perception and diagnostic inference"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23", "opencv-python>=4.7", "PyYAML>=6"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+policy = ["torch>=2.4"]
+yolo = ["ultralytics>=8"]
+realsense = ["pyrealsense2>=2.56.5.9235"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = ["gpu_integration: opt-in test requiring CUDA, real models, and the KUKA dataset"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

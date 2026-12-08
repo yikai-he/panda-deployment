@@ -1,0 +1,19 @@
+# Explicit diagnostic inputs in the simulation's world coordinates, metres.
+artifact: ../artifacts/panda-push-cube-1000448
+task: panda-push-cube-v3
+max_frame_age_s: 0.20
+calibration:
+  status: uncalibrated
+  reference: Explicit diagnostic identity camera extrinsic. No physical calibration.
+  camera_frame: camera_color_optical_frame
+  T_policy_world_base: [[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]]
+  T_base_camera: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+  T_cad_task_object: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+robot_state:
+  source: manual
+  frame: policy_world
+  tcp_m: [0.0, 0.60, 0.20]
+  gripper_opening_ratio: 0.6
+goal:
+  frame: policy_world
+  position_m: [0.0, 0.80, 0.02]

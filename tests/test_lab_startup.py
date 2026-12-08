@@ -1,0 +1,395 @@
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from panda_deployment.robot_state import read_snapshot
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHERS = {"live": "start_live_policy.sh", "reader": "start_ros_reader.sh"}
+
+
+@pytest.fixture
+def lab(tmp_path):
+    project = tmp_path / "panda deployment"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    for name in (*LAUNCHERS.values(), "lab_startup_common.sh", "ros_state_reader.py"):
+        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+    (project / "src").symlink_to(ROOT / "src", target_is_directory=True)
+    (project / "configs" / "local").mkdir(parents=True)
+    for source in (ROOT / "configs").glob("policy_push_cube*_smoke.yaml"):
+        shutil.copyfile(source, project / "configs" / source.name)
+    for path in ("manifest.json", "model.npz", "parity.npz"):
+        asset = project / "artifacts" / "panda-push-cube-1000448" / path
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.touch()
+
+    fp = tmp_path / "private FoundationPose"
+    fp.mkdir()
+    (fp / "estimater.py").touch()
+    for run in ("2024-01-11-20-02-45", "2023-10-28-18-33-37"):
+        weights = fp / "weights" / run
+        weights.mkdir(parents=True)
+        (weights / "config.yml").touch()
+        (weights / "model_best.pth").touch()
+    yolo = tmp_path / "weights.pt"
+    yolo.touch()
+    mesh = tmp_path / "cube.obj"
+    mesh.touch()
+    live = project / "configs" / "local" / "validated.yaml"
+    live.write_text(yaml.safe_dump({"models": {"foundationpose_repository": str(fp),
+                                             "foundationpose_weights": str(fp / "weights"),
+                                             "yolo_weights": str(yolo), "mesh": str(mesh)}}))
+
+    conda = tmp_path / "conda"
+    (conda / "bin").mkdir(parents=True)
+    (conda / "bin" / "python").symlink_to(sys.executable)
+    conda_sh = conda / "conda.sh"
+    conda_sh.write_text(f"""
+        conda() {{
+            [[ $1 == activate && $2 == metaworld ]] || return 42
+            export CONDA_PREFIX={shlex.quote(str(conda))}
+            export PYTHONPATH=/mock-ros/dist-packages
+        }}
+    """)
+    (scripts / "live_perception.py").write_text("""
+import argparse
+import json
+import os
+from pathlib import Path
+import time
+
+parser = argparse.ArgumentParser()
+for path_option in ('config', 'backend-config', 'output', 'policy-config', 'state-estimation-config'):
+    parser.add_argument('--' + path_option, type=Path)
+parser.add_argument('--backend')
+parser.add_argument('--video-fps', type=float)
+parser.add_argument('--max-frames', type=int)
+parser.add_argument('--show', action='store_true')
+parser.add_argument('--save-visualization', action='store_true')
+args = parser.parse_args()
+assert Path.cwd() == Path(__file__).resolve().parents[1]
+assert 'PYTHONPATH' not in os.environ and 'PYTHONHOME' not in os.environ
+assert 'ROS_MASTER_URI' not in os.environ and 'ROS_IP' not in os.environ
+assert os.environ['PYTHONNOUSERSITE'] == os.environ['PYTHONDONTWRITEBYTECODE'] == '1'
+for key in ('TORCH_EXTENSIONS_DIR', 'WARP_CACHE_PATH', 'YOLO_CONFIG_DIR'):
+    assert Path(os.environ[key]).is_dir()
+assert args.backend == 'panda_deployment.perception.realsense:create_camera'
+assert args.config.name == 'validated.yaml'
+assert args.backend_config == args.output / 'camera.yaml'
+for name in ('config.yaml', 'live_results.jsonl', 'live_metrics.json', 'live_tracking.mp4'):
+    assert not (args.output / name).exists()
+print('mock live launched', flush=True)
+try:
+    if os.getenv('MOCK_LIVE_WAIT'):
+        (args.output / 'live_results.jsonl').touch()
+        while True:
+            time.sleep(0.1)
+except KeyboardInterrupt:
+    print('mock camera and video writer released', flush=True)
+finally:
+    (args.output / 'live_metrics.json').write_text(json.dumps(vars(args), default=str))
+raise SystemExit(int(os.getenv('MOCK_LIVE_EXIT', '0')))
+""")
+
+    ros = tmp_path / "ros"
+    (ros / "std_msgs").mkdir(parents=True)
+    (ros / "std_msgs" / "__init__.py").touch()
+    (ros / "std_msgs" / "msg.py").write_text("class Float32MultiArray:\n    _type = 'std_msgs/Float32MultiArray'\n")
+    (ros / "rosgraph.py").write_text("""
+import os
+from pathlib import Path
+
+class Master:
+    def __init__(self, caller_id):
+        assert caller_id == '/panda_deployment_preflight'
+        assert os.environ['ROS_MASTER_URI'] == 'http://127.0.0.1:9/'
+        assert os.environ['ROS_IP'] == '127.0.0.1'
+
+    def getPublishedTopics(self, subgraph):
+        assert subgraph == ''
+        flag = Path(__file__).with_name('master')
+        mode = flag.read_text() if flag.exists() else 'ok'
+        if mode == 'down':
+            raise ConnectionRefusedError('mock Master unavailable')
+        return [['/robot_cur_pose', 'std_msgs/Float32MultiArray' if mode == 'ok' else 'std_msgs/String']]
+""")
+    (ros / "rospy.py").write_text("""
+import os
+import signal
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+def init_node(name, *, anonymous, disable_rosout, disable_rostime):
+    assert name == 'panda_deployment_state_reader'
+    assert anonymous and disable_rosout and disable_rostime
+    assert Path(os.environ['ROS_LOG_DIR']).parts[-2:] == ('state', 'ros-log')
+
+def on_shutdown(callback):
+    signal.signal(signal.SIGINT, lambda *_: callback())
+
+def is_shutdown():
+    return False
+
+class Subscriber:
+    def __init__(self, topic, msg_type, callback, queue_size):
+        assert topic == '/robot_cur_pose' and msg_type._type == 'std_msgs/Float32MultiArray'
+        assert queue_size == 1
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.publish, args=(callback,), daemon=True)
+        self.thread.start()
+
+    def publish(self, callback):
+        while not self.stop.wait(0.01):
+            if not Path(__file__).with_name('pause').exists():
+                callback(SimpleNamespace(data=[0.42, -0.03, 0.31, 0, 0, 1.25, 0.07]))
+
+    def get_num_connections(self):
+        return 1
+
+    def unregister(self):
+        self.stop.set()
+        self.thread.join()
+        print('mock subscriber unregistered', flush=True)
+""")
+    ros_setup = ros / "setup.bash"
+    ros_setup.write_text(f"""
+        [[ $# == 0 && $PATH == /usr/bin:/bin && -z $PYTHONHOME && -z $PYTHONPATH && -z $CONDA_PREFIX ]] || return 42
+        export PYTHONPATH={shlex.quote(str(ros))}
+        export ROS_MASTER_URI=http://unused.invalid/ ROS_IP=unused
+    """)
+
+    ipc = tmp_path / ".runtime" / "state"
+    config = project / "configs" / "local" / "lab.env"
+    values = {"LAB_ROOT": tmp_path, "CONDA_SH": conda_sh, "CONDA_ENV": "metaworld", "ROS_SETUP": ros_setup,
+              "ROS_MASTER_URI": "http://127.0.0.1:9/", "ROS_IP": "127.0.0.1", "ROS_STATE_DIR": ipc,
+              "LIVE_CFG": live, "POLICY_CFG": project / "configs" / "policy_push_cube_smoke.yaml",
+              "FOUNDATIONPOSE_REPO": fp, "CAMERA_SERIAL": "123456789012", "VIDEO_FPS": 20}
+    config.write_text("".join(f"{key}={shlex.quote(str(value))}\n" for key, value in values.items()))
+    config.chmod(0o600)
+    env = {**os.environ, "PYTHONHOME": "/mock-ros", "PYTHONPATH": "/mock-ros/dist-packages",
+           "ROS_MASTER_URI": "http://unused.invalid/", "ROS_IP": "unused", "CONDA_PREFIX": "/other-mock-conda"}
+    return SimpleNamespace(project=project, config=config, root=tmp_path, env=env, ipc=ipc, ros=ros,
+                           ros_setup=ros_setup, conda_sh=conda_sh, yolo=yolo, live=live, values=values)
+
+
+def command(lab, launcher, *args):
+    return ["bash", str(lab.project / "scripts" / LAUNCHERS[launcher]), *args]
+
+
+def run(lab, launcher, *args):
+    return subprocess.run(command(lab, launcher, *args), cwd=lab.root, env=lab.env,
+                          capture_output=True, text=True, timeout=10)
+
+
+def result_directory(result):
+    assert result.returncode == 0, result.stderr
+    line = next(line for line in result.stdout.splitlines() if line.startswith("Results: "))
+    output = Path(line.removeprefix("Results: "))
+    assert "mock live launched" in (output / "run.log").read_text()
+    assert yaml.safe_load((output / "camera.yaml").read_text()) == {"serial": "123456789012"}
+    return output, json.loads((output / "live_metrics.json").read_text())
+
+
+def wait_for(predicate):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        try:
+            value = predicate()
+        except FileNotFoundError:
+            pass
+        else:
+            if value:
+                return value
+        time.sleep(0.01)
+    pytest.fail("mock subprocess did not become ready")
+
+
+@contextmanager
+def foreground(lab, launcher, *args):
+    with subprocess.Popen(command(lab, launcher, *args), cwd=lab.root, env=lab.env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_missing_config_and_help(lab, launcher):
+    lab.config.unlink()
+    assert run(lab, launcher, "--help").returncode == 0
+    result = run(lab, launcher)
+    assert result.returncode == 1 and "Missing" in result.stderr and "lab.env" in result.stderr
+
+
+@pytest.mark.parametrize("failure, message", [
+    ("missing-setup", "Conda initialization file not found"),
+    ("source", "Could not initialize Conda"),
+    ("activate", "Could not activate Conda"),
+    ("asset", "Perception asset not found"),
+    ("private-repo", "expected"),
+    ("artifact", "Policy asset not found"),
+])
+def test_live_preflight_failures(lab, failure, message):
+    if failure == "missing-setup":
+        lab.conda_sh.unlink()
+    elif failure == "source":
+        lab.conda_sh.write_text("return 42\n")
+    elif failure == "activate":
+        lab.conda_sh.write_text("conda() { return 42; }\n")
+    elif failure == "asset":
+        lab.yolo.unlink()
+    elif failure == "private-repo":
+        cfg = yaml.safe_load(lab.live.read_text())
+        cfg["models"]["foundationpose_repository"] = str(lab.root / "shared FoundationPose")
+        lab.live.write_text(yaml.safe_dump(cfg))
+    else:
+        (lab.project / "artifacts" / "panda-push-cube-1000448" / "model.npz").unlink()
+    result = run(lab, "live", "--mode", "manual")
+    assert result.returncode != 0 and message in result.stderr
+    assert not (lab.root / "results").exists()
+
+
+@pytest.mark.parametrize("case, message", [
+    ("missing", "ROS Noetic setup file not found"),
+    ("imports", "ROS Noetic imports failed"),
+    ("down", "Cannot reach ROS Master"),
+    ("type", "found std_msgs/String"),
+])
+def test_ros_preflight_failures(lab, case, message):
+    if case == "missing":
+        lab.ros_setup.unlink()
+    elif case == "imports":
+        (lab.ros / "rospy.py").write_text("raise ImportError('mock missing rospy')\n")
+    else:
+        (lab.ros / "master").write_text(case)
+    result = run(lab, "reader")
+    assert result.returncode == 1 and message in result.stderr
+    assert not lab.ipc.exists()
+
+
+def test_manual_and_perception_keep_separate_outputs_without_ros(lab):
+    lab.ros_setup.unlink()
+    manual = Path(lab.values["POLICY_CFG"])
+    original = manual.read_text()
+    first, options = result_directory(run(lab, "live", "--mode", "manual", "--max-frames", "200", "--no-show"))
+    assert options["max_frames"] == 200 and not options["show"] and options["save_visualization"]
+    assert options["video_fps"] == 20
+    copy = yaml.safe_load((first / "policy_config.yaml").read_text())
+    expected = yaml.safe_load(original)
+    expected["artifact"] = str((manual.parent / expected["artifact"]).resolve())
+    assert copy == expected and manual.read_text() == original
+
+    manual.unlink()
+    second, options = result_directory(run(lab, "live", "--mode", "perception", "--no-video", "--video-fps", "30"))
+    assert options["max_frames"] is None and options["show"] and not options["save_visualization"]
+    assert options["video_fps"] == 30
+    assert options["policy_config"] is None and not (second / "policy_config.yaml").exists()
+    assert first != second and (first / "policy_config.yaml").is_file() and not lab.ipc.exists()
+
+
+def test_ipc_path_rejects_missing_insecure_and_symlink_directories(lab):
+    missing = run(lab, "live")
+    assert missing.returncode == 1 and "Start scripts/start_ros_reader.sh first" in missing.stderr
+    lab.ipc.mkdir(mode=0o755, parents=True)
+    for launcher in LAUNCHERS:
+        insecure = run(lab, launcher)
+        assert insecure.returncode == 1 and "owned by you and private" in insecure.stderr
+    lab.ipc.rename(lab.root / "target")
+    (lab.root / "target").chmod(0o700)
+    lab.ipc.symlink_to(lab.root / "target", target_is_directory=True)
+    for launcher in LAUNCHERS:
+        linked = run(lab, launcher)
+        assert linked.returncode == 1 and "symlinks" in linked.stderr
+    lab.ipc.unlink()
+    lab.config.write_text(lab.config.read_text() + "ROS_STATE_DIR=/usr/bin\n")
+    foreign = run(lab, "reader")
+    assert foreign.returncode == 1 and "owned by you and private" in foreign.stderr
+
+
+def test_ros_mode_duplicate_stale_stop_and_restart(lab):
+    def receiving():
+        state = read_snapshot(lab.ipc)
+        return state if state["reader_status"] == "receiving" else None
+
+    def stop(reader):
+        os.killpg(reader.pid, signal.SIGINT)
+        stdout, stderr = reader.communicate(timeout=5)
+        assert reader.returncode == 0, stderr
+        assert "mock subscriber unregistered" in stdout
+        assert read_snapshot(lab.ipc)["reader_status"] == "stopped"
+
+    with foreground(lab, "reader") as reader:
+        first = wait_for(receiving)
+        assert lab.ipc.stat().st_mode & 0o777 == 0o700
+        lock_inode = (lab.ipc / "reader.lock").stat().st_ino
+        duplicate = run(lab, "reader")
+        assert duplicate.returncode == 1 and "ROS state Reader already running" in duplicate.stderr
+        assert read_snapshot(lab.ipc)["session_id"] == first["session_id"]
+
+        output, options = result_directory(run(lab, "live"))
+        manual_file = Path(lab.values["POLICY_CFG"])
+        expected = yaml.safe_load(manual_file.read_text())
+        expected["artifact"] = str((manual_file.parent / expected["artifact"]).resolve())
+        template = yaml.safe_load((lab.project / "configs" / "policy_push_cube_ros_smoke.yaml").read_text())
+        expected["robot_state"] = {**template["robot_state"], "ipc_directory": str(lab.ipc)}
+        assert yaml.safe_load((output / "policy_config.yaml").read_text()) == expected
+        assert options["show"] and options["save_visualization"]
+
+        pause = lab.ros / "pause"
+        pause.touch()
+        wait_for(lambda: time.monotonic_ns() - read_snapshot(lab.ipc)["received_monotonic_ns"] > 250_000_000)
+        stale = run(lab, "live")
+        assert stale.returncode == 1 and "robot_state_stale" in stale.stderr
+        stop(reader)
+
+    stopped = run(lab, "live")
+    assert stopped.returncode == 1 and "reader status is stopped" in stopped.stderr
+    with foreground(lab, "reader") as reader:
+        wait_for(lambda: read_snapshot(lab.ipc)["reader_status"] == "waiting")
+        waiting = run(lab, "live")
+        assert waiting.returncode == 1 and "reader status is waiting" in waiting.stderr
+        pause.unlink()
+        restarted = wait_for(receiving)
+        assert restarted["session_id"] != first["session_id"]
+        assert (lab.ipc / "reader.lock").stat().st_ino == lock_inode
+        second, _ = result_directory(run(lab, "live", "--no-show", "--max-frames", "200"))
+        assert second != output
+        os.killpg(reader.pid, signal.SIGKILL)
+        reader.communicate(timeout=5)
+        exited = run(lab, "live")
+        assert exited.returncode == 1 and "reader status is exited" in exited.stderr
+
+
+def test_live_propagates_exit_and_flushes_on_ctrl_c(lab):
+    lab.env["MOCK_LIVE_EXIT"] = "27"
+    failed = run(lab, "live", "--mode", "perception")
+    assert failed.returncode == 27 and "mock live launched" in failed.stdout
+    lab.env["MOCK_LIVE_EXIT"] = "0"
+    lab.env["MOCK_LIVE_WAIT"] = "1"
+    with foreground(lab, "live", "--mode", "perception", "--no-show") as live:
+        marker = wait_for(lambda: next((lab.root / "results").glob("*/live_results.jsonl"), None))
+        os.killpg(live.pid, signal.SIGINT)
+        stdout, stderr = live.communicate(timeout=5)
+        assert live.returncode == 0, stderr
+        assert "mock camera and video writer released" in stdout
+        assert "mock camera and video writer released" in (marker.parent / "run.log").read_text()
+        assert (marker.parent / "live_metrics.json").is_file()
+        with pytest.raises(ProcessLookupError):
+            os.killpg(live.pid, 0)

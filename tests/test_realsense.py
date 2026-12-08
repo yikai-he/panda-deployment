@@ -1,0 +1,456 @@
+import math
+import sys
+import threading
+from collections import deque
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+import pytest
+
+from panda_deployment.perception import realsense
+from panda_deployment.perception.realsense import create_camera
+from panda_deployment.perception.sources import LiveFrameSource
+
+
+class Frame:
+    def __init__(self, data, *, number=1, ms=40, domain="global_time"):
+        self.data, self.number, self.ms, self.domain = data, number, ms, domain
+
+    def get_frame_number(self):
+        return self.number
+
+    def get_frame_timestamp_domain(self):
+        return self.domain
+
+    def get_timestamp(self):
+        return self.ms
+
+    def get_data(self):
+        return self.data
+
+
+class Frames:
+    def __init__(self, color, depth):
+        self.color, self.depth = color, depth
+
+    def get_color_frame(self):
+        return self.color
+
+    def get_depth_frame(self):
+        return self.depth
+
+
+class FakeDevice:
+    connected = True
+
+    def __init__(self, serial):
+        self.serial = serial
+
+    def supports(self, info):
+        return info == "serial_number"
+
+    def get_info(self, info):
+        assert self.supports(info)
+        return self.serial
+
+    def is_connected(self):
+        return self.connected
+
+    def first_depth_sensor(self):
+        return SimpleNamespace(get_depth_scale=lambda: 0.002)
+
+
+class FakePipeline:
+    def __init__(self, devices, intrinsics):
+        self.devices, self.intrinsics = devices, intrinsics
+        self.queue = deque()
+        self.started = None
+        self.start_error = self.poll_error = None
+        self.polled = threading.Event()
+        self.stops = 0
+        self.extrinsics = SimpleNamespace(rotation=np.eye(3).ravel(order="F"), translation=[0, 0, 0])
+
+    def start(self, config):
+        if self.start_error:
+            raise self.start_error
+        self.started = config
+        return self
+
+    def get_device(self):
+        return next(device for device in self.devices if device.serial == self.started.serial)
+
+    def get_stream(self, stream):
+        assert stream in ("color", "depth")
+        return self
+
+    def as_video_stream_profile(self):
+        return self
+
+    def get_intrinsics(self):
+        return self.intrinsics
+
+    def get_extrinsics_to(self, depth_profile):
+        assert depth_profile is self
+        return self.extrinsics
+
+    def fps(self):
+        return self.started.streams[0][-1]
+
+    def poll_for_frames(self):
+        self.polled.set()
+        if self.poll_error:
+            raise self.poll_error
+        return self.queue.popleft() if self.queue else None
+
+    def stop(self):
+        self.stops += 1
+
+
+class FakeConfig:
+    def __init__(self):
+        self.streams = []
+
+    def enable_device(self, serial):
+        self.serial = serial
+
+    def enable_stream(self, *stream):
+        self.streams.append(stream)
+
+
+@pytest.fixture
+def fake_rs(monkeypatch):
+    devices = [FakeDevice("one"), FakeDevice("two")]
+    intr = SimpleNamespace(width=8, height=6, fx=4.0, fy=4.2, ppx=3.0, ppy=2.0,
+                           model="none", coeffs=[0.0] * 5)
+    pipeline = FakePipeline(devices, intr)
+    aligned = Frame(np.full((6, 8), 500, dtype=np.uint16))
+    align_inputs = []
+
+    def align(target):
+        assert target == "color"
+
+        def process(frames):
+            align_inputs.append(frames)
+            return Frames(frames.color, aligned)
+
+        return SimpleNamespace(process=process)
+
+    monkeypatch.setitem(sys.modules, "pyrealsense2", SimpleNamespace(
+        context=lambda: SimpleNamespace(query_devices=lambda: devices),
+        pipeline=lambda _: pipeline, config=FakeConfig, align=align,
+        stream=SimpleNamespace(color="color", depth="depth"),
+        format=SimpleNamespace(rgb8="rgb8", bgr8="bgr8", z16="z16"),
+        camera_info=SimpleNamespace(serial_number="serial_number"),
+        timestamp_domain=SimpleNamespace(global_time="global_time", system_time="system_time"),
+        distortion=SimpleNamespace(none="none", brown_conrady="brown",
+                                   modified_brown_conrady="modified", inverse_brown_conrady="inverse"),
+    ))
+    return SimpleNamespace(pipeline=pipeline, devices=devices, aligned=aligned,
+                           align_inputs=align_inputs, intr=intr)
+
+
+def camera(**options):
+    return create_camera(dict(serial="two", width=8, height=6, fps=15) | options)
+
+
+def pair(*, number=1, domain="global_time", depth_domain=None, color_ms=40, depth_ms=41):
+    pixels = np.broadcast_to(np.array([1, 2, 3], np.uint8), (6, 8, 3)).copy()
+    return Frames(Frame(pixels, number=number, ms=color_ms, domain=domain),
+                  Frame(np.ones((3, 4), dtype=np.uint16), ms=depth_ms, domain=depth_domain or domain))
+
+
+@pytest.fixture
+def d456_intrinsics():
+    return SimpleNamespace(
+        width=640, height=480, fx=385.8182067871094, fy=385.24755859375,
+        ppx=325.1425476074219, ppy=245.59329223632812, model="inverse",
+        coeffs=[-0.05559670180082321, 0.0636698454618454, -0.000687857682351023,
+                0.00061279465444386, -0.020271407440304756],
+    )
+
+
+def camera_matrix(intr):
+    return np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]], dtype=np.float32)
+
+
+# Output pinhole pixel -> raw sampling pixel from rs2_project_point_to_pixel
+# in the pyrealsense2 2.56.5.9235 wheel, using the lab D456 calibration above.
+D456_SDK_PIXELS = {
+    (0, 0): (3.863220, 2.422760),
+    (639, 0): (636.234741, 2.078384),
+    (0, 479): (4.536926, 475.640503),
+    (639, 479): (635.564331, 475.991455),
+    (0, 240): (5.244995, 239.899078),
+    (639, 240): (634.826477, 239.901749),
+    (320, 0): (320.160950, 2.987747),
+    (320, 479): (320.157074, 475.713684),
+    (325, 246): (325.0, 246.0),
+}
+
+
+def test_d456_rectification_matches_saved_sdk_pixels(fake_rs, d456_intrinsics):
+    intr = d456_intrinsics
+    map_x, map_y = realsense._rectification_maps(
+        intr, sys.modules["pyrealsense2"].distortion, camera_matrix(intr),
+    )
+    assert map_x.shape == map_y.shape == (480, 640)
+    assert map_x.dtype == map_y.dtype == np.float32
+    for (col, row), expected in D456_SDK_PIXELS.items():
+        # Tighter than the field tolerance so ordinary Brown-Conrady fails.
+        assert math.dist((map_x[row, col], map_y[row, col]), expected) < 0.001
+
+
+def test_d456_rectification_matches_realsense_sdk(d456_intrinsics):
+    rs = pytest.importorskip("pyrealsense2", reason="native SDK projection comparison")
+    intr = rs.intrinsics()
+    intr.width, intr.height = d456_intrinsics.width, d456_intrinsics.height
+    intr.fx, intr.fy = d456_intrinsics.fx, d456_intrinsics.fy
+    intr.ppx, intr.ppy = d456_intrinsics.ppx, d456_intrinsics.ppy
+    intr.coeffs = d456_intrinsics.coeffs
+    intr.model = rs.distortion.inverse_brown_conrady
+    map_x, map_y = realsense._rectification_maps(intr, rs.distortion, camera_matrix(intr))
+    projection_error = roundtrip_error = 0.0
+    for row in range(intr.height):
+        for col in range(intr.width):
+            ray = [(col - intr.ppx) / intr.fx, (row - intr.ppy) / intr.fy, 1.0]
+            raw = [float(map_x[row, col]), float(map_y[row, col])]
+            projection_error = max(projection_error, math.dist(raw, rs.rs2_project_point_to_pixel(intr, ray)))
+            x, y, z = rs.rs2_deproject_pixel_to_point(intr, raw, 1.0)
+            pinhole_pixel = (intr.fx * x / z + intr.ppx, intr.fy * y / z + intr.ppy)
+            roundtrip_error = max(roundtrip_error, math.dist(pinhole_pixel, (col, row)))
+    assert projection_error < 0.001
+    assert roundtrip_error < 0.1
+
+
+def test_zero_inverse_distortion_skips_remap_and_releases_camera(fake_rs):
+    fake_rs.intr.model = "inverse"
+    fake_rs.pipeline.queue.append(pair())
+    backend = camera()
+    with patch.object(cv2, "remap") as remap:
+        backend.start()
+        try:
+            frame = backend.read(0.1)
+        finally:
+            backend.stop()
+    remap.assert_not_called()
+    np.testing.assert_array_equal(frame.K, camera_matrix(fake_rs.intr))
+    assert frame.rgb[0, 0].tolist() == [1, 2, 3] and frame.depth_m[0, 0] == 1.0
+    assert fake_rs.pipeline.stops == 1
+
+
+def test_d456_remaps_rgbd_and_uses_calibrated_color_rays(fake_rs, d456_intrinsics):
+    intr = d456_intrinsics
+    vars(fake_rs.intr).update(vars(intr))
+    rows, cols = np.indices((intr.height, intr.width))
+    rgb = np.stack((cols % 251, rows % 251, (rows + cols) % 251), axis=-1).astype(np.uint8)
+    raw_depth = (500 + cols % 13 + 2 * (rows % 11)).astype(np.uint16)
+    u, v = D456_SDK_PIXELS[0, 0]
+    raw_depth[round(v), round(u)] = 0
+    fake_rs.aligned.data = raw_depth
+    theta = 0.1
+    cosine, sine = math.cos(theta), math.sin(theta)
+    rotation = np.array([[cosine, 0, sine], [0, 1, 0], [-sine, 0, cosine]])
+    fake_rs.pipeline.extrinsics = SimpleNamespace(rotation=rotation.ravel(order="F"), translation=[0, 0, 0.02])
+    fake_rs.pipeline.queue.extend(Frames(Frame(rgb, number=n), pair().depth) for n in (1, 2))
+    backend = camera(width=intr.width, height=intr.height, fps=30)
+    with patch.object(realsense, "_rectification_maps", wraps=realsense._rectification_maps) as build_maps:
+        backend.start()
+        try:
+            first, second = backend.read(0.1), backend.read(0.1)
+        finally:
+            backend.stop()
+    build_maps.assert_called_once()
+    assert fake_rs.pipeline.stops == 1
+    col, row = 639, 479
+    u, v = D456_SDK_PIXELS[col, row]
+    maps = np.array([[u]], np.float32), np.array([[v]], np.float32)
+    expected_rgb = cv2.remap(rgb, *maps, cv2.INTER_LINEAR)[0, 0]
+    sensor_z = raw_depth[round(v), round(u)] * 0.002
+    ray_x = (col - intr.ppx) / intr.fx
+    for frame in (first, second):
+        np.testing.assert_array_equal(frame.K, camera_matrix(intr))
+        np.testing.assert_array_equal(frame.rgb[row, col], expected_rgb)
+        assert frame.depth_m[0, 0] == 0
+        assert frame.depth_m[row, col] == pytest.approx((sensor_z - 0.02) / (cosine - sine * ray_x))
+
+
+@pytest.mark.parametrize("color_format, expected", [("rgb8", [1, 2, 3]), ("bgr8", [3, 2, 1])])
+def test_selects_streams_and_converts_owned_aligned_rgbd(fake_rs, color_format, expected):
+    backend = camera(color_format=color_format, frame_id="lab_color_optical_frame")
+    frames = pair(number=15)
+    fake_rs.pipeline.queue.append(frames)
+    fake_rs.aligned.data[0, :3] = [0, 25, 3000]
+    backend.start()
+    frame = backend.read(0.1)
+    assert fake_rs.pipeline.started.serial == "two"
+    assert fake_rs.pipeline.started.streams == [("color", 8, 6, color_format, 15), ("depth", 8, 6, "z16", 15)]
+    assert fake_rs.align_inputs == [frames]
+    assert frame.rgb[0, 0].tolist() == expected
+    assert frame.rgb.flags.c_contiguous
+    assert frame.depth_m.dtype == np.float32
+    np.testing.assert_array_equal(frame.depth_m[0, :4], [0, 0, 0, 1])
+    np.testing.assert_allclose(frame.K, [[4, 0, 3], [0, 4.2, 2], [0, 0, 1]])
+    assert frame.frame_number == 15 and frame.timestamp_ns == 40_000_000
+    assert frame.frame_id == "lab_color_optical_frame" and frame.acquisition_monotonic_ns > 0
+    frames.color.data.fill(0)
+    fake_rs.aligned.data.fill(0)
+    backend.stop()
+    backend.stop()
+    assert fake_rs.pipeline.stops == 1
+    assert frame.rgb[0, 0].tolist() == expected and frame.depth_m[0, 4] == 1
+
+
+@pytest.mark.parametrize("model", ["brown", "modified"])
+def test_rectification_applies_one_map_to_rgb_and_aligned_depth(fake_rs, model):
+    intr = fake_rs.intr
+    intr.model = model
+    intr.coeffs = [0.2, 0.03, 0.08, -0.02, 0.001]
+    raw_depth = np.arange(48, dtype=np.uint16).reshape(6, 8) * 12 + 500
+    fake_rs.aligned.data[:] = raw_depth
+    frames = pair()
+    frames.color.data[:, :, 0] = raw_depth % 255
+    fake_rs.pipeline.queue.append(frames)
+    backend = camera()
+    backend.start()
+    frame = backend.read(0.1)
+    backend.stop()
+
+    # Evaluate the SDK forward projection independently for one off-axis ray.
+    row, col = 4, 5
+    x, y = (col - intr.ppx) / intr.fx, (row - intr.ppy) / intr.fy
+    r2 = x * x + y * y
+    k1, k2, p1, p2, k3 = intr.coeffs
+    radial = 1 + k1 * r2 + k2 * r2**2 + k3 * r2**3
+    tx, ty = (x * radial, y * radial) if model == "modified" else (x, y)
+    u = intr.ppx + intr.fx * (x * radial + 2 * p1 * tx * ty + p2 * (r2 + 2 * tx**2))
+    v = intr.ppy + intr.fy * (y * radial + 2 * p2 * tx * ty + p1 * (r2 + 2 * ty**2))
+    maps = np.array([[u]], np.float32), np.array([[v]], np.float32)
+    expected_color = cv2.remap(frames.color.data, *maps, cv2.INTER_LINEAR)[0, 0]
+    assert np.array_equal(frame.rgb[row, col], expected_color)
+    assert frame.depth_m[row, col] == pytest.approx(raw_depth[round(v), round(u)] * 0.002)
+    assert not np.array_equal(frame.rgb, frames.color.data)
+    assert set(np.round(frame.depth_m.ravel() / 0.002)).issubset({0, *raw_depth.ravel()})
+
+
+def test_skips_bad_pairs_and_duplicate_frames_and_preserves_clock_semantics(fake_rs):
+    skewed = pair(depth_ms=100)
+    device_clock = pair(number=5, domain="hardware_clock", depth_ms=700)
+    mixed_clock = pair(number=6, domain="system_time", depth_domain="hardware_clock", depth_ms=700)
+    fake_rs.pipeline.queue.extend([Frames(None, None), skewed, device_clock, device_clock, mixed_clock])
+    backend = camera()
+    backend.start()
+    first, second = backend.read(0.1), backend.read(0.1)
+    assert first.timestamp_ns is None and first.frame_number == 5
+    assert second.timestamp_ns == 40_000_000 and second.frame_number == 6
+    assert fake_rs.align_inputs == [device_clock, mixed_clock]
+    assert backend.read(0.01) is None
+    backend.stop()
+
+
+def test_converts_depth_sensor_z_to_the_color_optical_axis(fake_rs):
+    theta = 0.1
+    cosine, sine = np.cos(theta), np.sin(theta)
+    rotation = np.array([[cosine, 0, sine], [0, 1, 0], [-sine, 0, cosine]])
+    fake_rs.pipeline.extrinsics = SimpleNamespace(rotation=rotation.ravel(order="F"), translation=[0, 0, 0.02])
+    fake_rs.aligned.data[0, 0] = 0
+    fake_rs.pipeline.queue.append(pair())
+    backend = camera()
+    backend.start()
+    frame = backend.read(0.1)
+    backend.stop()
+    assert frame.depth_m[0, 0] == 0
+    x = (5 - fake_rs.intr.ppx) / fake_rs.intr.fx
+    assert frame.depth_m[2, 5] == pytest.approx((1 - 0.02) / (cosine - sine * x))
+
+
+def test_multiple_devices_require_serial_and_absent_serial_fails(fake_rs):
+    with pytest.raises(RuntimeError, match="configure a serial"):
+        camera(serial=None).start()
+    with pytest.raises(RuntimeError, match="unavailable"):
+        camera(serial="missing").start()
+    fake_rs.devices.clear()
+    with pytest.raises(RuntimeError, match="no accessible"):
+        camera().start()
+    assert fake_rs.pipeline.started is None
+
+
+@pytest.mark.parametrize("failure", ["startup", "distortion", "invalid_inverse", "grid"])
+def test_cleans_up_startup_and_frame_errors(fake_rs, failure):
+    backend = camera()
+    if failure == "startup":
+        fake_rs.pipeline.start_error = RuntimeError("could not resolve profile")
+        with pytest.raises(RuntimeError, match="could not resolve profile"):
+            backend.start()
+    elif failure == "distortion":
+        fake_rs.intr.model = "unknown_model"
+        with pytest.raises(RuntimeError, match="unsupported.*unknown_model"):
+            backend.start()
+    elif failure == "invalid_inverse":
+        fake_rs.intr.model = "inverse"
+        fake_rs.intr.coeffs[0] = float("nan")
+        with pytest.raises(RuntimeError, match="invalid RealSense color distortion coefficients"):
+            backend.start()
+    else:
+        fake_rs.aligned.data = np.ones((3, 4), np.uint16)
+        fake_rs.pipeline.queue.append(pair())
+        source = LiveFrameSource(backend)
+        with pytest.raises(RuntimeError, match="depth must match the color pixel grid"):
+            next(iter(source))
+    backend.stop()
+    assert fake_rs.pipeline.stops == 1
+
+
+@pytest.mark.parametrize("set_error", [False, True])
+def test_disconnect_or_sdk_error_is_reported_and_pipeline_stops(fake_rs, set_error):
+    if set_error:
+        fake_rs.pipeline.poll_error = RuntimeError("USB transfer failed")
+    else:
+        fake_rs.devices[1].connected = False
+    source = LiveFrameSource(camera(), read_timeout_s=0.01)
+    with pytest.raises(RuntimeError, match="USB transfer failed" if set_error else "disconnected"):
+        next(iter(source))
+    source.close()
+    assert fake_rs.pipeline.stops == 1
+
+
+def test_stop_wakes_long_read(fake_rs):
+    backend = camera()
+    backend.start()
+    values = []
+    thread = threading.Thread(target=lambda: values.append(backend.read(5)), daemon=True)
+    thread.start()
+    assert fake_rs.pipeline.polled.wait(1)
+    backend.stop()
+    thread.join(1)
+    assert not thread.is_alive() and values == [None]
+    assert fake_rs.pipeline.stops == 1
+
+
+def test_stop_during_start_releases_pipeline_once(fake_rs, monkeypatch):
+    entered, finish = threading.Event(), threading.Event()
+    start = fake_rs.pipeline.start
+
+    def blocked_start(config):
+        entered.set()
+        assert finish.wait(1)
+        return start(config)
+
+    monkeypatch.setattr(fake_rs.pipeline, "start", blocked_start)
+    backend = camera()
+    thread = threading.Thread(target=backend.start, daemon=True)
+    thread.start()
+    assert entered.wait(1)
+    backend.stop()
+    finish.set()
+    thread.join(1)
+    assert not thread.is_alive()
+    assert backend.read(0) is None and fake_rs.pipeline.stops == 1
+
+
+def test_dependency_is_lazy(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyrealsense2", None)
+    backend = camera()
+    with pytest.raises(RuntimeError, match="optional pyrealsense2"):
+        backend.start()

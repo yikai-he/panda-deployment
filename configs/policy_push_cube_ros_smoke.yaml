@@ -1,0 +1,22 @@
+# Explicit diagnostic inputs in the simulation's world coordinates, metres.
+artifact: ../artifacts/panda-push-cube-1000448
+task: panda-push-cube-v3
+max_frame_age_s: 0.20
+calibration:
+  status: uncalibrated
+  reference: Explicit diagnostic identity camera extrinsic. No physical calibration.
+  camera_frame: camera_color_optical_frame
+  T_policy_world_base: [[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]]
+  T_base_camera: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+  T_cad_task_object: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+robot_state:
+  source: ros1
+  ipc_directory: null  # Set to the private directory shared with ros_state_reader.py.
+  frame: robot_base
+  frame_validation_status: unverified
+  tcp_reference: ee_proxy  # Explicit diagnostic assumption. Use unavailable to block actions.
+  max_age_s: 0.20
+  max_receive_skew_s: 0.20
+goal:
+  frame: policy_world
+  position_m: [0.0, 0.80, 0.02]

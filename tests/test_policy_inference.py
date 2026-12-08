@@ -1,0 +1,347 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+import yaml
+
+from panda_deployment import inference
+from panda_deployment.inference import PolicySession
+from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
+from panda_deployment.perception.transforms import rotation_xyzw
+from panda_deployment.policy import CubePolicy, PARITY_TOLERANCE, sha256_file
+from scripts import replay_perception
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / "configs" / "policy_push_cube_smoke.yaml"
+ARTIFACT = ROOT / "artifacts" / "panda-push-cube-1000448"
+ACTION = np.array([0.125, -0.5, 0.75, -1.0], dtype=np.float32)
+
+
+@pytest.fixture
+def diagnostic_policy(tmp_path, monkeypatch):
+    calls = []
+
+    class MockPolicy:
+        metadata = {"model_sha256": "mock"}
+
+        def __init__(self, _artifact):
+            pass
+
+        def act(self, observation):
+            calls.append(observation.copy())
+            return ACTION.copy()
+
+    monkeypatch.setattr(inference, "CubePolicy", MockPolicy)
+    config = yaml.safe_load(TEMPLATE.read_text())
+    path = tmp_path / "policy.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return SimpleNamespace(path=path, config=config, calls=calls, actor=MockPolicy)
+
+
+def pair(number=1, *, x=0.1, status=TrackingStatus.TRACKED, epoch=0):
+    frame = RGBDFrame(np.zeros((10, 10, 3), np.uint8), np.ones((10, 10), np.float32),
+                      np.eye(3), number, number * 100, "camera_color_optical_frame", stream_epoch=epoch)
+    T = np.eye(4)
+    T[:3, 3] = [x, 0.2, 1.0]
+    valid = status not in {TrackingStatus.DETECTION_FAILED, TrackingStatus.TRACKING_FAILED}
+    pose = ObjectPoseEstimate("red_cube", frame.timestamp_ns, frame.frame_id,
+                              T if valid else None, valid, status, number)
+    return frame, pose
+
+
+def test_observation_geometry_float32_layout_and_history(diagnostic_policy):
+    config = diagnostic_policy.config
+    config["calibration"]["T_base_camera"][0][3] = 0.5
+    config["calibration"]["T_cad_task_object"][2][3] = 0.02
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+    first = session.process(*pair())
+    second = session.process(*pair(2, x=0.2))
+    observation = diagnostic_policy.calls[0]
+    assert observation.shape == (39,) and observation.dtype == np.float32
+    np.testing.assert_allclose(observation[:11], [
+        0, 0.60, 0.20, 0.60, -0.2, 0.76, 1.02, 0, 0, np.sqrt(0.5), np.sqrt(0.5)
+    ])
+    np.testing.assert_array_equal(observation[11:18], np.zeros(7))
+    np.testing.assert_array_equal(observation[18:36], observation[:18])
+    np.testing.assert_allclose(observation[36:], [0, 0.80, 0.02])
+    np.testing.assert_array_equal(diagnostic_policy.calls[1][18:36], observation[:18])
+    assert first["history_reset_reason"] == "first_policy_step" and second["history_reset_reason"] is None
+    assert first["action"] == ACTION.tolist() and first["observation_valid"] and first["action_valid"]
+    assert second["inference_interval_ms"] > 0
+    assert session.metadata()["inputs"]["robot_state"]["source"] == "manual"
+
+
+def test_quaternion_xyzw_preserves_training_branch_sign():
+    np.testing.assert_array_equal(rotation_xyzw(np.eye(3)), [0, 0, 0, 1])
+    angle = -2.7
+    c, s = np.cos(angle), np.sin(angle)
+    actual = rotation_xyzw([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    np.testing.assert_allclose(actual, [0, -np.sin(angle / 2), 0, -np.cos(angle / 2)])
+
+
+def test_lost_reregistration_stream_switch_and_invalid_action_reset_history(diagnostic_policy, monkeypatch):
+    session = PolicySession(diagnostic_policy.path, live=False)
+    session.process(*pair())
+    lost = session.process(*pair(2, status=TrackingStatus.TRACKING_FAILED))
+    assert lost["action"] is lost["observation"] is None
+    assert lost["failure_code"] == "invalid_pose" and len(diagnostic_policy.calls) == 1
+    assert session.process(*pair(3))["history_reset_reason"] == "invalid_pose"
+    assert session.process(*pair(4, status=TrackingStatus.REREGISTERED))["history_reset_reason"] == "reregistered"
+    assert session.process(*pair(5, epoch=1))["history_reset_reason"] == "stream_changed"
+    with monkeypatch.context() as patch:
+        patch.setattr(diagnostic_policy.actor, "act", lambda *_: np.array([0, 0, 0, 1.1]))
+        failed = session.process(*pair(6, epoch=1))
+        assert failed["observation_valid"] and failed["action"] is None and not failed["action_valid"]
+        assert failed["failure_code"] == "policy_inference_failed"
+    assert session.process(*pair(7, epoch=1))["history_reset_reason"] == "policy_inference_failed"
+    for obs in diagnostic_policy.calls:
+        np.testing.assert_array_equal(obs[18:36], obs[:18])
+
+
+@pytest.mark.parametrize("reason", ["missing_goal", "nonfinite_goal", "robot_missing", "task_id", "task",
+                                    "identity_calibrated", "invalid_transform", "missing_model"])
+def test_failed_policy_setup_never_emits_an_action(diagnostic_policy, monkeypatch, reason):
+    config = diagnostic_policy.config
+    if reason == "missing_goal":
+        del config["goal"]
+    elif reason == "nonfinite_goal":
+        config["goal"]["position_m"][0] = float("nan")
+    elif reason == "robot_missing":
+        del config["robot_state"]
+    elif reason == "task_id":
+        config["task_id"] = 1
+    elif reason == "task":
+        config["task"] = "panda-push-v3"
+    elif reason == "identity_calibrated":
+        config["calibration"]["status"] = "calibrated"
+    elif reason == "invalid_transform":
+        config["calibration"]["T_base_camera"][0][0] = 2
+    else:
+        def missing(_path):
+            raise FileNotFoundError("missing model.npz")
+        monkeypatch.setattr(inference, "CubePolicy", missing)
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+    record = session.process(*pair())
+    assert session.setup_error and record["failure_code"] == "policy_setup"
+    assert not record["policy_loaded"] and record["action"] is None and not diagnostic_policy.calls
+
+
+def test_stale_mismatched_and_nonfinite_observations_do_not_reach_actor(diagnostic_policy, monkeypatch):
+    session = PolicySession(diagnostic_policy.path, live=True)
+    monkeypatch.setattr(inference.time, "monotonic_ns", lambda: 10**9)
+    frame, pose = pair()
+    assert session.process(frame, pose)["failure_code"] == "stale_frame"
+    assert session.process(replace(frame, acquisition_monotonic_ns=1), pose)["failure_code"] == "stale_frame"
+    frame = replace(frame, acquisition_monotonic_ns=10**9)
+    assert session.process(frame, replace(pose, source_frame_number=42))["failure_code"] == "frame_mismatch"
+    assert session.process(frame, replace(pose, object_id="puck"))["failure_code"] == "object_mismatch"
+    pose.T_frame_object[0, 3] = 1e100  # finite SE(3), overflows the training dtype
+    invalid = session.process(frame, pose)
+    assert invalid["failure_code"] == "invalid_observation" and invalid["observation"] is None
+    pose.T_frame_object[0, 3] = np.nan  # the port also rejects mutated invalid SE(3)
+    assert session.process(frame, pose)["failure_code"] == "invalid_observation"
+    assert diagnostic_policy.calls == []
+
+
+def test_real_checkpoint_reproduces_native_actions_and_checks_digest(tmp_path):
+    if not ARTIFACT.is_dir():
+        pytest.skip("export the recorded trained cube checkpoint to artifacts/ to run native parity")
+    pytest.importorskip("torch")
+    actor = CubePolicy(ARTIFACT)
+    assert actor.metadata["source_actor_sha256"] == "bc73c8e4e9a95f61a726ee545dcdd87e88f20e784dc6e64cffb8681fa7ae5819"
+    assert sha256_file(ARTIFACT / "parity.npz") == actor.metadata["parity_sha256"]
+    with np.load(ARTIFACT / "parity.npz", allow_pickle=False) as fixture:
+        observations, reference = fixture["observations"], fixture["native_actions"]
+    actual = np.stack([actor.act(obs) for obs in observations])
+    assert actual.shape == reference.shape == (64, 4)
+    assert np.isfinite(actual).all() and np.max(np.abs(actual)) <= 1
+    np.testing.assert_allclose(actual, reference, rtol=0, atol=PARITY_TOLERANCE)
+    np.testing.assert_array_equal(actual[0], actor.act(observations[0]))
+    with pytest.raises(ValueError, match="shape"):
+        actor.act(observations[0, :-1])
+    (tmp_path / "manifest.json").write_text(json.dumps(actor.metadata))
+    (tmp_path / "model.npz").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        CubePolicy(tmp_path)
+
+
+def test_replay_cli_reads_recorded_frames_and_logs_actions(tmp_path, monkeypatch, diagnostic_policy):
+    episode = tmp_path / "episode"
+    rgb, depth = episode / "rgb", episode / "depth"
+    rgb.mkdir(parents=True)
+    depth.mkdir()
+    (episode / "camera.json").write_text(json.dumps({"K": np.eye(3).tolist(), "depth_scale": 0.001,
+                                                      "timestamps_ns": {"000001": 100, "000002": 200}}))
+    for number in (1, 2):
+        name = f"{number:06d}.png"
+        assert cv2.imwrite(str(rgb / name), np.zeros((10, 10, 3), dtype=np.uint8))
+        assert cv2.imwrite(str(depth / name), np.full((10, 10), 1000, dtype=np.uint16))
+    pipeline = SimpleNamespace(
+        last_diagnostics={"state": "tracking"},
+        process_frame=lambda frame: pair(frame.frame_number, status=(
+            TrackingStatus.REGISTERED if frame.frame_number == 1 else TrackingStatus.DETECTION_FAILED))[1],
+    )
+    monkeypatch.setattr(replay_perception, "build_pipeline", lambda *_, **_kw: pipeline)
+    output = tmp_path / "result"
+    args = ["--input", str(episode), "--output", str(output), "--policy-config", str(diagnostic_policy.path),
+            "--config", str(ROOT / "configs" / "perception.yaml")]
+    assert replay_perception.main(args) == 0
+    records = [json.loads(line) for line in (output / "policy_results.jsonl").read_text().splitlines()]
+    assert len(records) == 2 and records[0]["timestamp_ns"] == 100
+    assert len(records[0]["policy"]["observation"]) == 39
+    assert records[0]["policy"]["action"] == ACTION.tolist()
+    assert records[1]["policy"]["action"] is None
+    metrics = json.loads((output / "metrics.json").read_text())
+    assert metrics["policy"]["valid_actions"] == 1
+    assert metrics["policy"]["execution_mode"] == "inference_only"
+    assert (output / "poses.npy").is_file() and (output / "poses.csv").is_file()
+    assert replay_perception.main(args) == 1
+
+    monkeypatch.setattr(inference, "CubePolicy", CubePolicy)
+    failed = tmp_path / "failed"
+    args[args.index(str(output))] = str(failed)
+    assert replay_perception.main(args) == 1
+    metadata = json.loads((failed / "metrics.json").read_text())["policy"]
+    assert not metadata["policy_loaded"] and metadata["setup_error"]
+
+
+def robot_config(test_policy, *, reference="ee_proxy"):
+    ipc = test_policy.path.parent / "robot-ipc"
+    ipc.mkdir(mode=0o700)
+    test_policy.config["robot_state"] = {
+        "source": "ros1", "frame": "robot_base", "frame_validation_status": "unverified",
+        "ipc_directory": "robot-ipc", "max_age_s": 0.20, "max_receive_skew_s": 0.05,
+        "tcp_reference": reference,
+    }
+    test_policy.path.write_text(yaml.safe_dump(test_policy.config))
+    return ipc
+
+
+def test_ros_policy_gates_receive_age_skew_invalid_width_and_reader_restart(diagnostic_policy, monkeypatch):
+    from panda_deployment.robot_state import LatestStateWriter
+
+    ipc = robot_config(diagnostic_policy)
+    session = PolicySession(diagnostic_policy.path, live=True)
+    clock = [1_000_000_000]
+    monkeypatch.setattr(inference.time, "monotonic_ns", lambda: clock[0])
+    raw = [0.42, -0.03, 0.31, 0, 0, 1.25, 0.07]
+
+    def process(number, *, camera_age_ms=10, status=TrackingStatus.TRACKED):
+        frame, pose = pair(number, status=status)
+        frame = replace(frame, acquisition_monotonic_ns=clock[0] - camera_age_ms * 10**6)
+        return session.process(frame, pose)
+
+    assert process(1)["failure_code"] == "robot_state_unavailable"
+    with LatestStateWriter(ipc) as writer:
+        assert process(2)["robot_state"]["connection"] == "waiting"
+        writer.receive(raw)
+        clock[0] += 5_000_000
+        first = process(3)
+        assert first["action_valid"] and len(first["observation"]) == 39
+        state = first["robot_state"]
+        assert state["raw_pose7"] == raw and state["robot_state_age_ms"] == 5
+        assert state["state_perception_receive_skew_ms"] == 5
+        assert state["robot_state_receive_monotonic_ns"] == 1_000_000_000
+        assert state["perception_receive_monotonic_ns"] == 995_000_000
+        assert state["tcp_validation_status"] == state["frame_validation_status"] == "unverified"
+        assert state["gripper_width_source"] == "controller_reported_estimate"
+        np.testing.assert_allclose(first["observation"][:4], [0.03, 0.58, 0.31, 0.07 / 0.085])
+        np.testing.assert_array_equal(first["observation"][:18], first["observation"][18:36])
+        raw[0] = 0.48
+        writer.receive(raw)
+        second = process(4)
+        np.testing.assert_array_equal(second["observation"][18:36], first["observation"][:18])
+        skew = process(5, camera_age_ms=60)
+        assert skew["failure_code"] == "robot_state_skew" and skew["action"] is None
+        clock[0] += 201_000_000
+        stale = process(6)
+        assert stale["failure_code"] == "robot_state_stale" and stale["action"] is None
+        assert stale["robot_state"]["connection"] == "stale"
+        writer.receive([*raw[:6], -0.005])
+        invalid = process(7)
+        assert invalid["failure_code"] == "robot_state_invalid" and invalid["action"] is None
+        assert invalid["robot_state"]["gripper_width_m"] == -0.005
+        writer.receive(raw)
+        recovered = process(8)
+        np.testing.assert_array_equal(recovered["observation"][:18], recovered["observation"][18:36])
+        first_session = recovered["robot_state"]["reader_session_id"]
+        writer.mark_disconnected()
+        assert process(9)["robot_state"]["connection"] == "disconnected"
+        writer.receive(raw)
+        assert process(10)["history_reset_reason"] == "robot_state_unavailable"
+    with LatestStateWriter(ipc) as writer:
+        writer.receive(raw)
+        restarted = process(11)
+        assert restarted["robot_state"]["reader_session_id"] != first_session
+        assert restarted["history_reset_reason"] == "robot_state_reader_restarted"
+        np.testing.assert_array_equal(restarted["observation"][:18], restarted["observation"][18:36])
+        lost = process(12, status=TrackingStatus.TRACKING_FAILED)
+        assert lost["robot_state"]["status"] == "ok" and lost["action"] is None
+    stopped = process(13)
+    assert stopped["robot_state"]["connection"] == "stopped" and stopped["action"] is None
+    metrics = session.metadata()
+    assert metrics["valid_actions"] == 5 and metrics["valid_action_ratio"] == pytest.approx(5 / 13)
+    ros = metrics["ros_state"]
+    assert ros["received_messages"] == 6 and ros["invalid_messages"] == 1
+    assert ros["valid_state_frames"] == 6 and ros["invalid_state_frames"] == 7
+    assert ros["reader_disconnects"] == 4 and ros["reader_reconnects"] == 3
+    assert ros["policy_stale_rejections"] == 1
+    assert ros["state_age_ms"]["max"] == pytest.approx(201)
+    assert len(ros["reader_sessions"]) == 2
+
+
+def test_ros_state_proxy_requires_opt_in_and_is_rejected_for_replay(diagnostic_policy):
+    import time
+
+    from panda_deployment.robot_state import LatestStateWriter
+
+    ipc = robot_config(diagnostic_policy, reference="unavailable")
+    del diagnostic_policy.config["robot_state"]["tcp_reference"]
+    diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
+    with LatestStateWriter(ipc) as writer:
+        writer.receive([0.45, 0, 0.36, 0, 0, 1.57, 0.08])
+        live = PolicySession(diagnostic_policy.path, live=True)
+        frame, pose = pair()
+        result = live.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
+        assert result["failure_code"] == "robot_tcp_unverified" and result["action"] is None
+        assert result["robot_state"]["raw_pose7"][:3] == [0.45, 0, 0.36]
+        assert result["robot_state"]["gripper_opening_ratio"] == pytest.approx(0.08 / 0.085)
+        assert result["robot_state"]["tcp_world_m"] is None
+        replay = PolicySession(diagnostic_policy.path, live=False)
+        assert "live only" in replay.setup_error and replay.policy is None
+        assert not diagnostic_policy.calls
+    del diagnostic_policy.config["robot_state"]["frame_validation_status"]
+    diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
+    assert PolicySession(diagnostic_policy.path, live=True).setup_error
+
+
+def test_ros_state_real_checkpoint_produces_repeatable_action(tmp_path):
+    import time
+
+    from panda_deployment.robot_state import LatestStateWriter
+
+    if not ARTIFACT.is_dir():
+        pytest.skip("trained deployment artifact unavailable")
+    pytest.importorskip("torch")
+    config = yaml.safe_load((ROOT / "configs" / "policy_push_cube_ros_smoke.yaml").read_text())
+    config.update(artifact=str(ARTIFACT))
+    config["robot_state"]["ipc_directory"] = str(tmp_path)
+    config_path = tmp_path / "policy.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+    session = PolicySession(config_path, live=True)
+    assert session.setup_error is None
+    with LatestStateWriter(tmp_path) as writer:
+        writer.receive([0.42, -0.03, 0.31, 0, 0, 1.25, 0.07])
+        frame, pose = pair()
+        frame = replace(frame, acquisition_monotonic_ns=time.monotonic_ns())
+        record = session.process(frame, pose)
+        assert record["action_valid"] and np.asarray(record["action"]).shape == (4,)
+        assert np.isfinite(record["action"]).all() and np.max(np.abs(record["action"])) <= 1
+        observation = np.asarray(record["observation"], dtype=np.float32)
+        assert record["action"] == session.policy.act(observation).tolist()

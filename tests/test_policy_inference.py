@@ -72,6 +72,7 @@ def test_observation_geometry_float32_layout_and_history(diagnostic_policy):
     np.testing.assert_array_equal(diagnostic_policy.calls[1][18:36], observation[:18])
     assert first["history_reset_reason"] == "first_policy_step" and second["history_reset_reason"] is None
     assert first["action"] == ACTION.tolist() and first["observation_valid"] and first["action_valid"]
+    assert 0 < first["action_ready_monotonic_ns"] <= second["action_ready_monotonic_ns"]
     assert second["inference_interval_ms"] > 0
     assert session.metadata()["inputs"]["robot_state"]["source"] == "manual"
 

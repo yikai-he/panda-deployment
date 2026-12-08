@@ -1,0 +1,161 @@
+"""Deterministic Panda SAC target integration and latest-only offline scheduling."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .control_protocol import PERIOD_NS, Quaternion, RobotMeasurement, XYZ, positive_int
+from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
+from .policy import NATIVE_CONTRACT, checked_action
+
+# These are the training environment's policy-world TCP bounds, not robot limits.
+TRAINING_TARGET_MIN_M = (-0.5, 0.35, 0.019)
+TRAINING_TARGET_MAX_M = (0.5, 1.0, 0.5)
+ACTION_SCALE_M = NATIVE_CONTRACT["action"]["xyz_scale_m"]
+
+
+def action_vector(value) -> np.ndarray:
+    array = np.asarray(value)
+    if array.dtype.kind not in "iuf" or (
+        isinstance(value, (tuple, list)) and any(isinstance(item, (bool, np.bool_)) for item in value)
+    ):
+        raise ValueError("action must contain real numbers")
+    return checked_action(array.astype(np.float64))
+
+
+@dataclass(frozen=True)
+class Candidate:
+    raw_action: tuple[float, ...]
+    delta_policy_world_m: XYZ
+    accumulated_target_world_m: XYZ
+    candidate_target_base_m: XYZ  # TCP target, in base coordinates
+    candidate_gripper_command: float  # Original continuous SAC driver input
+    simulated_gripper_driver: float
+    training_target_clipped: bool
+    actual_ee_base_m: XYZ | None
+    actual_tcp_base_m: XYZ | None
+    candidate_ee_target_base_m: XYZ | None
+    candidate_ee_quaternion_base_xyzw: Quaternion | None
+    execution_disabled: bool = True
+
+
+class ActionAdapter:
+    """Track a diagnostic TCP setpoint; previewing a rejected action changes no state."""
+
+    def __init__(self, world_from_base, *, ee_from_tcp=None):
+        self.world_from_base = np.array(world_from_base, dtype=np.float64, copy=True)
+        self.base_from_world = invert(self.world_from_base)
+        self.tcp_offset_in_ee = (
+            validate_transform(np.array(ee_from_tcp, dtype=np.float64, copy=True))[:3, 3]
+            if ee_from_tcp is not None else None
+        )
+        self.reset()
+
+    def reset(self):
+        self.target_world_m: XYZ | None = None
+        self.held_ee_quaternion: Quaternion | None = None
+
+    def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None) -> Candidate:
+        raw = action_vector(action)
+        actual_ee = actual_tcp = ee_target = None
+        desired_orientation = self.held_ee_quaternion
+        if measurement is not None:
+            if not isinstance(measurement, RobotMeasurement) or not measurement.valid:
+                raise ValueError("a valid robot measurement is required")
+            actual_ee = measurement.ee_position_base_m
+            desired_orientation = desired_orientation or measurement.ee_quaternion_base_xyzw
+            if self.tcp_offset_in_ee is not None:
+                R = rotation_matrix_xyzw(measurement.ee_quaternion_base_xyzw)
+                actual_tcp = tuple(np.asarray(actual_ee) + R @ self.tcp_offset_in_ee)
+                if not np.isfinite(actual_tcp).all():
+                    raise ValueError("measured TCP must be finite")
+        seed = self.target_world_m
+        if seed is None:
+            if seed_tcp_world_m is None and actual_tcp is not None:
+                seed_tcp_world_m = transform_point(self.world_from_base, actual_tcp)
+            seed = np.asarray(seed_tcp_world_m, dtype=np.float64)
+            if seed.shape != (3,) or not np.isfinite(seed).all():
+                raise ValueError("initial TCP target must be a finite policy-world XYZ")
+        delta = raw[:3] * ACTION_SCALE_M
+        integrated = seed + delta
+        target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
+        target_base = transform_point(self.base_from_world, target_world)
+        if self.tcp_offset_in_ee is not None and desired_orientation is not None:
+            ee_target = tuple(target_base - rotation_matrix_xyzw(desired_orientation) @ self.tcp_offset_in_ee)
+        if not np.isfinite(target_base).all() or (ee_target is not None and not np.isfinite(ee_target).all()):
+            raise ValueError("candidate target must be finite")
+        return Candidate(tuple(raw), tuple(delta), tuple(target_world), tuple(target_base),
+                         float(raw[3]), float(0.41 * (1 + raw[3])), bool(np.any(integrated != target_world)),
+                         actual_ee, actual_tcp, ee_target, desired_orientation)
+
+    def accept(self, candidate: Candidate) -> None:
+        self.target_world_m = candidate.accumulated_target_world_m
+        self.held_ee_quaternion = candidate.candidate_ee_quaternion_base_xyzw
+
+
+@dataclass(frozen=True)
+class TimedAction:
+    source: tuple[str, int]
+    sequence: int
+    timestamp_ns: int
+    record: dict
+
+    def __post_init__(self):
+        positive_int(self.timestamp_ns, "action timestamp_ns")
+        frame_id, epoch = self.source
+        if (not isinstance(frame_id, str) or not frame_id or type(epoch) is not int or epoch < 0
+                or type(self.sequence) is not int or self.sequence < 0):
+            raise ValueError("action requires a camera frame, stream epoch and frame sequence")
+
+
+@dataclass(frozen=True)
+class ControlTick:
+    timestamp_ns: int
+    missed_cycles: int
+    sample: TimedAction | None
+    rejection: str | None
+
+
+class ControlScheduler:
+    """A fixed 20 Hz grid and one pending action, driven by a monotonic clock."""
+
+    def __init__(self, start_ns: int, *, max_action_age_ns: int = PERIOD_NS):
+        self.next_tick_ns = positive_int(start_ns, "start_ns")
+        self.max_action_age_ns = positive_int(max_action_age_ns, "max_action_age_ns")
+        self.pending: TimedAction | None = None
+        self._last_source_ns = 0
+        self._sequences: dict[tuple[str, int], int] = {}
+        self._last_delivered_ns: int | None = None
+
+    def offer(self, sample: TimedAction) -> tuple[TimedAction | None, str | None]:
+        if sample.sequence <= self._sequences.get(sample.source, -1):
+            return sample, "duplicate_or_out_of_order_action"
+        if sample.timestamp_ns < self._last_source_ns:
+            return sample, "out_of_order_action_timestamp"
+        self._last_source_ns = sample.timestamp_ns
+        self._sequences[sample.source] = sample.sequence
+        previous, self.pending = self.pending, sample
+        return previous, "superseded_action" if previous is not None else None
+
+    def discard_pending(self) -> TimedAction | None:
+        sample, self.pending = self.pending, None
+        return sample
+
+    def tick(self, now_ns: int) -> ControlTick | None:
+        positive_int(now_ns, "tick timestamp_ns")
+        if now_ns < self.next_tick_ns:
+            return None
+        skipped = (now_ns - self.next_tick_ns) // PERIOD_NS
+        self.next_tick_ns += (skipped + 1) * PERIOD_NS
+        sample = self.pending
+        if sample is None or sample.timestamp_ns > now_ns:
+            return ControlTick(now_ns, skipped + 1, None, "no_new_action")
+        self.discard_pending()
+        if now_ns - sample.timestamp_ns > self.max_action_age_ns:
+            return ControlTick(now_ns, skipped + 1, sample, "expired_action")
+        if self._last_delivered_ns is not None and now_ns - self._last_delivered_ns < PERIOD_NS:
+            return ControlTick(now_ns, skipped + 1, sample, "control_tick_too_close")
+        self._last_delivered_ns = now_ns
+        return ControlTick(now_ns, skipped, sample, None)

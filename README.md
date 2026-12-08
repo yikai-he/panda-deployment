@@ -10,6 +10,7 @@ displayed 4D action in inference-only mode.
 - [Public GitHub repository and lab migration](docs/GITHUB_SYNC.md)
 - [Lab environment and replay acceptance](LAB_DEPLOYMENT_QUICKSTART.md)
 - [Policy contract and checkpoint parity](docs/POLICY_INFERENCE.md)
+- [Offline SAC action adapter and Mock Controller](docs/SAC_CONTROLLER.md)
 - [Runtime architecture](docs/architecture/README.md)
 - [Position Kalman filter and diagnostics](docs/architecture/current_perception_architecture.md#position-estimation)
 - [Live preview, video and timestamps](docs/LIVE_PERCEPTION.md)

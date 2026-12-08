@@ -295,7 +295,8 @@ class PolicySession:
                 "observation_valid": False, "action_valid": False,
                 "failure_code": None, "failure_reason": None,
                 "history_reset_reason": None, "policy_inference_ms": None,
-                "inference_interval_ms": None, "policy_frame_age_ms": None}
+                "inference_interval_ms": None, "policy_frame_age_ms": None,
+                "action_ready_monotonic_ns": None}
         failure_stage = "policy_setup"
         try:
             state = None
@@ -358,8 +359,9 @@ class PolicySession:
             try:
                 action = checked_action(self.policy.act(observation))
             finally:
-                data["policy_inference_ms"] = (time.monotonic_ns() - started) / 1e6
-            data.update(action=action.tolist(), action_valid=True)
+                ready_ns = time.monotonic_ns()
+                data["policy_inference_ms"] = (ready_ns - started) / 1e6
+            data.update(action=action.tolist(), action_valid=True, action_ready_monotonic_ns=ready_ns)
             self.valid_actions += 1
             self.previous = current
             self.reset_reason = None

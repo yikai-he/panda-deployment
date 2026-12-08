@@ -46,6 +46,21 @@ def transform_point(
     return T[:3, :3] @ point + T[:3, 3]
 
 
+def rotation_matrix_xyzw(quaternion: npt.ArrayLike) -> np.ndarray:
+    q = np.asarray(quaternion, dtype=np.float64)
+    if q.shape != (4,) or not np.isfinite(q).all():
+        raise ValueError("expected a unit XYZW quaternion")
+    norm = np.linalg.norm(q)
+    if not np.isclose(norm, 1, atol=1e-5, rtol=0):
+        raise ValueError("expected a unit XYZW quaternion")
+    x, y, z, w = q / norm
+    return np.array([
+        [1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w)],
+        [2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w)],
+        [2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y)],
+    ])
+
+
 def rotation_xyzw(R: npt.ArrayLike) -> np.ndarray:
     """Convert a validated rotation to XYZW using the dominant component sign.
 

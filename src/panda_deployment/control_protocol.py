@@ -1,0 +1,166 @@
+"""Versioned state and command payloads using the Python 3.8 standard library."""
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from typing import Optional, Tuple
+
+SCHEMA_VERSION = 1
+ROBOT_BASE = "robot_base"
+POLICY_HZ = 20
+PERIOD_NS = 1_000_000_000 // POLICY_HZ
+CONTROLLER_STATES = ("disarmed", "mock_active", "stopped", "fault", "closed")
+
+XYZ = Tuple[float, float, float]
+Quaternion = Tuple[float, float, float, float]
+
+
+def positive_int(value, name):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError(f"{name} must be a positive signed 64-bit integer")
+    return value
+
+
+def finite_number(value, name):
+    if type(value) not in (float, int):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        if math.isfinite(value):
+            return float(value)
+    except OverflowError:
+        pass
+    raise ValueError(f"{name} must be a finite number")
+
+
+def finite_vector(value, count, name):
+    if not isinstance(value, (tuple, list)) or len(value) != count:
+        raise ValueError(f"{name} must have {count} finite components")
+    return tuple(finite_number(x, name) for x in value)
+
+
+def unit_quaternion(value, name):
+    quaternion = finite_vector(value, 4, name)
+    if not math.isclose(math.hypot(*quaternion), 1.0, rel_tol=0.0, abs_tol=1e-5):
+        raise ValueError(f"{name} must be a unit XYZW quaternion")
+    return quaternion
+
+
+def check_header(session_id, sequence, timestamp_ns, frame_id):
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
+        raise ValueError("session_id must identify one controller session")
+    positive_int(sequence, "sequence")
+    positive_int(timestamp_ns, "timestamp_ns")
+    if frame_id != ROBOT_BASE:
+        raise ValueError("frame_id must be robot_base")
+
+
+@dataclass(frozen=True)
+class RobotMeasurement:
+    timestamp_ns: int
+    ee_position_base_m: XYZ
+    ee_quaternion_base_xyzw: Quaternion
+    joint_positions_rad: Tuple[float, ...]
+    joint_velocities_rad_s: Tuple[float, ...]
+    cartesian_velocity_base: Tuple[float, ...]  # linear XYZ m/s, angular XYZ rad/s
+    gripper_width_m: float
+    valid: bool = True
+
+    def __post_init__(self):
+        positive_int(self.timestamp_ns, "measurement timestamp_ns")
+        for field, count in (("ee_position_base_m", 3), ("joint_positions_rad", 7),
+                             ("joint_velocities_rad_s", 7), ("cartesian_velocity_base", 6)):
+            object.__setattr__(self, field, finite_vector(getattr(self, field), count, field))
+        field = "ee_quaternion_base_xyzw"
+        object.__setattr__(self, field, unit_quaternion(getattr(self, field), field))
+        width = finite_number(self.gripper_width_m, "gripper_width_m")
+        if width < 0 or type(self.valid) is not bool:
+            raise ValueError("invalid gripper width or measurement validity")
+        object.__setattr__(self, "gripper_width_m", width)
+
+
+@dataclass(frozen=True)
+class RobotState:
+    session_id: str
+    sequence: int
+    timestamp_ns: int
+    controller_status: str
+    valid: bool
+    measurement: Optional[RobotMeasurement] = None
+    fault_reason: Optional[str] = None
+    frame_id: str = ROBOT_BASE
+
+    def __post_init__(self):
+        check_header(self.session_id, self.sequence, self.timestamp_ns, self.frame_id)
+        if self.controller_status not in CONTROLLER_STATES or type(self.valid) is not bool:
+            raise ValueError("invalid controller status or state validity")
+        if self.measurement is not None and not isinstance(self.measurement, RobotMeasurement):
+            raise ValueError("invalid robot measurement")
+        if self.valid and (self.measurement is None or not self.measurement.valid):
+            raise ValueError("valid state requires a valid measurement")
+        if self.measurement is not None and self.measurement.timestamp_ns != self.timestamp_ns:
+            raise ValueError("state and measurement timestamps must agree")
+        if self.fault_reason is not None and not isinstance(self.fault_reason, str):
+            raise ValueError("fault_reason must be text")
+
+
+@dataclass(frozen=True)
+class RobotCommand:
+    session_id: str
+    sequence: int
+    timestamp_ns: int
+    valid_for_ns: int
+    target_ee_position_base_m: XYZ
+    target_ee_quaternion_base_xyzw: Quaternion
+    target_gripper_width_m: Optional[float] = None
+    frame_id: str = ROBOT_BASE
+
+    def __post_init__(self):
+        check_header(self.session_id, self.sequence, self.timestamp_ns, self.frame_id)
+        positive_int(self.valid_for_ns, "valid_for_ns")
+        xyz = "target_ee_position_base_m"
+        quat = "target_ee_quaternion_base_xyzw"
+        object.__setattr__(self, xyz, finite_vector(getattr(self, xyz), 3, xyz))
+        object.__setattr__(self, quat, unit_quaternion(getattr(self, quat), quat))
+        if self.target_gripper_width_m is not None:
+            width = finite_number(self.target_gripper_width_m, "target_gripper_width_m")
+            if width < 0:
+                raise ValueError("target_gripper_width_m must be nonnegative")
+            object.__setattr__(self, "target_gripper_width_m", width)
+
+
+def encode(message):
+    kinds = {RobotState: "robot_state", RobotCommand: "robot_command"}
+    kind = kinds.get(type(message))
+    if kind is None:
+        raise ValueError("unsupported control message")
+    return json.dumps({"schema_version": SCHEMA_VERSION, "kind": kind, "payload": asdict(message)},
+                      separators=(",", ":"), allow_nan=False)
+
+
+def decode(text):
+    if not isinstance(text, str) or len(text) > 8192:
+        raise ValueError("invalid control message length")
+
+    def unique_keys(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate control message field")
+        return fields
+
+    envelope = json.loads(text, object_pairs_hook=unique_keys)
+    if (not isinstance(envelope, dict) or set(envelope) != {"schema_version", "kind", "payload"}
+            or type(envelope["schema_version"]) is not int or envelope["schema_version"] != SCHEMA_VERSION
+            or not isinstance(envelope["payload"], dict)):
+        raise ValueError("invalid control message envelope")
+    payload = envelope["payload"]
+    try:
+        if envelope["kind"] == "robot_state":
+            measurement = payload.get("measurement")
+            if measurement is not None:
+                payload["measurement"] = RobotMeasurement(**measurement)
+            return RobotState(**payload)
+        if envelope["kind"] == "robot_command":
+            return RobotCommand(**payload)
+    except TypeError as exc:
+        raise ValueError("invalid control message fields") from exc
+    raise ValueError("unsupported control message kind")

@@ -601,7 +601,11 @@ def reach_submission_fixture(*, pitch=0.0):
     return adapter, controller, associated
 
 
-def test_reach_continues_through_step_27_and_later_x_direction_changes():
+@pytest.mark.parametrize(("budget", "first_change_mm", "min_y_advance_mm"), [
+    pytest.param(0.01 / (math.sqrt(3) * 8), (0.04131042, 0.13064907, 0.04708273), 1.0, id="previous-limit"),
+    pytest.param(0.01 / 8, (0.07467922, 0.62667944, 0.22583995), 2.5, id="norm-limit"),
+])
+def test_reach_continues_through_step_27_and_later_x_direction_changes(budget, first_change_mm, min_y_advance_mm):
     adapter, controller, associated = reach_submission_fixture()
     controller.status = "moving"
     measured = np.array([0.038409350286954656, 0.5910913892688617, 0.113703002212118])
@@ -609,8 +613,7 @@ def test_reach_continues_through_step_27_and_later_x_direction_changes():
     previous = np.array([0.03836329034883179, 0.592143913179513, 0.11448645306150022])
     step_26_mm = (-4.253590, 94.350582, 40.915006)
     step_27_mm = (6.335409, 95.430249, 34.794876)
-    budget = 0.01 / (math.sqrt(3) * 8)
-    assert math.dist(measured, commanded) > budget
+    assert math.dist(measured, commanded) == pytest.approx(0.00074292557)
     assert np.all(np.sign(step_26_mm) * (previous - commanded) > 0)
     adapter.target_world_m = tuple(previous)
     offline_limits = SimpleNamespace(max_step=0.002, contains=lambda _: True)
@@ -644,7 +647,7 @@ def test_reach_continues_through_step_27_and_later_x_direction_changes():
             assert np.sign(target[0] - commanded[0]) == np.sign(requested_mm[0])
             assert np.all(target[1:] > adapter.target_world_m[1:])
         if step == 27:
-            np.testing.assert_allclose((target - previous) * 1000, (0.04131042, 0.13064907, 0.04708273), atol=1e-8)
+            np.testing.assert_allclose((target - previous) * 1000, first_change_mm, atol=1e-8)
         sent = decode(controller.submit.call_args.args[0])
         hardware.check_translation(actual=measured_ee, commanded=commanded_ee,
                                    target=sent.target_ee_position_base_m, limits=offline_limits)
@@ -656,7 +659,7 @@ def test_reach_continues_through_step_27_and_later_x_direction_changes():
             travel = 0.5 * (target - commanded)
             commanded += travel
             measured += travel
-    assert (target[1] - previous[1]) * 1000 > 1.0
+    assert (target[1] - previous[1]) * 1000 > min_y_advance_mm
 
 
 def test_reach_gripper_only_step_does_not_replace_the_arm_target():
@@ -820,7 +823,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
             return
         assert first_receipt["accepted"] and first_receipt["target_rate_limited"]
         assert first_receipt["motion_completion"] == "not_reported"
-        increment = 0.005 / (math.sqrt(3) * 8)
+        increment = 0.005 / 8 if end == "reach_wait" else 0.005 / (math.sqrt(3) * 8)
         assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
         wait(lambda: commands or None)
         if end == "reach_wait":

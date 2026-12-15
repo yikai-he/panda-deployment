@@ -62,6 +62,14 @@ class ActionAdapter:
         self.target_world_m: XYZ | None = None
         self.held_ee_quaternion: Quaternion | None = None
 
+    def tcp_position_base(self, ee_position: XYZ, ee_quaternion: Quaternion) -> XYZ | None:
+        if self.tcp_offset_in_ee is None:
+            return None
+        tcp = np.asarray(ee_position) + rotation_matrix_xyzw(ee_quaternion) @ self.tcp_offset_in_ee
+        if not np.isfinite(tcp).all():
+            raise ValueError("measured TCP must be finite")
+        return tuple(tcp.tolist())
+
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
                 max_increment_m=None) -> Candidate:
@@ -75,11 +83,7 @@ class ActionAdapter:
                 raise ValueError("a valid robot measurement is required")
             actual_ee = measurement.ee_position_base_m
             desired_orientation = desired_orientation or measurement.ee_quaternion_base_xyzw
-            if self.tcp_offset_in_ee is not None:
-                R = rotation_matrix_xyzw(measurement.ee_quaternion_base_xyzw)
-                actual_tcp = tuple((np.asarray(actual_ee) + R @ self.tcp_offset_in_ee).tolist())
-                if not np.isfinite(actual_tcp).all():
-                    raise ValueError("measured TCP must be finite")
+            actual_tcp = self.tcp_position_base(actual_ee, measurement.ee_quaternion_base_xyzw)
         measured_reference = self.control.reference == "measured"
         seed = None if measured_reference else self.target_world_m
         if seed is None:

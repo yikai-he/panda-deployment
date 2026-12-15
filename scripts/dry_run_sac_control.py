@@ -8,7 +8,6 @@ import json
 import math
 import sys
 from contextlib import nullcontext
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -130,7 +129,7 @@ def apply_tick(tick, adapter, timeline, max_state_age_ns):
                 else:
                     adapter.accept(candidate)
                     timeline["last_state_sequence"] = state_sequence
-                    row.update(asdict(candidate))
+                    row.update(candidate.preview_fields())
                     row.update(actual_ee_base_m=pose[:3],
                                observed_tcp_or_proxy_world_m=tcp_world.tolist(),
                                tracking_reference=state.get("tcp_reference", "unverified_tcp"),

@@ -601,46 +601,22 @@ def reach_submission_fixture(*, pitch=0.0):
     return adapter, controller, associated
 
 
-@pytest.mark.parametrize(("action", "previous_delta"), [
-    ((0.97, 0.86, 0.97, 0), (0, -0.0015, 0)),
-    ((0.97, -0.86, 0.97, 0), (0, 0.0015, 0)),
-])
-def test_reach_does_not_keep_tracking_an_opposing_target_it_cannot_replace(action, previous_delta):
+def test_reach_continues_through_step_27_and_later_x_direction_changes():
     adapter, controller, associated = reach_submission_fixture()
     controller.status = "moving"
-    measured = (0.03720713, 0.58438154, 0.10938079)
-    previous = tuple(value + delta for value, delta in zip(measured, previous_delta))
-    adapter.target_world_m = previous
-    request = ActionPreview(controller.session_id, 2, uuid.uuid4().hex, action,
-                            execute_xyz=True, task=True, policy_task=REACH_TASK)
-    recent = [(request.state_sequence, time.monotonic_ns(), associated)]
+    measured = np.array([0.038409350286954656, 0.5910913892688617, 0.113703002212118])
+    commanded = np.array([0.03839581179196679, 0.5916272084988848, 0.11421744644262417])
+    previous = np.array([0.03836329034883179, 0.592143913179513, 0.11448645306150022])
+    step_26_mm = (-4.253590, 94.350582, 40.915006)
+    step_27_mm = (6.335409, 95.430249, 34.794876)
     budget = 0.01 / (math.sqrt(3) * 8)
-    reply, candidate = hardware.submit_xyz_action(controller, adapter, request, recent, 1, lambda: False,
-                                                   max_increment_m=budget)
-    assert candidate is None and not reply["accepted"] and not reply["arm_submitted"]
-    assert reply["rejection_reason"] == "reach_target_direction_infeasible"
-    assert reply["submission_tcp_world_m"] == pytest.approx(measured)
-    assert reply["target_tcp_world_m"] is None
-    assert adapter.target_world_m == previous
-    controller.submit.assert_not_called()
-
-
-def test_reach_continues_from_the_fifth_step_tracking_gap():
-    adapter, controller, associated = reach_submission_fixture()
-    controller.status = "moving"
-    measured = np.array([0.03816051447622034, 0.583699774935837, 0.11103009464578036])
-    commanded = np.array([0.03821845742422492, 0.5842246113823223, 0.11152448140339029])
-    requested = np.array([0.009181138873100281, 0.09295057654380799, 0.03135017156600952])
-    action = (requested / 0.1).tolist() + [0]
-    budget = 0.01 / (math.sqrt(3) * 8)
-    # The old guard required the new target to get past the commanded TCP,
-    # which was already outside the measured-relative radius.
     assert math.dist(measured, commanded) > budget
-    initial_y = commanded[1]
-    adapter.target_world_m = tuple(commanded)  # Previous target is absent from the sample.
+    assert np.all(np.sign(step_26_mm) * (previous - commanded) > 0)
+    adapter.target_world_m = tuple(previous)
     offline_limits = SimpleNamespace(max_step=0.002, contains=lambda _: True)
-    replace_motion = []
-    for step in range(5, 11):
+    actions_mm = (step_27_mm, (-8, 95, 35), (-8, 95, 35), (7, 95, 35), (7, 95, 35), (-5, 95, 35))
+    for step, requested_mm in enumerate(actions_mm, start=27):
+        action = (np.asarray(requested_mm) / 100).tolist() + [0]
         measured_ee = hardware.transform_point(adapter.base_from_world, measured) + (0, 0, 0.099)
         commanded_ee = hardware.transform_point(adapter.base_from_world, commanded) + (0, 0, 0.099)
         controller.measurement = replace(associated, ee_position_base_m=measured_ee.tolist(),
@@ -653,25 +629,34 @@ def test_reach_continues_from_the_fifth_step_tracking_gap():
         recent = [(step, time.monotonic_ns(), associated)]
         reply, candidate = hardware.submit_xyz_action(controller, adapter, request, recent, 1, lambda: False,
                                                        max_increment_m=budget)
-        assert reply["accepted"] and reply["target_rate_limited"]
-        replace_motion.append(reply["arm_submitted"])
+        assert reply["accepted"] and reply["target_rate_limited"], reply
+        assert reply["submission_tcp_world_m"] == pytest.approx(measured)
+        assert reply["commanded_tcp_world_m"] == pytest.approx(commanded)
+        assert reply["unadjusted_target_tcp_world_m"] == pytest.approx(measured + np.asarray(requested_mm) / 1000)
         target = np.asarray(reply["target_tcp_world_m"])
-        assert np.all(target >= measured - 1e-12) and np.all(target >= commanded - 1e-12)
-        assert math.dist(target, commanded) <= budget + 1e-12
         assert math.dist(target, adapter.target_world_m) <= budget + 1e-12
-        assert np.all(target >= adapter.target_world_m)
-        assert math.dist(target, measured) < offline_limits.max_step
+        if step == 28:
+            assert not reply["arm_submitted"]
+            np.testing.assert_array_equal(target, adapter.target_world_m)
+        else:
+            assert reply["arm_submitted"]
+            assert math.dist(target, commanded) <= budget + 1e-12
+            assert np.sign(target[0] - commanded[0]) == np.sign(requested_mm[0])
+            assert np.all(target[1:] > adapter.target_world_m[1:])
+        if step == 27:
+            np.testing.assert_allclose((target - previous) * 1000, (0.04131042, 0.13064907, 0.04708273), atol=1e-8)
         sent = decode(controller.submit.call_args.args[0])
         hardware.check_translation(actual=measured_ee, commanded=commanded_ee,
                                    target=sent.target_ee_position_base_m, limits=offline_limits)
         assert controller.submit.call_args.kwargs["advance"] == reply["arm_submitted"]
         adapter.accept(candidate)
-        if step != 5:  # Pause the planner for one decision, then let it cover half its remaining travel each tick.
+        if step == 27:
+            commanded[1] -= 0.00001  # A 10 µm planner retreat temporarily uses up the replacement budget.
+        else:
             travel = 0.5 * (target - commanded)
             commanded += travel
             measured += travel
-    assert replace_motion == [True, False, True, True, True, True]
-    assert (target[1] - initial_y) * 1000 > 2.0
+    assert (target[1] - previous[1]) * 1000 > 1.0
 
 
 def test_reach_gripper_only_step_does_not_replace_the_arm_target():
@@ -785,9 +770,9 @@ def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reas
 
 @pytest.mark.parametrize(("setup", "end"), [
     ("task", "budget"), ("task", "local_stop"), ("task", "stale_actions"), ("task", "gripper_fault"),
-    ("task", "unconfirmed_stop"), ("task", "sdk_refusal"), ("reach-task", "reach_reversal"),
+    ("task", "unconfirmed_stop"), ("task", "sdk_refusal"), ("reach-task", "reach_wait"),
 ], indirect=["setup"])
-def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch, caplog):
+def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch):
     ros, robot, initial = setup
     ros.get_name = lambda: "/synthetic_controller"
     ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
@@ -825,7 +810,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
                                       and state.measurement.joint_velocities_rad_s[2] == 0.006))
         first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
-                              execute_xyz=True, task=True, policy_task=REACH_TASK if end == "reach_reversal" else None)
+                              execute_xyz=True, task=True, policy_task=REACH_TASK if end == "reach_wait" else None)
         first_receipt = publish_action_request(ros, first)
         if end == "sdk_refusal":
             assert not first_receipt["accepted"] and first_receipt["rejection_reason"] == "backend_apply_failed"
@@ -838,25 +823,23 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         increment = 0.005 / (math.sqrt(3) * 8)
         assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
         wait(lambda: commands or None)
-        if end == "reach_reversal":
-            # The replacement requests negative policy-world Y. Reaching the
-            # commanded side of that axis would exceed the previous-target cap.
+        if end == "reach_wait":
+            # The previous target is already more than one budget from the planner.
             robot.commanded_offset = -increment / 2
         moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
                                       and state.measurement.robot_mode == "Move"))
-        next_action = [1, -0.25, 1, 1] if end == "reach_reversal" else [0, 1, 0, 1]
+        next_action = [1, -0.25, 1, 1] if end == "reach_wait" else [0, 1, 0, 1]
         second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=next_action)
         receipt = publish_action_request(ros, second)
-        if end == "reach_reversal":
-            assert receipt["rejection_reason"] == "reach_target_direction_infeasible"
-            assert not receipt["accepted"] and not receipt["arm_submitted"]
-            assert receipt["target_tcp_world_m"] is None
+        if end == "reach_wait":
+            assert receipt["accepted"] and not receipt["arm_submitted"], receipt
+            assert receipt["target_tcp_world_m"] == first_receipt["target_tcp_world_m"]
             assert receipt["unadjusted_target_tcp_world_m"][1] < receipt["commanded_tcp_world_m"][1]
             assert receipt["requested_xyz_m"] == pytest.approx((0.1, -0.025, 0.1))
-            result = matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
-            assert result.reason == "task_action_rejected"
+            xyz_access("--stop")
+            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
+            assert result.reason == "stop_requested"
             assert robot.controlled_stops == 1 and len(robot.moves) == 1 and robot.target is None
-            assert "Reach action refused:" in caplog.text and second.request_id in caplog.text
             return
         assert receipt["accepted"] and receipt["task_steps_remaining"] == int(steps) - 2
         assert 0 < receipt["action_update_hz"] <= 8

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass
 
 import numpy as np
 
@@ -46,6 +46,12 @@ class Candidate:
     candidate_ee_quaternion_base_xyzw: Quaternion | None
     execution_disabled: bool = True
     target_rate_limited: bool = False
+    desired_target_world_m: XYZ | None = None
+
+    def preview_fields(self):
+        fields = asdict(self)
+        del fields["desired_target_world_m"]
+        return fields
 
 
 class ActionAdapter:
@@ -83,46 +89,27 @@ class ActionAdapter:
             raise ValueError("candidate target must be finite")
         return tuple(target_base.tolist()), ee_target
 
-    def guard_reach_target(self, candidate, measured_tcp, commanded_tcp, max_increment_m):
-        """Progress toward the measured-relative goal with a bounded planner lead."""
-        measured = np.asarray(measured_tcp)
-        commanded = np.asarray(commanded_tcp)
-        direction = np.sign(candidate.delta_policy_world_m)
-        desired = np.asarray(candidate.accumulated_target_world_m)
-
-        def follows_action(target):
-            return (np.all(direction * (target - measured) >= -TARGET_ROUNDOFF_M)
-                    and np.all(direction * (target - commanded) >= -TARGET_ROUNDOFF_M))
-
-        if max_increment_m is None:
-            if not follows_action(desired):
-                raise ValueError(REACH_TARGET_INFEASIBLE)
-            return candidate
-
-        previous = None if self.target_world_m is None else np.asarray(self.target_world_m)
-        keep_previous = previous is not None and follows_action(previous)
-        pending = 0.0 if previous is None else np.linalg.norm(previous - commanded)
-        if not keep_previous and pending > max_increment_m + TARGET_ROUNDOFF_M:
-            raise ValueError(REACH_TARGET_INFEASIBLE)
-        reference = previous if keep_previous else commanded
-        # Spend only the budget left after the planner's outstanding target
-        # travel. Measured tracking error is checked by the hardware guards.
-        available = max(0.0, max_increment_m - pending)
-        increment = direction * np.maximum(0.0, direction * (desired - reference))
+    def _reach_stream_target(self, desired, delta, commanded, budget):
+        previous = (np.clip(commanded, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
+                    if self.target_world_m is None else np.asarray(self.target_world_m))
+        # Keep pending travel on compatible axes. A zero action leaves that axis alone.
+        goal = np.where(delta != 0, desired, previous)
+        reference = np.clip(previous, np.minimum(commanded, goal), np.maximum(commanded, goal))
+        # One allowance bounds both the planner lead and the change to its last target.
+        available = budget - max(np.linalg.norm(reference - commanded), np.linalg.norm(reference - previous))
+        if available < 0:
+            if self.target_world_m is None:
+                raise ValueError("commanded TCP cannot reach the training target bounds within the step budget")
+            return previous, True  # Let the supervised motion catch up before replacing it.
+        increment = goal - reference
         distance = np.linalg.norm(increment)
-        limited = distance > available
-        target_world = reference + (increment * (available / distance) if limited else increment)
-        if (not follows_action(target_world)
-                or np.any(target_world < TRAINING_TARGET_MIN_M) or np.any(target_world > TRAINING_TARGET_MAX_M)):
-            raise ValueError(REACH_TARGET_INFEASIBLE)
-        target_base, ee_target = self._target_poses(target_world, candidate.candidate_ee_quaternion_base_xyzw)
-        return replace(candidate, accumulated_target_world_m=tuple(target_world.tolist()),
-                       candidate_target_base_m=target_base, candidate_ee_target_base_m=ee_target,
-                       target_rate_limited=bool(limited))
+        if distance <= available:
+            return goal, False
+        return reference + increment * (available / distance), True
 
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
-                max_increment_m=None) -> Candidate:
+                max_increment_m=None, commanded_tcp_world_m=None) -> Candidate:
         raw = action_vector(action)
         actual_ee = actual_tcp = None
         desired_orientation = self.held_ee_quaternion
@@ -145,19 +132,22 @@ class ActionAdapter:
             if require_seed_in_bounds and (np.any(seed < TRAINING_TARGET_MIN_M) or np.any(seed > TRAINING_TARGET_MAX_M)):
                 raise ValueError("measured TCP is outside the training target bounds")
         delta = raw[:3] * self.control.xyz_scale_m
-        length = np.linalg.norm(delta)
-        rate_limited = max_increment_m is not None and length > max_increment_m
-        increment = delta * (max_increment_m / length) if rate_limited else delta
-        integrated = seed + increment
+        reach_execution = measured_reference and commanded_tcp_world_m is not None
+        rate_limited = False
+        if max_increment_m is not None and not reach_execution:
+            length = np.linalg.norm(delta)
+            rate_limited = length > max_increment_m
+        integrated = seed + (delta * (max_increment_m / length) if rate_limited else delta)
         target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
         training_clipped = bool(np.any(integrated != target_world))
-        if measured_reference and self.target_world_m is not None and max_increment_m is not None:
-            # Measured rebasing must also preserve the cap on changes to the issued target.
-            shift = target_world - self.target_world_m
-            distance = np.linalg.norm(shift)
-            if distance > max_increment_m:
-                target_world = self.target_world_m + shift * (max_increment_m / distance)
-                rate_limited = True
+        desired_target = None
+        if reach_execution:
+            desired_target = tuple(target_world.tolist())
+            commanded = np.asarray(commanded_tcp_world_m)
+            if max_increment_m is not None:
+                target_world, rate_limited = self._reach_stream_target(target_world, delta, commanded, max_increment_m)
+            elif np.any(np.sign(delta) * (target_world - commanded) < -TARGET_ROUNDOFF_M):
+                raise ValueError(REACH_TARGET_INFEASIBLE)
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")
         target_base, ee_target = self._target_poses(target_world, desired_orientation)
@@ -165,7 +155,7 @@ class ActionAdapter:
         driver = 0.41 * (1 + gripper) if self.policy_task == PUSH_TASK else None
         return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), target_base,
                          gripper, driver, robotiq_rpr(gripper), training_clipped, actual_ee, actual_tcp, ee_target,
-                         desired_orientation, target_rate_limited=bool(rate_limited))
+                         desired_orientation, target_rate_limited=bool(rate_limited), desired_target_world_m=desired_target)
 
     def accept(self, candidate: Candidate) -> None:
         self.target_world_m = candidate.accumulated_target_world_m

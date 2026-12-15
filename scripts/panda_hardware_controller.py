@@ -472,7 +472,7 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
                     max_increment = controller.limits.task_target_speed_m_s / adapter.control.policy_hz if reach else None
                     candidate = adapter.preview(request.action, measurement=measurement, max_increment_m=max_increment,
                                                 require_seed_in_bounds=reach, allow_stationary=reach)
-                    result.update(asdict(candidate))
+                    result.update(candidate.preview_fields())
                     if reach:
                         result.update(policy_task=adapter.policy_task, policy_hz=adapter.control.policy_hz)
                     if candidate.candidate_ee_target_base_m is None:
@@ -527,7 +527,6 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                 observation = anchor[1]
                 tcp_poses = {
                     "observation_tcp_world_m": (observation.ee_position_base_m, observation.ee_quaternion_base_xyzw),
-                    "submission_tcp_world_m": (measurement.ee_position_base_m, measurement.ee_quaternion_base_xyzw),
                     "commanded_tcp_world_m": commanded_pose(controller.raw),
                 }
                 for field, pose in tcp_poses.items():
@@ -535,19 +534,20 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                     if tcp_base is None:
                         raise ValueError("EE-to-TCP offset is required for Reach execution")
                     reply[field] = transform_point(adapter.world_from_base, tcp_base).tolist()
-                reply["requested_xyz_m"] = tuple(value * adapter.control.xyz_scale_m for value in request.action[:3])
             candidate = adapter.preview(request.action, measurement=measurement,
                                         commanded_orientation=measurement.commanded_ee_quaternion_base_xyzw,
                                         require_seed_in_bounds=True, allow_stationary=request.task,
-                                        max_increment_m=None if reach else max_increment_m)
+                                        max_increment_m=max_increment_m,
+                                        commanded_tcp_world_m=reply.get("commanded_tcp_world_m"))
             if reach:
-                reply["unadjusted_target_tcp_world_m"] = candidate.accumulated_target_world_m
-                candidate = adapter.guard_reach_target(candidate, reply["submission_tcp_world_m"],
-                                                       reply["commanded_tcp_world_m"], max_increment_m)
-                reply.update(target_tcp_world_m=candidate.accumulated_target_world_m,
+                reply.update(submission_tcp_world_m=transform_point(adapter.world_from_base,
+                                                                    candidate.actual_tcp_base_m).tolist(),
+                             requested_xyz_m=candidate.delta_policy_world_m,
+                             unadjusted_target_tcp_world_m=candidate.desired_target_world_m,
+                             target_tcp_world_m=candidate.accumulated_target_world_m,
                              target_rate_limited=candidate.target_rate_limited,
                              target_direction_adjusted=(candidate.accumulated_target_world_m
-                                                        != reply["unadjusted_target_tcp_world_m"]))
+                                                        != candidate.desired_target_world_m))
             advance = move_xyz and adapter.target_world_m != candidate.accumulated_target_world_m
             target = candidate.candidate_ee_target_base_m
             command = RobotCommand(controller.session_id, request.state_sequence, anchor[1].timestamp_ns, COMMAND_TTL_NS,

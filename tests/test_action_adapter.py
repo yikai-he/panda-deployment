@@ -1,4 +1,5 @@
 import json
+import math
 
 import numpy as np
 import pytest
@@ -41,15 +42,15 @@ def test_reach_updates_stay_within_the_commanded_and_previous_budgets(sign):
     previous = measured + [-0.0006, 0, 0]
     adapter.target_world_m = tuple(previous)
     budget = 0.001
-    proposal = adapter.preview([1, sign * 0.2, 0, -0.5], seed_tcp_world_m=measured)
-    target = adapter.guard_reach_target(proposal, measured, commanded, budget)
+    target = adapter.preview([1, sign * 0.2, 0, -0.5], seed_tcp_world_m=measured,
+                             commanded_tcp_world_m=commanded, max_increment_m=budget)
     delta = np.asarray(target.accumulated_target_world_m) - commanded
     assert delta[0] > 0 and sign * delta[1] > 0
-    assert delta[2] == 0
+    assert target.accumulated_target_world_m[2] == previous[2]
     assert np.linalg.norm(delta) <= budget + 1e-12
     assert np.linalg.norm(np.asarray(target.accumulated_target_world_m) - previous) <= budget + 1e-12
-    assert target.candidate_robotiq_rpr == proposal.candidate_robotiq_rpr
-    assert target.delta_policy_world_m == proposal.delta_policy_world_m
+    assert target.candidate_robotiq_rpr == 64
+    assert target.delta_policy_world_m == pytest.approx((0.1, sign * 0.02, 0))
     assert adapter.target_world_m == tuple(previous)
 
 
@@ -58,8 +59,8 @@ def test_reach_advances_other_axes_when_one_axis_is_at_the_training_limit():
     measured = np.array([0.49975, 0.6, 0.2])
     commanded = np.array([0.5, 0.60055, 0.2])
     budget = 0.0007
-    proposal = adapter.preview([1, 0.5, 0, 0], seed_tcp_world_m=measured)
-    candidate = adapter.guard_reach_target(proposal, measured, commanded, budget)
+    candidate = adapter.preview([1, 0.5, 0, 0], seed_tcp_world_m=measured,
+                                commanded_tcp_world_m=commanded, max_increment_m=budget)
     target = np.asarray(candidate.accumulated_target_world_m)
     assert target[0] == commanded[0]
     assert target[1] > commanded[1] + 1e-6
@@ -67,17 +68,18 @@ def test_reach_advances_other_axes_when_one_axis_is_at_the_training_limit():
     assert np.linalg.norm(target - commanded) <= budget + 1e-12
 
 
-def test_reach_holds_an_axis_when_the_commanded_pose_is_already_past_the_desired_target():
+def test_reach_target_stays_between_the_planner_and_native_endpoint_on_an_overshot_axis():
     adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
     measured = np.array([0.1, 0.6, 0.2])
     commanded = measured + [0, 0.0002, 0]
     budget = 0.001
-    proposal = adapter.preview([1, 0.001, 0, 0], seed_tcp_world_m=measured)
-    target = adapter.guard_reach_target(proposal, measured, commanded, budget)
-    assert target.accumulated_target_world_m == pytest.approx((0.101, commanded[1], measured[2]))
+    target = adapter.preview([1, 0.001, 0, 0], seed_tcp_world_m=measured,
+                             commanded_tcp_world_m=commanded, max_increment_m=budget)
+    assert measured[1] + 0.0001 <= target.accumulated_target_world_m[1] < commanded[1]
+    assert target.accumulated_target_world_m[0] > commanded[0]
 
 
-def test_reach_action_rebases_on_measured_pad_midpoint_and_preserves_increment_limit():
+def test_reach_preview_rebases_on_measured_pad_midpoint_and_caps_displacement():
     world_from_base = np.array([[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]])
     ee_from_tcp = np.eye(4)
     ee_from_tcp[2, 3] = -0.10
@@ -98,7 +100,8 @@ def test_reach_action_rebases_on_measured_pad_midpoint_and_preserves_increment_l
     budget = 0.005
     capped = adapter.preview(action, measurement=second, max_increment_m=budget)
     assert capped.target_rate_limited
-    assert np.linalg.norm(np.subtract(capped.accumulated_target_world_m, proposed.accumulated_target_world_m)) == pytest.approx(budget)
+    measured = (-0.08, 0.68, 0.2)
+    assert math.dist(capped.accumulated_target_world_m, measured) == pytest.approx(budget)
     clipped = adapter.preview([1, 1, 1, -1], seed_tcp_world_m=(0.49, 0.96, 0.45))
     assert clipped.training_target_clipped and clipped.candidate_robotiq_rpr == 0
     assert clipped.accumulated_target_world_m == pytest.approx((0.5, 1, 0.5))

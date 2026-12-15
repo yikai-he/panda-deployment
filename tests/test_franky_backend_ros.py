@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from xml.etree import ElementTree
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from panda_deployment.control_protocol import (
@@ -537,7 +538,7 @@ def test_reach_live_log_preview_preserves_policy_label(setup, tmp_path, monkeypa
 
 @pytest.mark.parametrize("action", [(0.97, 0.86, 0.97, 0), (0.97, -0.86, 0.97, 0)])
 def test_reach_submission_uses_latest_tcp_and_preserves_observation_checks(action):
-    pitch = 0.01
+    pitch = 0.001
     adapter, controller, associated = reach_submission_fixture(pitch=pitch)
     request = ActionPreview(controller.session_id, 2, uuid.uuid4().hex, action,
                             execute_xyz=True, task=True, policy_task=REACH_TASK)
@@ -598,12 +599,12 @@ def reach_submission_fixture(*, pitch=0.0):
     return adapter, controller, associated
 
 
-@pytest.mark.parametrize(("action", "previous_delta", "reason"), [
-    ((0.97, 0.86, 0.97, 0), (0, -0.0015, 0), "reach_target_reverses_action"),
-    ((0.97, -0.86, 0.97, 0), (0, 0.0015, 0), "reach_target_reverses_action"),
-    ((1, 0, 0, 0), (0.0015, 0, 0), "reach_target_exceeds_measured_increment"),
+@pytest.mark.parametrize(("action", "previous_delta"), [
+    ((0.97, 0.86, 0.97, 0), (0, -0.0015, 0)),
+    ((0.97, -0.86, 0.97, 0), (0, 0.0015, 0)),
+    ((1, 0, 0, 0), (0.0015, 0, 0)),
 ])
-def test_reach_refuses_invalid_final_target_after_previous_target_cap(action, previous_delta, reason):
+def test_reach_refuses_when_no_directional_target_fits_both_caps(action, previous_delta):
     adapter, controller, associated = reach_submission_fixture()
     controller.status = "moving"
     measured = (0.03720713, 0.58438154, 0.10938079)
@@ -616,15 +617,72 @@ def test_reach_refuses_invalid_final_target_after_previous_target_cap(action, pr
     reply, candidate = hardware.submit_xyz_action(controller, adapter, request, recent, 1, lambda: False,
                                                    max_increment_m=budget)
     assert candidate is None and not reply["accepted"] and not reply["arm_submitted"]
-    assert reply["rejection_reason"] == reason and reply["target_rate_limited"]
+    assert reply["rejection_reason"] == "reach_target_direction_infeasible" and reply["target_rate_limited"]
     assert reply["submission_tcp_world_m"] == pytest.approx(measured)
-    assert math.dist(reply["target_tcp_world_m"], previous) == pytest.approx(budget)
-    if reason == "reach_target_reverses_action":
-        assert action[1] * (reply["target_tcp_world_m"][1] - measured[1]) < 0
-    else:
-        assert math.dist(reply["target_tcp_world_m"], measured) > budget
+    assert math.dist(reply["unadjusted_target_tcp_world_m"], previous) == pytest.approx(budget)
+    assert reply["target_tcp_world_m"] is None
     assert adapter.target_world_m == previous
     controller.submit.assert_not_called()
+
+
+def test_reach_corrects_commanded_reversals_in_reconstructed_ten_step_trace():
+    adapter, controller, associated = reach_submission_fixture()
+    controller.status = "moving"
+    initial = np.array([0.03720713, 0.58378154, 0.10878079])
+    reported_measured_mm = np.array([0.425, 0.428, 0.397])
+    reported_commanded_mm = np.array([0.368, -0.048, -0.024])
+    commanded_lead = (reported_measured_mm - reported_commanded_mm) / 1000
+    net = np.array([1.833, -0.139, -0.053]) / 1000
+    action = (reported_measured_mm / max(reported_measured_mm)).tolist() + [0]
+    budget = 0.01 / (math.sqrt(3) * 8)
+    # The trace supplied means and the net displacement. Interpolate the
+    # measured path and reconstruct a commanded lead from the two means.
+    before = []
+    for step, measured in enumerate(np.linspace(initial, initial + net, 10), 2):
+        commanded = measured + commanded_lead
+        measured_ee = hardware.transform_point(adapter.base_from_world, measured) + (0, 0, 0.099)
+        commanded_ee = hardware.transform_point(adapter.base_from_world, commanded) + (0, 0, 0.099)
+        controller.measurement = replace(associated, ee_position_base_m=measured_ee.tolist(),
+                                         commanded_ee_quaternion_base_xyzw=(0, 0, 0, 1))
+        pose = np.eye(4)
+        pose[:3, 3] = commanded_ee
+        controller.raw.O_T_EE_c = pose.ravel(order="F").tolist()
+        request = ActionPreview(controller.session_id, step, uuid.uuid4().hex, action,
+                                execute_xyz=True, task=True, policy_task=REACH_TASK)
+        recent = [(step, time.monotonic_ns(), associated)]
+        reply, candidate = hardware.submit_xyz_action(controller, adapter, request, recent, 1, lambda: False,
+                                                       max_increment_m=budget)
+        proposed = np.asarray(reply["unadjusted_target_tcp_world_m"])
+        before.append((proposed - measured, proposed - commanded))
+        assert np.all(proposed[1:] < commanded[1:])
+        assert reply["accepted"] and reply["arm_submitted"] and reply["target_direction_adjusted"]
+        target = np.asarray(reply["target_tcp_world_m"])
+        assert np.all(target > measured) and np.all(target > commanded + 1e-6)
+        assert math.dist(target, measured) <= budget + 1e-12
+        if adapter.target_world_m is not None:
+            assert math.dist(target, adapter.target_world_m) <= budget + 1e-12
+        sent = decode(controller.submit.call_args.args[0])
+        target_tcp = adapter.tcp_position_base(sent.target_ee_position_base_m, sent.target_ee_quaternion_base_xyzw)
+        assert hardware.transform_point(adapter.world_from_base, target_tcp) == pytest.approx(target)
+        adapter.accept(candidate)
+    assert np.round(np.mean(before, axis=0) * 1000, 3) == pytest.approx(
+        np.stack([reported_measured_mm, reported_commanded_mm]))
+
+
+def test_reach_gripper_only_step_does_not_replace_the_arm_target():
+    adapter, controller, associated = reach_submission_fixture()
+    controller.status = "moving"
+    previous = (0.03720713, 0.58458154, 0.10938079)
+    adapter.target_world_m = previous
+    request = ActionPreview(controller.session_id, 2, uuid.uuid4().hex, [0, 0, 0, 1],
+                            execute_xyz=True, task=True, policy_task=REACH_TASK)
+    recent = [(request.state_sequence, time.monotonic_ns(), associated)]
+    reply, candidate = hardware.submit_xyz_action(controller, adapter, request, recent, 1, lambda: False,
+                                                   max_increment_m=0.01 / (math.sqrt(3) * 8))
+    assert reply["accepted"] and not reply["arm_submitted"]
+    assert not controller.submit.call_args.kwargs["advance"]
+    assert candidate.candidate_robotiq_rpr == 255
+    assert adapter.target_world_m == previous
 
 
 @pytest.mark.parametrize("setup", ["xyz"], indirect=True)
@@ -775,15 +833,20 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         increment = 0.005 / (math.sqrt(3) * 8)
         assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
         wait(lambda: commands or None)
+        if end == "reach_reversal":
+            # The replacement requests negative policy-world Y. Reaching the
+            # commanded side of that axis would exceed the previous-target cap.
+            robot.commanded_offset = -increment / 2
         moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
                                       and state.measurement.robot_mode == "Move"))
         next_action = [1, -0.25, 1, 1] if end == "reach_reversal" else [0, 1, 0, 1]
         second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=next_action)
         receipt = publish_action_request(ros, second)
         if end == "reach_reversal":
-            assert receipt["rejection_reason"] == "reach_target_reverses_action"
+            assert receipt["rejection_reason"] == "reach_target_direction_infeasible"
             assert not receipt["accepted"] and not receipt["arm_submitted"]
-            assert receipt["target_tcp_world_m"][1] > receipt["submission_tcp_world_m"][1]
+            assert receipt["target_tcp_world_m"] is None
+            assert receipt["unadjusted_target_tcp_world_m"][1] > receipt["commanded_tcp_world_m"][1]
             assert receipt["requested_xyz_m"] == pytest.approx((0.1, -0.025, 0.1))
             result = matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
             assert result.reason == "task_action_rejected"

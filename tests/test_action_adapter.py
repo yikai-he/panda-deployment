@@ -33,6 +33,51 @@ def test_target_accumulates_and_transforms_from_policy_world_to_base():
     assert adapter.preview([0, 0, 0, 0], seed_tcp_world_m=(0, 0.6, 0.2)).accumulated_target_world_m == (0, 0.6, 0.2)
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_reach_repairs_direction_within_the_previous_and_measured_caps(sign):
+    adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
+    measured = np.array([0.1, 0.6, 0.2])
+    commanded = measured + [0, sign * 0.0007, 0.0003]
+    previous = measured + [-0.0006, 0, 0]
+    adapter.target_world_m = tuple(previous)
+    budget = 0.001
+    proposal = adapter.preview([1, sign * 0.2, 0, -0.5], seed_tcp_world_m=measured, max_increment_m=budget)
+    assert sign * (proposal.accumulated_target_world_m[1] - commanded[1]) < 0
+    target = adapter.guard_reach_target(proposal, measured, commanded, budget)
+    delta = np.asarray(target.accumulated_target_world_m) - measured
+    assert delta[0] > 1e-6 and sign * delta[1] > 0.0007 + 1e-6
+    assert delta[2] == 0
+    assert np.linalg.norm(delta) <= budget
+    assert np.linalg.norm(np.asarray(target.accumulated_target_world_m) - previous) <= budget
+    assert target.candidate_robotiq_rpr == proposal.candidate_robotiq_rpr
+    assert target.delta_policy_world_m == proposal.delta_policy_world_m
+    assert adapter.target_world_m == tuple(previous)
+
+
+def test_reach_advances_other_axes_when_one_axis_is_at_the_training_limit():
+    adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
+    measured = np.array([0.49975, 0.6, 0.2])
+    commanded = np.array([0.5, 0.60055, 0.2])
+    budget = 0.0007
+    proposal = adapter.preview([1, 0.5, 0, 0], seed_tcp_world_m=measured, max_increment_m=budget)
+    candidate = adapter.guard_reach_target(proposal, measured, commanded, budget)
+    target = np.asarray(candidate.accumulated_target_world_m)
+    assert target[0] == commanded[0]
+    assert target[1] > commanded[1] + 1e-6
+    assert target[2] == measured[2]
+    assert np.linalg.norm(target - measured) <= budget
+
+
+def test_reach_refuses_to_amplify_a_component_to_catch_commanded_tcp():
+    adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
+    measured = np.array([0.1, 0.6, 0.2])
+    commanded = measured + [0, 0.0002, 0]
+    budget = 0.001
+    proposal = adapter.preview([1, 0.001, 0, 0], seed_tcp_world_m=measured, max_increment_m=budget)
+    with pytest.raises(ValueError, match="reach_target_direction_infeasible"):
+        adapter.guard_reach_target(proposal, measured, commanded, budget)
+
+
 def test_reach_action_rebases_on_measured_pad_midpoint_and_preserves_increment_limit():
     world_from_base = np.array([[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]])
     ee_from_tcp = np.eye(4)

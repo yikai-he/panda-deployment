@@ -2,13 +2,92 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .control_protocol import PERIOD_NS, PUSH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
 from .policy import TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
+
+
+REACH_TARGET_INFEASIBLE = "reach_target_direction_infeasible"
+TARGET_ROUNDOFF_M = 1e-12
+
+
+def _furthest_within_budget(point_at, center, budget):
+    """Find the last feasible point on a curve that starts inside the budget."""
+    low, high = 0.0, 1.0
+    result = point_at(low)
+    for _ in range(40):
+        middle = (low + high) / 2
+        point = point_at(middle)
+        if np.linalg.norm(point - center) <= budget:
+            low, result = middle, point
+        else:
+            high = middle
+    return result
+
+
+def _bounded_reach_target(preferred, previous, lower, upper, budget):
+    """Project into the direction box while respecting both target increment caps."""
+    if np.any(lower > upper):
+        raise ValueError(REACH_TARGET_INFEASIBLE)
+    nearest = np.clip(np.zeros(3), lower, upper)
+    if budget is not None and np.linalg.norm(nearest) > budget:
+        raise ValueError(REACH_TARGET_INFEASIBLE)
+
+    def project(point):
+        clipped = np.clip(point, lower, upper)
+        if budget is None or np.linalg.norm(clipped) <= budget:
+            return clipped
+        # With one norm cap, the constrained projection is the clipped
+        # projection of a point on the line from measured TCP to the input.
+        return _furthest_within_budget(lambda fraction: np.clip(fraction * point, lower, upper), 0, budget)
+
+    target = project(preferred)
+    if budget is None or previous is None or np.linalg.norm(target - previous) <= budget:
+        return target
+
+    if np.linalg.norm(np.clip(previous, lower, upper) - previous) > budget:
+        raise ValueError(REACH_TARGET_INFEASIBLE)
+    # The point closest to the previously issued target decides whether its
+    # budget intersects the box and measured budget at all.
+    closest = project(previous)
+    if np.linalg.norm(closest - previous) > budget:
+        raise ValueError(REACH_TARGET_INFEASIBLE)
+    # Both endpoints satisfy the direction box and measured budget. Moving
+    # along this segment preserves them while recovering the preferred target.
+    return _furthest_within_budget(lambda fraction: closest + fraction * (target - closest), previous, budget)
+
+
+def _advance_reach_axes(target, previous, lower, upper, requested, budget):
+    """Share progress across requested axes that can still advance."""
+    advancing_targets = [target]
+    for axis, direction in enumerate(np.sign(requested)):
+        if direction == 0:
+            continue
+        edge = lower if direction > 0 else upper
+        if abs(target[axis] - edge[axis]) > TARGET_ROUNDOFF_M:
+            continue
+        room = upper[axis] - lower[axis]
+        shift = min(room, budget) if budget is not None else room
+        tighter = edge.copy()
+        probe_lower, probe_upper = (tighter, upper) if direction > 0 else (lower, tighter)
+        # A temporary bound asks for progress on this axis while retaining
+        # every other bound. Back off when that much progress is infeasible.
+        while shift > TARGET_ROUNDOFF_M:
+            tighter[axis] = edge[axis] + direction * shift
+            try:
+                advanced = _bounded_reach_target(target, previous, probe_lower, probe_upper, budget)
+            except ValueError:
+                shift /= 2
+            else:
+                advancing_targets.append(advanced)
+                break
+    # All witnesses lie in the same convex feasible set. Their average
+    # advances every axis that advanced in any witness, within both caps.
+    return target if len(advancing_targets) == 1 else np.mean(advancing_targets, axis=0)
 
 
 def action_vector(value) -> np.ndarray:
@@ -70,11 +149,43 @@ class ActionAdapter:
             raise ValueError("measured TCP must be finite")
         return tuple(tcp.tolist())
 
+    def _target_poses(self, target_world, orientation):
+        target_base = transform_point(self.base_from_world, target_world)
+        ee_target = None
+        if self.tcp_offset_in_ee is not None and orientation is not None:
+            ee_target = tuple((target_base - rotation_matrix_xyzw(orientation) @ self.tcp_offset_in_ee).tolist())
+        if not np.isfinite(target_base).all() or (ee_target is not None and not np.isfinite(ee_target).all()):
+            raise ValueError("candidate target must be finite")
+        return tuple(target_base.tolist()), ee_target
+
+    def guard_reach_target(self, candidate, measured_tcp, commanded_tcp, max_increment_m):
+        """Constrain a measured-relative Reach proposal against the live commanded TCP."""
+        measured = np.asarray(measured_tcp)
+        requested = np.asarray(candidate.delta_policy_world_m)
+        commanded_offset = np.asarray(commanded_tcp) - measured
+        # Preserve the measured-reference action bounds, including zero axes.
+        lower = np.maximum(np.minimum(requested, 0), TRAINING_TARGET_MIN_M - measured)
+        upper = np.minimum(np.maximum(requested, 0), TRAINING_TARGET_MAX_M - measured)
+        lower = np.where(requested > 0, np.maximum(lower, commanded_offset), lower)
+        upper = np.where(requested < 0, np.minimum(upper, commanded_offset), upper)
+        previous = None if self.target_world_m is None else np.asarray(self.target_world_m) - measured
+        preferred = np.asarray(candidate.accumulated_target_world_m) - measured
+        guarded = _bounded_reach_target(preferred, previous, lower, upper, max_increment_m)
+        guarded = _advance_reach_axes(guarded, previous, lower, upper, requested, max_increment_m)
+        if np.array_equal(guarded, preferred):
+            return candidate
+        if np.linalg.norm(guarded) <= TARGET_ROUNDOFF_M:
+            raise ValueError(REACH_TARGET_INFEASIBLE)
+        target_world = measured + guarded
+        target_base, ee_target = self._target_poses(target_world, candidate.candidate_ee_quaternion_base_xyzw)
+        return replace(candidate, accumulated_target_world_m=tuple(target_world.tolist()),
+                       candidate_target_base_m=target_base, candidate_ee_target_base_m=ee_target)
+
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
                 max_increment_m=None) -> Candidate:
         raw = action_vector(action)
-        actual_ee = actual_tcp = ee_target = None
+        actual_ee = actual_tcp = None
         desired_orientation = self.held_ee_quaternion
         if desired_orientation is None and commanded_orientation is not None:
             desired_orientation = unit_quaternion(commanded_orientation, "commanded EE orientation")
@@ -110,14 +221,10 @@ class ActionAdapter:
                 rate_limited = True
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")
-        target_base = transform_point(self.base_from_world, target_world)
-        if self.tcp_offset_in_ee is not None and desired_orientation is not None:
-            ee_target = tuple((target_base - rotation_matrix_xyzw(desired_orientation) @ self.tcp_offset_in_ee).tolist())
-        if not np.isfinite(target_base).all() or (ee_target is not None and not np.isfinite(ee_target).all()):
-            raise ValueError("candidate target must be finite")
+        target_base, ee_target = self._target_poses(target_world, desired_orientation)
         gripper = float(raw[3])
         driver = 0.41 * (1 + gripper) if self.policy_task == PUSH_TASK else None
-        return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), tuple(target_base.tolist()),
+        return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), target_base,
                          gripper, driver, robotiq_rpr(gripper), training_clipped, actual_ee, actual_tcp, ee_target,
                          desired_orientation, target_rate_limited=bool(rate_limited))
 

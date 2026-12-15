@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from panda_deployment.action_adapter import REACH_TARGET_INFEASIBLE
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
@@ -60,8 +61,6 @@ XYZ_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}
 XYZ_HEARTBEAT_TIMEOUT_NS = 500_000_000
 TASK_HZ = 8.0
 GRIPPER_PERIOD_NS = 125_000_000
-REACH_TARGET_REVERSAL = "reach_target_reverses_action"
-REACH_TARGET_INCREMENT_EXCEEDED = "reach_target_exceeds_measured_increment"
 
 
 def check_ros_transport(environ=None, *, networked=False):
@@ -497,7 +496,8 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
     reach = adapter.policy_task == REACH_TASK
     if reach:
         reply.update(observation_tcp_world_m=None, submission_tcp_world_m=None, commanded_tcp_world_m=None,
-                     requested_xyz_m=None, target_tcp_world_m=None, arm_submitted=False)
+                     requested_xyz_m=None, unadjusted_target_tcp_world_m=None, target_tcp_world_m=None,
+                     target_direction_adjusted=False, arm_submitted=False)
     if request.session_id != controller.session_id:
         reply["rejection_reason"] = "controller_session_mismatch"
     elif (request.policy_task or PUSH_TASK) != adapter.policy_task:
@@ -541,16 +541,18 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                                         require_seed_in_bounds=True, allow_stationary=request.task,
                                         max_increment_m=max_increment_m)
             if reach:
-                reply.update(target_tcp_world_m=candidate.accumulated_target_world_m,
+                reply.update(unadjusted_target_tcp_world_m=candidate.accumulated_target_world_m,
                              target_rate_limited=candidate.target_rate_limited)
-                guarded_delta = tuple(target - measured for target, measured in zip(
-                    candidate.accumulated_target_world_m, reply["submission_tcp_world_m"]))
-                roundoff_m = 1e-12
-                if any((requested > 0 and delta < -roundoff_m) or (requested < 0 and delta > roundoff_m)
-                       for requested, delta in zip(candidate.delta_policy_world_m, guarded_delta)):
-                    raise ValueError(REACH_TARGET_REVERSAL)
-                if max_increment_m is not None and math.hypot(*guarded_delta) > max_increment_m + roundoff_m:
-                    raise ValueError(REACH_TARGET_INCREMENT_EXCEEDED)
+                if move_xyz:
+                    candidate = adapter.guard_reach_target(candidate, reply["submission_tcp_world_m"],
+                                                          reply["commanded_tcp_world_m"], max_increment_m)
+                elif (max_increment_m is not None
+                      and math.dist(candidate.accumulated_target_world_m, reply["submission_tcp_world_m"])
+                      > max_increment_m + 1e-12):
+                    raise ValueError(REACH_TARGET_INFEASIBLE)
+                reply.update(target_tcp_world_m=candidate.accumulated_target_world_m,
+                             target_direction_adjusted=(candidate.accumulated_target_world_m
+                                                        != reply["unadjusted_target_tcp_world_m"]))
             advance = move_xyz and adapter.target_world_m != candidate.accumulated_target_world_m
             target = candidate.candidate_ee_target_base_m
             command = RobotCommand(controller.session_id, request.state_sequence, anchor[1].timestamp_ns, COMMAND_TTL_NS,
@@ -1115,7 +1117,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                 else:
                                     xyz_candidate = candidate
                                     xyz_request, last_xyz_message_ns = request, time.monotonic_ns()
-                            elif (reply["rejection_reason"] in (REACH_TARGET_REVERSAL, REACH_TARGET_INCREMENT_EXCEEDED)
+                            elif (reply["rejection_reason"] == REACH_TARGET_INFEASIBLE
                                   or (execute_task and reply["rejection_reason"] != "expired_or_unknown_xyz_state")):
                                 controller.stop("task_action_rejected")
                                 if xyz_adapter.policy_task == REACH_TASK:

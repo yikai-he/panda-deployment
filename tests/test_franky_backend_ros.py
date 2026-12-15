@@ -46,6 +46,8 @@ class FakeRobot:
         self.next_state_error = None
         self.move_error = None
         self.joint_speed = 0.0
+        self.joint_position = 0.0
+        self.commanded_offset = 0.0
         self.command_velocity = 0.0
         self.settle_speed = 0.0
         self.stop_settle_speed = 0.0
@@ -61,10 +63,13 @@ class FakeRobot:
         if not self.stale_clock:
             self.ms += 50
         pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, self.x, 0.125, 0.5, 1]
+        commanded = pose.copy()
+        commanded[12] += self.commanded_offset
         return SimpleNamespace(
-            O_T_EE=pose, O_T_EE_c=pose.copy(), O_dP_EE_c=[self.command_velocity, 0, 0, 0, 0, 0],
+            O_T_EE=pose, O_T_EE_c=commanded, O_dP_EE_c=[self.command_velocity, 0, 0, 0, 0, 0],
             O_ddP_EE_c=[0] * 6,
-            q=[0] * 7, dq=[0, 0, self.joint_speed, 0, 0, 0, 0], robot_mode=SimpleNamespace(name="Move" if self.target else "Idle"),
+            q=[self.joint_position] + [0] * 6, dq=[0, 0, self.joint_speed, 0, 0, 0, 0],
+            robot_mode=SimpleNamespace(name="Move" if self.target else "Idle"),
             time=SimpleNamespace(to_msec=lambda: self.ms), current_errors=[],
             joint_contact=[0] * 7, cartesian_contact=[int(self.contact), 0, 0, 0, 0, 0],
             joint_collision=[0] * 7, cartesian_collision=[0] * 6,
@@ -180,12 +185,13 @@ def setup(tmp_path, monkeypatch, request):
     }))
     limits = Limits.load(path)
     robot = FakeRobot()
-    task_mode = param in ("task", "reset")
+    reset_mode = param in ("reset", "dynamic-reset")
+    task_mode = param in ("task", "reach-task") or reset_mode
     execute_xyz = param == "xyz" or task_mode
     robot.stream = task_mode
 
     def cartesian_motion(affine, ref, **kwargs):
-        if param == "reset" and kwargs["return_when_finished"]:
+        if reset_mode and kwargs["return_when_finished"]:
             robot.stream = robot.hold = False
         assert ref == "absolute" and kwargs["return_when_finished"] is not robot.stream
         return affine[0]
@@ -199,23 +205,34 @@ def setup(tmp_path, monkeypatch, request):
     errors = []
     preview_adapter = None
     reset_options = {}
-    if param == "reset":
+    if reset_mode:
         ros.reset_config = tmp_path / "reset.json"
-        ros.reset_config.write_text(json.dumps({
+        data = {
             "entry_ee_position_base_m": [0.25, 0.125, 0.5], "entry_tolerance_m": 0.0005,
             "return_waypoints_base_m": [[0.2512, 0.125, 0.5]],
             "initial_ee_position_base_m": [0.2524, 0.125, 0.5],
             "ee_quaternion_base_xyzw": [0, 0, 0, 1],
             "gripper": {"position": 10, "speed": 20, "force": 5},
-        }))
+        }
+        if param == "dynamic-reset":
+            validator, ros.validator_mode = request.getfixturevalue("reset_validator")
+            for key in ("entry_ee_position_base_m", "entry_tolerance_m", "return_waypoints_base_m"):
+                del data[key]
+            data.update(mode="dynamic", validator_executable=validator.name,
+                        start_region_base_m={"min": [0.24, 0.12, 0.49], "max": [0.27, 0.13, 0.5]},
+                        clearance_region_base_m={"min": [0.23, 0.11, 0.49], "max": [0.28, 0.14, 0.51]},
+                        clearance_z_base_m=0.5)
+        ros.reset_config.write_text(json.dumps(data))
         reset_options["reset_plan"] = hardware.ResetPlan.load(ros.reset_config, limits)
     if param in ("preview", "reach-preview") or execute_xyz:
-        config_name = "policy_reach_cube_ros_smoke.yaml" if param == "reach-preview" else "policy_push_cube_ros_smoke.yaml"
+        config_name = ("policy_reach_cube_ros_smoke.yaml" if param in ("reach-preview", "reach-task")
+                       else "policy_push_cube_ros_smoke.yaml")
         config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
         if execute_xyz:
             monkeypatch.setattr(hardware, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
             local_requests = deque()
+            local_replies = deque()
             channel = Mock()
             client = Mock()
 
@@ -227,15 +244,24 @@ def setup(tmp_path, monkeypatch, request):
 
             def send(data, address):
                 channel.bind.assert_called_once_with(address)
-                local_requests.append(data)
+                local_requests.append((data, None))
 
-            channel.recv.side_effect = receive
+            channel.recvfrom.side_effect = receive
+            channel.sendto.side_effect = lambda data, address: local_replies.append((address, data))
             client.sendto.side_effect = send
+            client.send.side_effect = lambda data: local_requests.append((data, client.bind.call_args.args[0]))
+
+            def reply(_):
+                address, data = wait(lambda: local_replies.popleft() if local_replies else None)
+                assert address == client.bind.call_args.args[0]
+                return data
+
+            client.recv.side_effect = reply
             connection = Mock()
             connection.__enter__ = Mock(return_value=client)
             connection.__exit__ = Mock(return_value=False)
             monkeypatch.setattr(hardware, "socket", SimpleNamespace(
-                AF_UNIX=object(), SOCK_DGRAM=object(), socket=Mock(side_effect=[channel] + [connection] * 4),
+                AF_UNIX=object(), SOCK_DGRAM=object(), socket=Mock(side_effect=[channel] + [connection] * 6),
             ))
 
     def serve():
@@ -834,10 +860,13 @@ def gripper_bus(monkeypatch):
     return bus
 
 
-@pytest.mark.parametrize("setup", ["reset"], indirect=True)
-@pytest.mark.parametrize("restore_outcome", ["complete", "contact", "abort"])
+@pytest.mark.parametrize(("setup", "restore_outcome"), [
+    ("reset", "complete"), ("reset", "contact"), ("reset", "abort"),
+    ("dynamic-reset", "complete"), ("dynamic-reset", "contact"), ("dynamic-reset", "abort"),
+    ("dynamic-reset", "collision"), ("dynamic-reset", "deviation"),
+], indirect=["setup"])
 def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper(
-        setup, tmp_path, caplog, restore_outcome):
+        setup, tmp_path, caplog, capsys, restore_outcome):
     ros, robot, initial = setup
     ros.get_name = lambda: "/synthetic_controller"
     ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
@@ -874,6 +903,21 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
     driver.start()
     try:
         wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
+        dynamic = hasattr(ros, "validator_mode")
+        if dynamic:
+            robot.x = 0.2502
+            robot.commanded_offset = 0.0004
+            capsys.readouterr()
+            assert hardware.main(["reset", "--dry-run", "--config", str(ros.reset_config)]) == 0
+            preview = json.loads(capsys.readouterr().out)
+            assert preview["execution_disabled"] and preview["route_validated"]
+            assert preview["start"]["measured_ee_base_m"] == pytest.approx((0.2502, 0.125, 0.5))
+            assert preview["start"]["commanded_ee_base_m"] == pytest.approx((0.2506, 0.125, 0.5))
+            assert preview["segments"][-1]["target_ee_position_base_m"] == [0.2524, 0.125, 0.5]
+            assert not robot.moves and not commands
+            robot.commanded_offset = 0.0
+            if restore_outcome == "collision":
+                ros.validator_mode.write_text("collision")
         robot.hold = True
         assert hardware.main(["xyz-access", "--authorize-task", "3", "20", "5"]) == 0
         armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"))
@@ -882,9 +926,18 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
         assert publish_action_request(ros, active)["accepted"]
         wait(lambda: (1, 128) in commands or None)
         assert hardware.main(["reset", "--authorize", "--config", str(ros.reset_config)]) == 0
-        if restore_outcome == "abort":
+        if restore_outcome == "collision":
+            wait(lambda: any("validator did not certify the complete route" in message for message in ros.warnings)
+                 or None)
+            assert len(robot.moves) == 1 and commands == [(1, 128), (0, 128)]
+            assert matching(ros, STATE, lambda state: state.controller_status == "stopped")
+            return
+        if restore_outcome in ("abort", "deviation"):
             wait(lambda: len(robot.moves) == 2 or None)
-            assert hardware.main(["xyz-access", "--stop"]) == 0
+            if restore_outcome == "abort":
+                assert hardware.main(["xyz-access", "--stop"]) == 0
+            else:
+                robot.joint_position = 2.0
             wait(lambda: robot.stops == 1 and robot.target is None or None)
             assert len(robot.moves) == 2 and commands == [(1, 128), (0, 128)]
             return
@@ -894,7 +947,7 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
         stopped = matching(ros, RESULT, lambda result: result.session_id == initial.session_id)
         assert stopped.status == "stopped" and stopped.reason == "stop_requested"
         assert robot.controlled_stops == 1
-        assert [move[0] for move in robot.moves[1:]] == pytest.approx([0.2512, 0.2524])
+        assert [move[0] for move in robot.moves[1:]] == pytest.approx([0.2524] if dynamic else [0.2512, 0.2524])
         assert commands[:3] == [(1, 128), (0, 128), (1, 10)]
         if restore_outcome == "complete":
             assert terminal.measurement.ee_position_base_m == pytest.approx((0.2524, 0.125, 0.5))

@@ -1,0 +1,20 @@
+{
+  "mode": "dynamic",
+  "initial_ee_position_base_m": null,
+  "ee_quaternion_base_xyzw": null,
+  "start_region_base_m": {
+    "min": null,
+    "max": null
+  },
+  "clearance_region_base_m": {
+    "min": null,
+    "max": null
+  },
+  "clearance_z_base_m": null,
+  "validator_executable": null,
+  "gripper": {
+    "position": null,
+    "speed": null,
+    "force": null
+  }
+}

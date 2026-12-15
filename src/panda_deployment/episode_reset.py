@@ -1,23 +1,191 @@
-"""Local configuration and offline preflight for an approved EE return path."""
+"""Plan locally approved episode resets and require whole-route validation for dynamic paths."""
 
 import hashlib
 import json
 import math
-from dataclasses import dataclass
-from typing import Tuple
+import os
+import subprocess
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Optional, Tuple
 
 from .control_protocol import Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
-from .franky_motion import check_translation, orientation_error
+from .franky_motion import MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error
+
+
+VALIDATOR_TIMEOUT_S = 10.0
+RESET_ORIENTATION_TOLERANCE_RAD = 1e-4
+
+
+@dataclass(frozen=True)
+class Bounds:
+    low: tuple
+    high: tuple
+
+    @classmethod
+    def load(cls, data, size, name):
+        low = finite_vector(data["min"], size, f"{name} minimum")
+        high = finite_vector(data["max"], size, f"{name} maximum")
+        if any(a > b for a, b in zip(low, high)):
+            raise ValueError(f"{name} has reversed bounds")
+        return cls(low, high)
+
+    def contains(self, point):
+        return all(a <= value <= b for a, value, b in zip(self.low, point, self.high))
+
+
+@dataclass(frozen=True)
+class ResetState:
+    measured_ee_base_m: XYZ
+    commanded_ee_base_m: XYZ
+    measured_ee_quaternion_xyzw: Quaternion
+    commanded_ee_quaternion_xyzw: Quaternion
+    measured_joint_positions_rad: tuple
+    gripper_position: int
+    timestamp_ns: int
+
+
+@dataclass(frozen=True)
+class RouteWindow:
+    ee: Bounds
+    joints: Bounds
+
+    def check(self, state):
+        if not (self.ee.contains(state.measured_ee_base_m)
+                and self.ee.contains(state.commanded_ee_base_m)
+                and self.joints.contains(state.measured_joint_positions_rad)):
+            raise ValueError("robot state is outside the validated reset route window")
+
+
+@dataclass(frozen=True)
+class DynamicReset:
+    start: Bounds
+    clearance: Bounds
+    clearance_z: float
+    validator: Path
+
+    @classmethod
+    def load(cls, data, config, home, limits):
+        start = Bounds.load(data["start_region_base_m"], 3, "reset start region")
+        clearance = Bounds.load(data["clearance_region_base_m"], 3, "reset clearance region")
+        z = finite_number(data["clearance_z_base_m"], "reset clearance Z")
+        if not all(limits.contains(point) for point in (start.low, start.high, clearance.low, clearance.high, home)):
+            raise ValueError("dynamic reset regions and home must lie inside the approved workspace")
+        if (z < max(start.high[2], home[2])
+                or not all(clearance.contains((*point[:2], z)) for point in (start.low, start.high, home))):
+            raise ValueError("reset clearance plane must cover the start region and home from above")
+        program = data["validator_executable"]
+        if not isinstance(program, str) or not program:
+            raise ValueError("dynamic reset requires a local route validator executable")
+        validator = (config.parent / program).resolve()
+        if not validator.is_file() or not os.access(validator, os.X_OK):
+            raise ValueError("dynamic reset route validator is not executable")
+        return cls(start, clearance, z, validator)
+
+    def check_start(self, state):
+        if not all(self.start.contains(point) for point in (state.measured_ee_base_m, state.commanded_ee_base_m)):
+            raise ValueError("measured or commanded EE is outside the approved reset start region")
+
+    def targets(self, state, home, limits):
+        self.check_start(state)
+        actual, origin = state.measured_ee_base_m, state.commanded_ee_base_m
+        gap = math.dist(actual, origin)
+        if gap >= limits.max_step:
+            raise ValueError("initial EE gap leaves no Cartesian reset step budget")
+        # Reserve half each budget for tracking and numerical margin. The live
+        # guard still applies the full existing gap-plus-translation check.
+        targets = []
+        for end in ((*origin[:2], self.clearance_z), (*home[:2], self.clearance_z), home):
+            distance = math.dist(origin, end)
+            if not targets and gap and distance:
+                first_step = (limits.max_step - gap) / 2
+                if distance > first_step:
+                    if first_step < MIN_OBSERVED_M:
+                        raise ValueError("initial EE gap leaves no usable Cartesian reset step")
+                    origin = tuple(a + (b - a) * first_step / distance for a, b in zip(origin, end))
+                    targets.append(origin)
+            count = math.ceil(math.dist(origin, end) / (limits.max_step / 2))
+            for index in range(1, count):
+                targets.append(tuple(a + (b - a) * index / count for a, b in zip(origin, end)))
+            if count:
+                targets.append(end)
+            origin = end
+        return tuple(targets)
+
+
+def checked_segments(measured, commanded, targets, limits):
+    segments = []
+    for index, target in enumerate(targets, 1):
+        try:
+            check_translation(measured, commanded, target, limits, allow_zero=True)
+        except ValueError as exc:
+            raise ValueError(f"reset segment {index}: {exc}") from exc
+        segments.append({"from_measured_base_m": measured, "from_commanded_base_m": commanded,
+                         "target_ee_position_base_m": target, "commanded_distance_m": math.dist(commanded, target)})
+        measured = commanded = target
+    return segments
+
+
+def validate_route(program, request, monitor):
+    """Ask the site's read-only validator, continuing to poll for a local stop."""
+    payload = json.dumps(request, allow_nan=False, sort_keys=True).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    monitor()
+    try:
+        with subprocess.Popen([str(program)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            deadline = time.monotonic() + VALIDATOR_TIMEOUT_S
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError("dynamic reset route validator timed out")
+                    try:
+                        output, _ = process.communicate(payload, timeout=min(POLL_S, remaining))
+                    except subprocess.TimeoutExpired:
+                        payload = None
+                        monitor()
+                    else:
+                        break
+                monitor()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            if process.returncode != 0:
+                raise RuntimeError("dynamic reset route validator failed")
+    except OSError as exc:
+        raise RuntimeError("dynamic reset route validator is unavailable") from exc
+    try:
+        result = json.loads(output)
+        if (result["request_sha256"] != digest or result["valid"] is not True
+                or result["joint_feasible"] is not True or result["tool_clear"] is not True
+                or result["collision_free"] is not True):
+            raise ValueError("validator did not certify the complete route")
+
+        def windows(key, count):
+            entries = result[key]
+            if not isinstance(entries, list) or len(entries) != count:
+                raise ValueError(f"validator did not provide all {key}")
+            return tuple(RouteWindow(Bounds.load(entry["ee_base_m"], 3, "validator EE window"),
+                                     Bounds.load(entry["joint_rad"], 7, "validator joint window"))
+                         for entry in entries)
+
+        leg_count = len(request["segments"])
+        return windows("state_windows", leg_count + 1), windows("motion_windows", leg_count)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"dynamic reset route not validated: {exc}") from exc
 
 
 @dataclass(frozen=True)
 class ResetPlan:
     config_sha256: str
-    entry: XYZ
-    entry_tolerance_m: float
+    entry: Optional[XYZ]
+    entry_tolerance_m: Optional[float]
     targets: Tuple[XYZ, ...]
     orientation: Quaternion
     gripper: Tuple[int, int, int]
+    dynamic: Optional[DynamicReset] = None
 
     @classmethod
     def load(cls, path, limits):
@@ -25,6 +193,19 @@ class ResetPlan:
         data = json.loads(source)
         if not isinstance(data, dict):
             raise ValueError("reset configuration must be a JSON object")
+        mode = data.get("mode", "fixed")
+        if mode not in ("fixed", "dynamic"):
+            raise ValueError("reset mode must be fixed or dynamic")
+        initial = finite_vector(data["initial_ee_position_base_m"], 3, "reset initial EE position")
+        orientation = unit_quaternion(data["ee_quaternion_base_xyzw"], "reset EE orientation")
+        grip = data["gripper"]
+        values = tuple(grip[key] for key in ("position", "speed", "force"))
+        if any(type(value) is not int or not 0 <= value <= 255 for value in values):
+            raise ValueError("reset Robotiq position, speed, and force must be register bytes")
+        digest = hashlib.sha256(source).hexdigest()
+        if mode == "dynamic":
+            dynamic = DynamicReset.load(data, path, initial, limits)
+            return cls(digest, None, None, (initial,), orientation, values, dynamic)
         entry = finite_vector(data["entry_ee_position_base_m"], 3, "reset entry EE position")
         tolerance = finite_number(data["entry_tolerance_m"], "reset entry tolerance")
         if not 0 < tolerance <= limits.max_step:
@@ -32,35 +213,58 @@ class ResetPlan:
         waypoints = data["return_waypoints_base_m"]
         if not isinstance(waypoints, list):
             raise ValueError("reset return waypoints must be a list of Robot Base XYZ positions")
-        initial = finite_vector(data["initial_ee_position_base_m"], 3, "reset initial EE position")
         targets = tuple(finite_vector(point, 3, "reset waypoint") for point in waypoints) + (initial,)
-        orientation = unit_quaternion(data["ee_quaternion_base_xyzw"], "reset EE orientation")
-        grip = data["gripper"]
-        values = tuple(grip[key] for key in ("position", "speed", "force"))
-        if any(type(value) is not int or not 0 <= value <= 255 for value in values):
-            raise ValueError("reset Robotiq position, speed, and force must be register bytes")
-        plan = cls(hashlib.sha256(source).hexdigest(), entry, tolerance, targets, orientation, values)
+        plan = cls(digest, entry, tolerance, targets, orientation, values)
         plan.validate(entry, entry, orientation, limits)
         return plan
 
     def validate(self, measured, commanded, orientation, limits):
+        if self.dynamic is not None:
+            raise ValueError("dynamic reset requires live measured and commanded robot state")
         if max(math.dist(measured, self.entry), math.dist(commanded, self.entry)) > self.entry_tolerance_m:
             raise ValueError("current EE is outside the approved reset entry tolerance")
-        if orientation_error(orientation, self.orientation) > 1e-4:
+        if orientation_error(orientation, self.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
             raise ValueError("commanded EE orientation differs from the approved reset orientation")
-        segments = []
-        for index, target in enumerate(self.targets, 1):
-            try:
-                check_translation(measured, commanded, target, limits, allow_zero=True)
-            except ValueError as exc:
-                raise ValueError(f"reset segment {index}: {exc}") from exc
-            segments.append({"from_measured_base_m": measured, "from_commanded_base_m": commanded,
-                             "target_ee_position_base_m": target, "commanded_distance_m": math.dist(commanded, target)})
-            measured = commanded = target
-        return segments
+        return checked_segments(measured, commanded, self.targets, limits)
+
+    def prepare_dynamic(self, state, limits, monitor):
+        if orientation_error(state.commanded_ee_quaternion_xyzw, self.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
+            raise ValueError("commanded EE orientation differs from the approved reset orientation")
+        targets = self.dynamic.targets(state, self.targets[-1], limits)
+        segments = checked_segments(state.measured_ee_base_m, state.commanded_ee_base_m, targets, limits)
+        request = {
+            "version": 1, "frame": "robot_base", "config_sha256": self.config_sha256,
+            "start": asdict(state), "segments": segments, "held_ee_quaternion_base_xyzw": self.orientation,
+            "home_ee_position_base_m": self.targets[-1], "gripper_after_return": self.gripper_settings,
+            "start_region_base_m": asdict(self.dynamic.start),
+            "clearance_region_base_m": asdict(self.dynamic.clearance), "clearance_z_base_m": self.dynamic.clearance_z,
+            "limits": asdict(limits), "orientation_tolerance_rad": ORIENTATION_TOLERANCE_RAD,
+            "commanded_orientation_tolerance_rad": RESET_ORIENTATION_TOLERANCE_RAD,
+        }
+        windows, motion_windows = validate_route(self.dynamic.validator, request, monitor)
+        windows[0].check(state)
+        if motion_windows:
+            motion_windows[0].check(state)
+        for index, target in enumerate(targets):
+            motion = motion_windows[index].ee
+            if (not motion.contains(segments[index]["from_commanded_base_m"])
+                    or not motion.contains(target) or not windows[index + 1].ee.contains(target)):
+                raise ValueError("validated reset route windows do not cover their waypoint")
+            if segments[index]["from_commanded_base_m"][:2] != target[:2] and not all(
+                    self.dynamic.clearance.contains(point) for point in (motion.low, motion.high)):
+                raise ValueError("validated traverse leaves the approved clearance region")
+        if not windows[-1].ee.contains(self.targets[-1]):
+            raise ValueError("validated reset route window does not cover home")
+        return targets, segments, windows, motion_windows
+
+    @property
+    def gripper_settings(self):
+        return dict(zip(("rPR", "rSP", "rFR"), self.gripper))
 
     def preview(self, measured, commanded, orientation, limits):
-        segments = self.validate(measured, commanded, orientation, limits)
+        return self.preview_segments(self.validate(measured, commanded, orientation, limits), orientation)
+
+    def preview_segments(self, segments, orientation):
         return {"execution_disabled": True, "frame": "robot_base", "config_sha256": self.config_sha256,
                 "held_ee_quaternion_base_xyzw": orientation, "segments": segments,
-                "gripper_after_return": dict(zip(("rPR", "rSP", "rFR"), self.gripper))}
+                "gripper_after_return": self.gripper_settings}

@@ -277,6 +277,62 @@ throughout the reset. Check the controller log for completion and wait for `disa
 policy run requires its own local authorization. The existing `xyz-access --stop` command cancels
 an active reset. A failed reset leaves the controller stopped or faulted.
 
+### Dynamic return from a start region
+
+Copy `configs/episode_reset_dynamic.example.json` into `configs/local/` and fill in the
+site-validated home EE position and orientation, start region, clearance region and Robotiq
+settings. All positions are in metres in `robot_base`. Both measured and commanded EE must be
+inside the start region. The controller holds the configured orientation, lifts from the
+current commanded XY to `clearance_z_base_m`, traverses to the home XY inside the clearance
+region, then lowers to home. The clearance plane must cover the entire start region's XY
+footprint and the home XY from above. The controller subdivides the route using the existing
+Cartesian step budget, including the measured-to-commanded gap.
+
+Pass the dynamic JSON to the existing `reset_config` launch argument. On the control computer,
+with the controller idle and receiving stationary robot and Robotiq feedback, preview from
+the current state using the same JSON. The output includes the starting snapshot, all Cartesian
+segments and the gripper restore. Motion requires the existing `reset --authorize --config …`
+command, which stops the policy and replans and validates from fresh state.
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py reset --dry-run \
+  --config configs/local/episode_reset_dynamic.json
+```
+
+#### Site route validator
+
+Set `validator_executable` to a trusted local executable, using an absolute path or a path
+relative to the reset JSON. The controller starts it directly and it must be read-only with
+respect to the robot and gripper. Dynamic mode requires the laboratory's calibrated robot
+model and planning scene, including the tool, gripper, fixtures, and any payload or obstacles.
+
+The executable receives one UTF-8 JSON request on stdin. The request has `version: 1`,
+`frame: "robot_base"`, the reset configuration digest, the measured and commanded Cartesian
+start poses, the measured seven-joint positions, the Robotiq position register, and the
+snapshot timestamp. It also includes all ordered segments, the held XYZW quaternion,
+approved regions and hardware limits, the home position, and the final gripper registers.
+The request represents each region with `low` and `high` XYZ arrays.
+
+Use the measured joint state to check a continuous feasible joint branch from the actual
+configuration. Validate self-collision, scene collision and tool clearance over the swept
+motion of every Franky Cartesian segment and over the gripper restore at home. The
+certification must cover the execution and stopping envelopes under the approved dynamics,
+including tracking deviations, pose differences and the actual tool configuration. Checking
+Use swept-volume checks or conservative bounds that cover the full motion between samples.
+
+Return one JSON object on stdout within 10 seconds. A successful response contains
+`request_sha256` for the exact stdin bytes and the booleans `valid`, `joint_feasible`,
+`tool_clear`, and `collision_free`, all set to `true`. Return `state_windows` in order with
+one entry for each segment start plus a final entry where the gripper can be restored.
+Return `motion_windows` with one entry for the swept motion of every segment. Each entry
+contains `ee_base_m` and `joint_rad` objects, each with finite `min` and `max` arrays of
+length three and seven, respectively. These bounds cover both EE poses and the measured
+joint positions. The traverse motion window must fit inside the approved clearance region.
+Certify the full path from each accepted start window and check that
+the motion is feasible from the measured branch. The controller checks the windows before
+submission, during motion and at home. Missing, rejected, incomplete or timed-out validation
+blocks the reset. Keep the executable, scene and lab-specific config local.
+
 ## 单步 Policy XYZ 执行
 
 在实验室批准的隔离网络使用 `action-xyz`，确保只有授权节点能发布到现有 Action Topic。

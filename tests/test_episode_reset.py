@@ -1,10 +1,13 @@
 import json
+import math
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from scripts import panda_hardware_controller as hardware
+from panda_deployment import episode_reset
 
 
 @pytest.fixture
@@ -77,3 +80,99 @@ def test_reset_config_cannot_enable_motion_in_state_only_mode(reset_files, monke
                           "--ros-mode", "state-only", "--reset-config", str(config)]) == 1
     assert "requires action-xyz or action-task" in capsys.readouterr().err
     backend.assert_not_called()
+
+
+@pytest.fixture
+def dynamic_files(reset_files, reset_validator):
+    config, _, args = reset_files
+    validator, mode = reset_validator
+    data = {
+        "mode": "dynamic",
+        "start_region_base_m": {"min": [0.2, 0.1, 0.4], "max": [0.4, 0.3, 0.52]},
+        "clearance_region_base_m": {"min": [0.19, 0.09, 0.54], "max": [0.41, 0.31, 0.56]},
+        "clearance_z_base_m": 0.55,
+        "initial_ee_position_base_m": [0.275, 0.125, 0.5],
+        "ee_quaternion_base_xyzw": [0, 0, 0, 1],
+        "gripper": {"position": 10, "speed": 20, "force": 5},
+        "validator_executable": validator.name,
+    }
+    config.write_text(json.dumps(data))
+    limits = hardware.Limits.load(Path(args[3]))
+    plan = hardware.ResetPlan.load(config, limits)
+    state = episode_reset.ResetState((0.25, 0.125, 0.5), (0.25, 0.125, 0.5),
+                                     plan.orientation, plan.orientation, (0,) * 7, 30, 123)
+    return config, data, mode, limits, plan, state
+
+
+@pytest.mark.parametrize(("measured", "commanded"), [
+    ((0.25, 0.125, 0.5), (0.25, 0.125, 0.5)),
+    ((0.38, 0.2, 0.42), (0.365, 0.2, 0.42)),
+    ((0.2, 0.3, 0.52), (0.2, 0.3, 0.52)),
+])
+def test_dynamic_route_lifts_traverses_and_lowers_from_live_state(dynamic_files, measured, commanded):
+    _, data, _, limits, plan, state = dynamic_files
+    state = replace(state, measured_ee_base_m=measured, commanded_ee_base_m=commanded)
+    targets, segments, windows, motion_windows = plan.prepare_dynamic(state, limits, lambda: None)
+    assert targets[-1] == tuple(data["initial_ee_position_base_m"])
+    assert segments[0]["from_measured_base_m"] == measured
+    assert segments[0]["from_commanded_base_m"] == commanded
+    assert segments[0]["commanded_distance_m"] + math.dist(measured, commanded) <= limits.max_step
+    assert len(segments) == len(motion_windows) == len(windows) - 1
+    assert all(segment["commanded_distance_m"] < limits.max_step for segment in segments)
+    plane = data["clearance_z_base_m"]
+    assert (*commanded[:2], plane) in targets and (*targets[-1][:2], plane) in targets
+    for segment in segments:
+        origin = segment["from_commanded_base_m"]
+        end = segment["target_ee_position_base_m"]
+        if origin[:2] != end[:2]:
+            assert origin[2] == end[2] == plane
+            assert all(plan.dynamic.clearance.contains(point) for point in (origin, end))
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("measured_ee_base_m", (0.18, 0.125, 0.5), "approved reset start region"),
+    ("commanded_ee_base_m", (0.18, 0.125, 0.5), "approved reset start region"),
+    ("measured_ee_base_m", (0.275, 0.125, 0.5), "no Cartesian reset step budget"),
+    ("commanded_ee_quaternion_xyzw", (0, 0, 1, 0), "approved reset orientation"),
+    ("measured_joint_positions_rad", (2,) * 7, "validated reset route window"),
+])
+def test_dynamic_reset_rejects_unvalidated_start(dynamic_files, field, value, reason):
+    _, _, _, limits, plan, state = dynamic_files
+    with pytest.raises(ValueError, match=reason):
+        plan.prepare_dynamic(replace(state, **{field: value}), limits, lambda: None)
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("clearance_z_base_m", 0.49, "clearance plane"),
+    ("clearance_region_base_m", {"min": [0, 0, 0.54], "max": [1.01, 1, 0.56]}, "approved workspace"),
+    ("validator_executable", "missing-validator", "validator is not executable"),
+])
+def test_dynamic_reset_requires_locally_configured_regions_and_validator(dynamic_files, field, value, reason):
+    config, data, _, limits, _, _ = dynamic_files
+    data[field] = value
+    config.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=reason):
+        hardware.ResetPlan.load(config, limits)
+
+
+@pytest.mark.parametrize(("mode", "reason"), [
+    ("joint", "did not certify"), ("tool", "did not certify"), ("collision", "did not certify"),
+    ("partial", "state_windows"), ("stale", "did not certify"), ("unavailable", "validator failed"),
+    ("slow", "validator timed out"), ("outside-clearance", "leaves the approved clearance region"),
+])
+def test_dynamic_reset_rejects_uncertified_route(dynamic_files, monkeypatch, mode, reason):
+    _, _, mode_file, limits, plan, state = dynamic_files
+    mode_file.write_text(mode)
+    if mode == "slow":
+        monkeypatch.setattr(episode_reset, "VALIDATOR_TIMEOUT_S", 0.2)
+    with pytest.raises((ValueError, RuntimeError), match=reason):
+        plan.prepare_dynamic(state, limits, lambda: None)
+
+
+def test_dynamic_validation_polls_for_stop_and_can_be_interrupted(dynamic_files):
+    _, _, mode_file, limits, plan, state = dynamic_files
+    mode_file.write_text("slow")
+    monitor = Mock(side_effect=[None, RuntimeError("local stop")])
+    with pytest.raises(RuntimeError, match="local stop"):
+        plan.prepare_dynamic(state, limits, monitor)
+    assert monitor.call_count == 2

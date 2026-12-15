@@ -88,6 +88,73 @@ def test_quaternion_xyzw_preserves_training_branch_sign():
     np.testing.assert_allclose(actual, [0, -np.sin(angle / 2), 0, -np.cos(angle / 2)])
 
 
+def test_cube_symmetries_are_the_24_proper_rotations_and_preserve_residual():
+    symmetries = inference.CUBE_ROTATIONS
+    assert symmetries.shape == (24, 3, 3)
+    assert np.unique(symmetries.reshape(24, 9), axis=0).shape[0] == 24
+    np.testing.assert_array_equal(np.linalg.det(symmetries), np.ones(24))
+    np.testing.assert_array_equal(symmetries @ symmetries.transpose(0, 2, 1),
+                                  np.broadcast_to(np.eye(3), symmetries.shape))
+    residual_q = np.array([-.018, .046, .022, 1.0])
+    residual_q /= np.linalg.norm(residual_q)
+    residual = rotation_matrix_xyzw(residual_q)
+    for symmetry in symmetries:
+        np.testing.assert_array_equal(inference.canonical_reach_cube_quaternion(symmetry), [0, 0, 0, 1])
+        np.testing.assert_allclose(inference.canonical_reach_cube_quaternion(residual @ symmetry),
+                                   residual_q, atol=1e-14)
+
+
+def test_cube_canonicalization_is_consistent_across_quaternion_signs_and_face_ties():
+    angle = np.pi / 4
+    q = np.array([0, 0, np.sin(angle / 2), np.cos(angle / 2)])
+    expected = inference.canonical_reach_cube_quaternion(rotation_matrix_xyzw(q))
+    assert expected[3] > 0
+    for signed_q in (q, -q):
+        rotation = rotation_matrix_xyzw(signed_q)
+        for symmetry in inference.CUBE_ROTATIONS:
+            np.testing.assert_allclose(inference.canonical_reach_cube_quaternion(rotation @ symmetry),
+                                       expected, atol=1e-14)
+
+
+@pytest.mark.parametrize(("task", "opt_in", "enabled"), [
+    (REACH_TASK, True, True), (REACH_TASK, False, False), (PUSH_TASK, True, False),
+])
+def test_cube_canonicalization_changes_only_opted_in_reach_policy_inputs(diagnostic_policy, task, opt_in, enabled):
+    config = diagnostic_policy.config
+    config.update(task=task, canonicalize_cube_orientation=opt_in)
+    config["calibration"]["T_policy_world_base"] = np.eye(4).tolist()
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+
+    def process(number, quat, symmetry):
+        frame, pose = pair(number, x=number / 100)
+        stamp = number * 125_000_000
+        residual = rotation_matrix_xyzw(quat)
+        pose.T_frame_object[:3, :3] = residual @ symmetry
+        raw = pose.T_frame_object.copy()
+        record = session.process(replace(frame, timestamp_ns=stamp), replace(pose, timestamp_ns=stamp))
+        np.testing.assert_array_equal(pose.T_frame_object, raw)
+        np.testing.assert_array_equal(record["T_policy_world_object"], raw)
+        raw_quat = rotation_xyzw(raw[:3, :3])
+        np.testing.assert_allclose(record["observation"][7:11], quat if enabled else raw_quat, atol=1e-7)
+        if enabled:
+            np.testing.assert_allclose(record["raw_cube_quaternion_xyzw"], raw_quat)
+        else:
+            assert "raw_cube_quaternion_xyzw" not in record
+        return record["observation"]
+
+    first = process(1, [0, 0, 0, 1], np.diag([-1, 1, -1]))
+    second = process(2, [.06, 0, 0, np.sqrt(1 - .06**2)], np.diag([1, -1, -1]))
+    np.testing.assert_array_equal(first[:18], first[18:36])
+    np.testing.assert_array_equal(second[18:36], first[:18])
+    assert second[4:7] == pytest.approx([0.02, 0.2, 1])
+    assert second[36:39] == pytest.approx(config["goal"]["position_m"])
+    if task == REACH_TASK:
+        assert session.metadata()["inputs"]["canonicalize_cube_orientation"] is enabled
+    else:
+        assert "canonicalize_cube_orientation" not in session.metadata()["inputs"]
+
+
 def test_lost_reregistration_stream_switch_and_invalid_action_reset_history(diagnostic_policy, monkeypatch):
     session = PolicySession(diagnostic_policy.path, live=False)
     session.process(*pair())

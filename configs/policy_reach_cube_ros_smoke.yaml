@@ -1,6 +1,7 @@
 # Diagnostic defaults. Copy to configs/local and use the site's validated calibration.
 artifact: ../artifacts/panda-reach-red-cube-1040384
 task: panda-reach-v3
+canonicalize_cube_orientation: false  # Use the symmetry-equivalent cube orientation nearest the training reset.
 max_frame_age_s: 0.20
 calibration:
   status: uncalibrated

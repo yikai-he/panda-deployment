@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from itertools import permutations, product
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,31 @@ def _positive_seconds(value, name: str) -> float:
     return float(value)
 
 
+def _cube_rotations() -> np.ndarray:
+    axes = np.eye(3)
+    signed_permutations = (
+        axes[:, permutation] * signs
+        for permutation in permutations(range(3))
+        for signs in product((-1, 1), repeat=3)
+    )
+    return np.stack([rotation for rotation in signed_permutations if np.linalg.det(rotation) > 0])
+
+
+CUBE_ROTATIONS = _cube_rotations()
+
+
+def canonical_reach_cube_quaternion(rotation: np.ndarray) -> np.ndarray:
+    """Choose the cube orientation nearest the training reset, in XYZW."""
+    # Right-multiply in the cube frame. The training cube resets to identity.
+    orientations = rotation @ CUBE_ROTATIONS
+    traces = np.trace(orientations, axis1=1, axis2=2)
+    nearest = np.flatnonzero(traces >= traces.max() - 1e-12)
+    # At a symmetry boundary, resolve ties by orientation instead of by the
+    # enumeration order, which depends on the tracker's choice of cube face.
+    return max((rotation_xyzw(orientations[i]) for i in nearest),
+               key=lambda quaternion: tuple(np.round(quaternion, 12)))
+
+
 @dataclass(frozen=True)
 class PolicyInputs:
     camera_frame: str
@@ -43,6 +69,7 @@ class PolicyInputs:
     manual_state: tuple[np.ndarray, float] | None
     goal_m: np.ndarray
     max_frame_age_s: float
+    canonicalize_cube_orientation: bool = False
 
     @classmethod
     def from_config(cls, config: dict) -> PolicyInputs:
@@ -73,8 +100,11 @@ class PolicyInputs:
         )
         if status == "calibrated" and np.allclose(base_from_camera, np.eye(4)):
             raise ValueError("identity T_base_camera requires explicit uncalibrated mode")
+        canonicalize = config.get("canonicalize_cube_orientation", False) if config.get("task") == REACH_TASK else False
+        if not isinstance(canonicalize, bool):
+            raise ValueError("canonicalize_cube_orientation must be a boolean")
         return cls(camera_frame, status, reference, world_from_base, base_from_camera,
-                   cad_from_object, manual_state, _position(goal["position_m"], "goal.position_m"), age)
+                   cad_from_object, manual_state, _position(goal["position_m"], "goal.position_m"), age, canonicalize)
 
     def object_pose(self, camera_pose: np.ndarray) -> np.ndarray:
         return compose(compose(self.world_from_base, self.base_from_camera),
@@ -85,7 +115,8 @@ class PolicyInputs:
         current[:3] = tcp_m
         current[3] = opening
         current[4:7] = world_pose[:3, 3]
-        current[7:11] = rotation_xyzw(world_pose[:3, :3])
+        orientation = canonical_reach_cube_quaternion if self.canonicalize_cube_orientation else rotation_xyzw
+        current[7:11] = orientation(world_pose[:3, :3])
         return current
 
 
@@ -327,6 +358,8 @@ class PolicySession:
                 "robot_state": state_settings,
                 "goal": {"frame": "policy_world", "position_m": inputs.goal_m.tolist()},
                 "max_frame_age_s": inputs.max_frame_age_s,
+                **({"canonicalize_cube_orientation": inputs.canonicalize_cube_orientation}
+                   if self.task == REACH_TASK else {}),
             },
         }
 
@@ -406,6 +439,8 @@ class PolicySession:
             observation = checked_observation(np.concatenate((current, previous, inputs.goal_m)))
             data.update(T_policy_world_object=world_pose.tolist(), observation=observation.tolist(),
                         observation_valid=True, history_reset_reason=self.reset_reason)
+            if inputs.canonicalize_cube_orientation:
+                data["raw_cube_quaternion_xyzw"] = rotation_xyzw(world_pose[:3, :3]).tolist()
             started = time.monotonic_ns()
             if self.task == REACH_TASK:
                 failure_stage = "invalid_policy_timestamp"

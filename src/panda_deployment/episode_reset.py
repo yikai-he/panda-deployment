@@ -232,13 +232,15 @@ class ResetPlan:
             raise ValueError("commanded EE orientation differs from the approved reset orientation")
         targets = self.dynamic.targets(state, self.targets[-1], limits)
         segments = checked_segments(state.measured_ee_base_m, state.commanded_ee_base_m, targets, limits)
+        motion_limits = asdict(limits)
+        motion_limits.pop("reach_target_lookahead_m", None)
         request = {
             "version": 1, "frame": "robot_base", "config_sha256": self.config_sha256,
             "start": asdict(state), "segments": segments, "held_ee_quaternion_base_xyzw": self.orientation,
             "home_ee_position_base_m": self.targets[-1], "gripper_after_return": self.gripper_settings,
             "start_region_base_m": asdict(self.dynamic.start),
             "clearance_region_base_m": asdict(self.dynamic.clearance), "clearance_z_base_m": self.dynamic.clearance_z,
-            "limits": asdict(limits), "orientation_tolerance_rad": ORIENTATION_TOLERANCE_RAD,
+            "limits": motion_limits, "orientation_tolerance_rad": ORIENTATION_TOLERANCE_RAD,
             "commanded_orientation_tolerance_rad": RESET_ORIENTATION_TOLERANCE_RAD,
         }
         windows, motion_windows = validate_route(self.dynamic.validator, request, monitor)

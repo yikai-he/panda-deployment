@@ -180,14 +180,18 @@ def setup(tmp_path, monkeypatch, request):
     if isinstance(param, int):
         monkeypatch.setattr(hardware, "ARM_WINDOW_NS", param)
     path = tmp_path / "synthetic.json"
-    path.write_text(json.dumps({
+    config = {
         "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.02,
         "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
-    }))
+    }
+    if param in ("reach-lookahead", "push-lookahead"):
+        config["reach_target_lookahead_m"] = 0.003
+    path.write_text(json.dumps(config))
     limits = Limits.load(path)
     robot = FakeRobot()
     reset_mode = param in ("reset", "dynamic-reset")
-    task_mode = param in ("task", "reach-task") or reset_mode
+    reach_task = param in ("reach-task", "reach-lookahead")
+    task_mode = param in ("task", "push-lookahead") or reach_task or reset_mode
     execute_xyz = param == "xyz" or task_mode
     robot.stream = task_mode
 
@@ -195,6 +199,7 @@ def setup(tmp_path, monkeypatch, request):
         if reset_mode and kwargs["return_when_finished"]:
             robot.stream = robot.hold = False
         assert ref == "absolute" and kwargs["return_when_finished"] is not robot.stream
+        assert kwargs["relative_dynamics_factor"] == limits.dynamics_factors
         return affine[0]
 
     sdk = SimpleNamespace(
@@ -226,7 +231,7 @@ def setup(tmp_path, monkeypatch, request):
         ros.reset_config.write_text(json.dumps(data))
         reset_options["reset_plan"] = hardware.ResetPlan.load(ros.reset_config, limits)
     if param in ("preview", "reach-preview") or execute_xyz:
-        config_name = ("policy_reach_cube_ros_smoke.yaml" if param in ("reach-preview", "reach-task")
+        config_name = ("policy_reach_cube_ros_smoke.yaml" if param == "reach-preview" or reach_task
                        else "policy_push_cube_ros_smoke.yaml")
         config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
@@ -774,6 +779,7 @@ def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reas
 @pytest.mark.parametrize(("setup", "end"), [
     ("task", "budget"), ("task", "local_stop"), ("task", "stale_actions"), ("task", "gripper_fault"),
     ("task", "unconfirmed_stop"), ("task", "sdk_refusal"), ("reach-task", "reach_wait"),
+    ("reach-lookahead", "reach_stale"), ("push-lookahead", "budget"),
 ], indirect=["setup"])
 def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch):
     ros, robot, initial = setup
@@ -812,8 +818,9 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
         assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
         armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
                                       and state.measurement.joint_velocities_rad_s[2] == 0.006))
+        reach = end in ("reach_wait", "reach_stale")
         first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
-                              execute_xyz=True, task=True, policy_task=REACH_TASK if end == "reach_wait" else None)
+                              execute_xyz=True, task=True, policy_task=REACH_TASK if reach else None)
         first_receipt = publish_action_request(ros, first)
         if end == "sdk_refusal":
             assert not first_receipt["accepted"] and first_receipt["rejection_reason"] == "backend_apply_failed"
@@ -823,15 +830,21 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
             return
         assert first_receipt["accepted"] and first_receipt["target_rate_limited"]
         assert first_receipt["motion_completion"] == "not_reported"
-        increment = 0.005 / 8 if end == "reach_wait" else 0.005 / (math.sqrt(3) * 8)
+        increment = 0.005 / (math.sqrt(3) * 8)
+        if reach:
+            increment = 0.003 if end == "reach_stale" else 0.005 / 8
+            measured = np.asarray(first_receipt["submission_tcp_world_m"])
+            assert first_receipt["unadjusted_target_tcp_world_m"] == pytest.approx(measured + [0, 0.1, 0])
         assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
         wait(lambda: commands or None)
         if end == "reach_wait":
             # The previous target is already more than one budget from the planner.
             robot.commanded_offset = -increment / 2
+        elif end == "reach_stale":
+            robot.commanded_offset = increment / 2  # Replace a target the planner is still pursuing.
         moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
                                       and state.measurement.robot_mode == "Move"))
-        next_action = [1, -0.25, 1, 1] if end == "reach_wait" else [0, 1, 0, 1]
+        next_action = [1, -0.25, 1, 1] if reach else [0, 1, 0, 1]
         second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=next_action)
         receipt = publish_action_request(ros, second)
         if end == "reach_wait":
@@ -846,15 +859,21 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
             return
         assert receipt["accepted"] and receipt["task_steps_remaining"] == int(steps) - 2
         assert 0 < receipt["action_update_hz"] <= 8
-        assert receipt["tracking_error_m"] == pytest.approx(2 * increment)
-        assert robot.moves[1][0] == pytest.approx(0.25 + 2 * increment)
+        if end == "reach_stale":
+            target = receipt["target_tcp_world_m"]
+            assert receipt["arm_submitted"] and target[1] < receipt["commanded_tcp_world_m"][1]
+            assert math.dist(target, receipt["commanded_tcp_world_m"]) <= increment + 1e-12
+            assert math.dist(target, first_receipt["target_tcp_world_m"]) <= increment + 1e-12
+        else:
+            assert receipt["tracking_error_m"] == pytest.approx(2 * increment)
+            assert robot.moves[1][0] == pytest.approx(0.25 + 2 * increment)
         assert robot.online_updates == 1 and not robot.controlled_stops
         wait(lambda: len(commands) >= 2 or None)
         if end == "local_stop":
             xyz_access("--stop")
         elif end == "gripper_fault":
             feedback["gFLT"] = 14
-        elif end == "stale_actions":
+        elif end in ("stale_actions", "reach_stale"):
             # Repeated packets cannot buy more task time or integrate a target again.
             for _ in range(6):
                 ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(second)))
@@ -863,6 +882,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
         assert not matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
         assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested",
                                      stale_actions="xyz_action_sender_disconnected",
+                                     reach_stale="xyz_action_sender_disconnected",
                                      gripper_fault="robotiq_feedback_unavailable",
                                      unconfirmed_stop="controlled_stop_not_stationary")[end]
         assert result.status == ("stopped" if end in ("budget", "local_stop") else "failed")

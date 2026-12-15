@@ -731,10 +731,12 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     if not 4 <= policy_hz <= 20:
         raise ValueError("policy_hz must be between 4 and 20")
     task_period_ns = round(1e9 / policy_hz)
-    # Reach bounds the XYZ norm. Franky's dynamics factors already convert to per-axis limits.
-    target_speed_m_s = (limits.max_speed if execute_task and preview_adapter.policy_task == REACH_TASK
-                        else limits.task_target_speed_m_s)
-    max_increment_m = target_speed_m_s * task_period_ns / 1e9
+    if execute_task and preview_adapter.policy_task == REACH_TASK:
+        max_increment_m = limits.reach_target_lookahead_m
+        if max_increment_m is None:
+            max_increment_m = limits.max_speed * task_period_ns / 1e9
+    else:
+        max_increment_m = limits.task_target_speed_m_s * task_period_ns / 1e9
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     reset_requested = threading.Event() if reset_plan is not None else None

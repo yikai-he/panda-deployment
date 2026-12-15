@@ -1,5 +1,7 @@
 """Shared Franky configuration and guarded Cartesian motion primitives."""
 
+from __future__ import annotations
+
 import json
 import math
 import sys
@@ -46,6 +48,7 @@ class Limits:
     state_age_ns: int
     preview_tolerance: float
     single_axis: bool
+    reach_target_lookahead_m: float | None = None
 
     @classmethod
     def load(cls, path, *, first_move=False):
@@ -66,6 +69,11 @@ class Limits:
         else:
             step = capped(safety["max_step_m"], math.inf, "max_step_m")
             timeout = capped(config.get("motion_timeout_s", MANUAL_TIMEOUT_S), math.inf, "motion timeout")
+        reach_lookahead = None
+        if not first_move and "reach_target_lookahead_m" in safety:
+            reach_lookahead = finite_number(safety["reach_target_lookahead_m"], "reach_target_lookahead_m")
+            if not 0 < reach_lookahead <= step:
+                raise ValueError("reach_target_lookahead_m must be positive and no greater than max_step_m")
         if not first_move and "approved_dynamics" in safety:
             approved = safety["approved_dynamics"]
             if not isinstance(approved, dict):
@@ -90,7 +98,7 @@ class Limits:
         factors = tuple(value / (bound * math.sqrt(3)) for value, bound in zip((speed, accel, jerk), reference))
         if any(not 0 < factor <= 1 for factor in factors):
             raise ValueError("Cartesian dynamics are outside Franky 0.9.1's relative factor range (0, 1]")
-        return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move)
+        return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move, reach_lookahead)
 
     def contains(self, point):
         return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))

@@ -21,6 +21,7 @@ payload = sys.stdin.buffer.read()
 request = json.loads(payload)
 assert request["version"] == 1 and request["frame"] == "robot_base"
 assert len(request["start"]["measured_joint_positions_rad"]) == 7
+assert "reach_target_lookahead_m" not in request["limits"]
 if mode == "slow":
     time.sleep(20)
 if mode == "unavailable":

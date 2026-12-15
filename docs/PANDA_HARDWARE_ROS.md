@@ -397,6 +397,14 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 首次单轴诊断继续使用首动限制。相同 JSON 用于其他普通笛卡尔入口时也会应用其批准值。
 [Franky 0.9.1 Cartesian 规划器](https://raw.githubusercontent.com/timschneider42/franky/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/cartesian_waypoint_motion.cpp)
 
+### Reach 连续目标前视距离
+
+可在同一 JSON 的 `safety` 对象中（没有 `safety` 时放在根对象）添加 `reach_target_lookahead_m`，
+与 `max_step_m` 同级。这个可选字段以米为单位，必须大于零且不超过 `max_step_m`。
+例如 `"reach_target_lookahead_m": 0.003` 表示 3 mm，数值须现场验证后使用。
+省略该字段时沿用 `合速度上限 × 决策周期`。该字段只用于 Reach 连续执行，Franky 仍读取原有的
+`approved_dynamics`。提交时仍检查跟踪误差、工作区以及指令位移加实测与指令位置差是否符合最大步长。
+
 ### 启动与授权
 
 **OptiPlex** 退出原有 Launch，在同一个项目和 ROS 环境运行：
@@ -432,10 +440,9 @@ read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
 Push 首步从实测 TCP 起算，后续动作以最近接纳的绝对 TCP 目标为基准。应用训练的 5 mm 尺度后，
 用 `合速度上限 ÷ √3 × 决策周期` 限制 XYZ 增量。默认 5 mm/s、8 Hz 时，上限约为 0.361 mm。
 
-Reach 每步从最新实测 TCP 按训练的 100 mm 尺度计算期望点。连续执行以 `合速度上限 × 决策周期`
-同时限制目标相对规划器当前指令位置的距离和相对上一目标的变化量。显式配置 10 mm/s、8 Hz 时，
-这两项距离上限为 1.25 mm。Franky 仍使用含 `√3` 的单轴换算，单轴规划速度上限约为 5.774 mm/s。
-实测速度、最大步长、跟踪误差和工作区仍由控制端独立检查。
+Reach 每步从最新实测 TCP 按训练的 100 mm 尺度计算期望点。前视距离同时限制目标相对规划器当前
+指令位置的距离和相对上一目标的变化量。显式配置 10 mm/s、8 Hz 且省略前视距离时，两项距离上限均为
+1.25 mm。Franky 的单轴规划速度上限约为 5.774 mm/s。
 
 Franky 0.9.1 在同一 Cartesian Pose 控制流中接纳最新绝对目标。每条新指令使用原生异步
 `CartesianMotion`，抵达目标后保持，允许途中更新。Robotiq 独立以不超过 8 Hz 提交最新目标，

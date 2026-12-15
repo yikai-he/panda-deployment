@@ -156,23 +156,19 @@ def test_approved_dynamics_use_cartesian_sdk_limits_without_changing_first_move(
     assert hardware.dynamics_factors == pytest.approx(tuple(
         value / (base * math.sqrt(3)) for value, base in zip((0.02, 0.05, 0.5), (0.68, 1.6, 416.0))
     ))
-    assert hardware.reach_target_lookahead_m is None
-    config.get("safety", config)["reach_target_lookahead_m"] = 0.003
-    path.write_text(json.dumps(config))
-    assert franky_motion.Limits.load(path) == replace(hardware, reach_target_lookahead_m=0.003)
+    assert franky_motion.Limits.load(path, require_approved_dynamics=True) == hardware
     original = franky_motion.Limits.load(path, first_move=True)
-    assert original.reach_target_lookahead_m is None
     assert original.dynamics_factors == limits.dynamics_factors
     assert original.max_speed == limits.max_speed
     assert original.max_step == limits.max_step
 
 
-@pytest.mark.parametrize("lookahead", [0, -0.003, 0.0101, "0.003"])
-def test_invalid_reach_lookahead_is_rejected(tmp_path, lookahead):
+def test_reach_requires_explicit_approved_dynamics_without_changing_legacy_loader(tmp_path):
     path = tmp_path / "limits.json"
-    path.write_text(json.dumps(dict(CONFIG, max_step_m=0.01, reach_target_lookahead_m=lookahead)))
-    with pytest.raises(ValueError, match="reach_target_lookahead_m"):
-        franky_motion.Limits.load(path)
+    path.write_text(json.dumps(dict(CONFIG, max_step_m=0.01)))
+    assert franky_motion.Limits.load(path).max_speed == franky_motion.DEFAULT_SPEED_M_S
+    with pytest.raises(ValueError, match="Reach execution requires explicit approved_dynamics"):
+        franky_motion.Limits.load(path, require_approved_dynamics=True)
 
 
 @pytest.mark.parametrize("profile", [None, {"max_speed_m_s": 0.02}, {

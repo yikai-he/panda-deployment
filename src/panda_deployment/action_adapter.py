@@ -11,10 +11,6 @@ from .perception.transforms import invert, rotation_matrix_xyzw, transform_point
 from .policy import TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
 
 
-REACH_TARGET_INFEASIBLE = "reach_target_direction_infeasible"
-TARGET_ROUNDOFF_M = 1e-12
-
-
 def action_vector(value) -> np.ndarray:
     array = np.asarray(value)
     if array.dtype.kind not in "iuf" or (
@@ -46,12 +42,10 @@ class Candidate:
     candidate_ee_quaternion_base_xyzw: Quaternion | None
     execution_disabled: bool = True
     target_rate_limited: bool = False
-    desired_target_world_m: XYZ | None = None
+    target_limit_reasons: tuple[str, ...] = ()
 
     def preview_fields(self):
-        fields = asdict(self)
-        del fields["desired_target_world_m"]
-        return fields
+        return asdict(self)
 
 
 class ActionAdapter:
@@ -89,27 +83,9 @@ class ActionAdapter:
             raise ValueError("candidate target must be finite")
         return tuple(target_base.tolist()), ee_target
 
-    def _reach_stream_target(self, desired, delta, commanded, budget):
-        previous = (np.clip(commanded, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
-                    if self.target_world_m is None else np.asarray(self.target_world_m))
-        # Keep pending travel on compatible axes. A zero action leaves that axis alone.
-        goal = np.where(delta != 0, desired, previous)
-        reference = np.clip(previous, np.minimum(commanded, goal), np.maximum(commanded, goal))
-        # One allowance bounds both the planner lead and the change to its last target.
-        available = budget - max(np.linalg.norm(reference - commanded), np.linalg.norm(reference - previous))
-        if available < 0:
-            if self.target_world_m is None:
-                raise ValueError("commanded TCP cannot reach the training target bounds within the step budget")
-            return previous, True  # Let the supervised motion catch up before replacing it.
-        increment = goal - reference
-        distance = np.linalg.norm(increment)
-        if distance <= available:
-            return goal, False
-        return reference + increment * (available / distance), True
-
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
-                max_increment_m=None, commanded_tcp_world_m=None) -> Candidate:
+                max_increment_m=None) -> Candidate:
         raw = action_vector(action)
         actual_ee = actual_tcp = None
         desired_orientation = self.held_ee_quaternion
@@ -132,22 +108,16 @@ class ActionAdapter:
             if require_seed_in_bounds and (np.any(seed < TRAINING_TARGET_MIN_M) or np.any(seed > TRAINING_TARGET_MAX_M)):
                 raise ValueError("measured TCP is outside the training target bounds")
         delta = raw[:3] * self.control.xyz_scale_m
-        reach_execution = measured_reference and commanded_tcp_world_m is not None
         rate_limited = False
-        if max_increment_m is not None and not reach_execution:
+        if max_increment_m is not None and not measured_reference:
             length = np.linalg.norm(delta)
             rate_limited = length > max_increment_m
+        reasons = ("target_increment_budget",) if rate_limited else ()
         integrated = seed + (delta * (max_increment_m / length) if rate_limited else delta)
         target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
         training_clipped = bool(np.any(integrated != target_world))
-        desired_target = None
-        if reach_execution:
-            desired_target = tuple(target_world.tolist())
-            commanded = np.asarray(commanded_tcp_world_m)
-            if max_increment_m is not None:
-                target_world, rate_limited = self._reach_stream_target(target_world, delta, commanded, max_increment_m)
-            elif np.any(np.sign(delta) * (target_world - commanded) < -TARGET_ROUNDOFF_M):
-                raise ValueError(REACH_TARGET_INFEASIBLE)
+        if training_clipped:
+            reasons += ("training_target_bounds",)
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")
         target_base, ee_target = self._target_poses(target_world, desired_orientation)
@@ -155,10 +125,12 @@ class ActionAdapter:
         driver = 0.41 * (1 + gripper) if self.policy_task == PUSH_TASK else None
         return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), target_base,
                          gripper, driver, robotiq_rpr(gripper), training_clipped, actual_ee, actual_tcp, ee_target,
-                         desired_orientation, target_rate_limited=bool(rate_limited), desired_target_world_m=desired_target)
+                         desired_orientation, target_rate_limited=bool(rate_limited),
+                         target_limit_reasons=reasons)
 
     def accept(self, candidate: Candidate) -> None:
-        self.target_world_m = candidate.accumulated_target_world_m
+        if self.control.reference != "measured":
+            self.target_world_m = candidate.accumulated_target_world_m
         self.held_ee_quaternion = candidate.candidate_ee_quaternion_base_xyzw
 
 

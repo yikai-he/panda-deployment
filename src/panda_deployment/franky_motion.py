@@ -48,10 +48,9 @@ class Limits:
     state_age_ns: int
     preview_tolerance: float
     single_axis: bool
-    reach_target_lookahead_m: float | None = None
 
     @classmethod
-    def load(cls, path, *, first_move=False):
+    def load(cls, path, *, first_move=False, require_approved_dynamics=False):
         with path.open(encoding="utf-8") as file:
             config = json.load(file)
         if not isinstance(config, dict):
@@ -69,11 +68,6 @@ class Limits:
         else:
             step = capped(safety["max_step_m"], math.inf, "max_step_m")
             timeout = capped(config.get("motion_timeout_s", MANUAL_TIMEOUT_S), math.inf, "motion timeout")
-        reach_lookahead = None
-        if not first_move and "reach_target_lookahead_m" in safety:
-            reach_lookahead = finite_number(safety["reach_target_lookahead_m"], "reach_target_lookahead_m")
-            if not 0 < reach_lookahead <= step:
-                raise ValueError("reach_target_lookahead_m must be positive and no greater than max_step_m")
         if not first_move and "approved_dynamics" in safety:
             approved = safety["approved_dynamics"]
             if not isinstance(approved, dict):
@@ -83,6 +77,8 @@ class Limits:
                                   for field in fields)
             reference = FRANKY_CARTESIAN_AXIS_LIMITS
         else:
+            if require_approved_dynamics:
+                raise ValueError("Reach execution requires explicit approved_dynamics in the hardware limits")
             speed = capped(safety.get("max_speed_m_s", DEFAULT_SPEED_M_S), DEFAULT_SPEED_M_S, "max_speed_m_s")
             accel = capped(config.get("max_acceleration_m_s2", DEFAULT_ACCEL_M_S2), DEFAULT_ACCEL_M_S2, "acceleration")
             jerk = capped(config.get("max_jerk_m_s3", DEFAULT_JERK_M_S3), DEFAULT_JERK_M_S3, "jerk")
@@ -98,7 +94,7 @@ class Limits:
         factors = tuple(value / (bound * math.sqrt(3)) for value, bound in zip((speed, accel, jerk), reference))
         if any(not 0 < factor <= 1 for factor in factors):
             raise ValueError("Cartesian dynamics are outside Franky 0.9.1's relative factor range (0, 1]")
-        return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move, reach_lookahead)
+        return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move)
 
     def contains(self, point):
         return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))

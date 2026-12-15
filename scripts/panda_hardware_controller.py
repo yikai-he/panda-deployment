@@ -24,7 +24,6 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from panda_deployment.action_adapter import REACH_TARGET_INFEASIBLE
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
@@ -163,6 +162,7 @@ class Controller:
         self.fault_reason = None
         self.armed_at_ns = self.arm_until_ns = self.arm_position = None
         self.command = self.start = self.deadline_ns = None
+        self.submitted_target_ee_base_m = None
         self.joined = False
         self.finishing_task = False
         self.settled_samples = 0
@@ -255,6 +255,7 @@ class Controller:
         self.armed_at_ns = time.time_ns()
         self.arm_until_ns = time.monotonic_ns() + ARM_WINDOW_NS
         self.arm_position = self.sample.ee_position_base_m
+        self.submitted_target_ee_base_m = None
         self.status = "armed"
         return None
 
@@ -340,6 +341,7 @@ class Controller:
             if motion is not None:
                 self.joined = False
                 self.robot.move(motion, asynchronous=True)
+                self.submitted_target_ee_base_m = target
             if finish_task:
                 self.finishing_task = True
                 self.settled_samples = 0
@@ -544,9 +546,10 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
                 last_sequence = sequence
                 try:
                     reach = adapter.policy_task == REACH_TASK
-                    max_increment = controller.limits.task_target_speed_m_s / adapter.control.policy_hz if reach else None
-                    candidate = adapter.preview(request.action, measurement=measurement, max_increment_m=max_increment,
-                                                require_seed_in_bounds=reach, allow_stationary=reach)
+                    candidate = adapter.preview(request.action,
+                                                measurement=controller.measurement if reach else measurement,
+                                                commanded_orientation=(controller.measurement.commanded_ee_quaternion_base_xyzw
+                                                                       if reach else None))
                     result.update(candidate.preview_fields())
                     if reach:
                         result.update(policy_task=adapter.policy_task, policy_hz=adapter.control.policy_hz)
@@ -568,12 +571,11 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                       max_increment_m=None, finish_task=False):
     reply = {"request_id": request.request_id, "session_id": request.session_id, "state_sequence": request.state_sequence,
              "xyz_receipt": True, "accepted": False, "gripper_execution_disabled": not request.task,
-             "tcp_validation_status": "unverified", "rejection_reason": None}
+             "tcp_validation_status": "unverified", "rejection_reason": None, "arm_submitted": False}
     reach = adapter.policy_task == REACH_TASK
     if reach:
         reply.update(observation_tcp_world_m=None, submission_tcp_world_m=None, commanded_tcp_world_m=None,
-                     requested_xyz_m=None, unadjusted_target_tcp_world_m=None, target_tcp_world_m=None,
-                     target_direction_adjusted=False, arm_submitted=False)
+                     requested_xyz_m=None, target_tcp_world_m=None)
     if request.session_id != controller.session_id:
         reply["rejection_reason"] = "controller_session_mismatch"
     elif (request.policy_task or PUSH_TASK) != adapter.policy_task:
@@ -598,12 +600,13 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
             measurement = controller.measurement
             if measurement is None:
                 raise ValueError("fresh_state_and_velocity_required")
+            commanded = commanded_pose(controller.raw)
             if reach:
                 # The observation sample authenticates the action. Its TCP is kept for comparison only.
                 observation = anchor[1]
                 tcp_poses = {
                     "observation_tcp_world_m": (observation.ee_position_base_m, observation.ee_quaternion_base_xyzw),
-                    "commanded_tcp_world_m": commanded_pose(controller.raw),
+                    "commanded_tcp_world_m": commanded,
                 }
                 for field, pose in tcp_poses.items():
                     tcp_base = adapter.tcp_position_base(*pose)
@@ -612,23 +615,25 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                     reply[field] = transform_point(adapter.world_from_base, tcp_base).tolist()
             candidate = adapter.preview(request.action, measurement=measurement,
                                         commanded_orientation=measurement.commanded_ee_quaternion_base_xyzw,
-                                        require_seed_in_bounds=True, allow_stationary=request.task,
-                                        max_increment_m=max_increment_m,
-                                        commanded_tcp_world_m=reply.get("commanded_tcp_world_m"))
+                                        require_seed_in_bounds=not reach, allow_stationary=request.task,
+                                        max_increment_m=max_increment_m)
+            reply.update(requested_xyz_m=candidate.delta_policy_world_m,
+                         target_rate_limited=candidate.target_rate_limited,
+                         target_limit_reasons=candidate.target_limit_reasons)
             if reach:
                 reply.update(submission_tcp_world_m=transform_point(adapter.world_from_base,
                                                                     candidate.actual_tcp_base_m).tolist(),
-                             requested_xyz_m=candidate.delta_policy_world_m,
-                             unadjusted_target_tcp_world_m=candidate.desired_target_world_m,
-                             target_tcp_world_m=candidate.accumulated_target_world_m,
-                             target_rate_limited=candidate.target_rate_limited,
-                             target_direction_adjusted=(candidate.accumulated_target_world_m
-                                                        != candidate.desired_target_world_m))
-            advance = move_xyz and adapter.target_world_m != candidate.accumulated_target_world_m
-            if finish_task and controller.status == "moving" and not controller.joined:
-                # Even a gripper-only last decision must release an outstanding hold at its existing target.
-                advance = True
+                             target_tcp_world_m=candidate.accumulated_target_world_m)
             target = candidate.candidate_ee_target_base_m
+            previous_target = controller.submitted_target_ee_base_m or commanded[0]
+            if reach:
+                # A zero XYZ action still targets the latest measured TCP and can replace a pending target.
+                advance = math.dist(target, previous_target) > 1e-12
+            else:
+                advance = move_xyz and adapter.target_world_m != candidate.accumulated_target_world_m
+            if finish_task and controller.status == "moving" and not controller.joined:
+                # Finish the last target as a finite motion, even when it equals the pending target.
+                advance = True
             command = RobotCommand(controller.session_id, request.state_sequence, anchor[1].timestamp_ns, COMMAND_TTL_NS,
                                    target, candidate.candidate_ee_quaternion_base_xyzw)
         except ValueError as exc:
@@ -636,18 +641,24 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
         else:
             receipt = controller.submit(encode(command), interrupted, expires_ns=anchor[0] + ttl, advance=advance,
                                         finish_task=finish_task)
+            actual = measurement.ee_position_base_m
+            velocity = measurement.cartesian_velocity_base
+            arm_submitted = receipt.accepted and advance
             reply.update(accepted=receipt.accepted, rejection_reason=receipt.reason, command_sequence=command.sequence,
                          target_ee_position_base_m=command.target_ee_position_base_m,
-                         target_tcp_world_m=candidate.accumulated_target_world_m)
+                         target_tcp_world_m=candidate.accumulated_target_world_m, arm_submitted=arm_submitted,
+                         submitted_target_delta_base_m=tuple(t - p for t, p in zip(target, previous_target))
+                         if arm_submitted else None,
+                         commanded_to_target_ee_m=math.dist(commanded[0], target),
+                         measured_to_commanded_ee_m=math.dist(actual, commanded[0]),
+                         measured_to_target_ee_m=math.dist(actual, target),
+                         actual_ee_speed_m_s=math.hypot(*velocity[:3]) if velocity is not None else None)
             if receipt.accepted:
-                if reach or request.task:
-                    reply["arm_submitted"] = advance
+                if not advance:
+                    reply["target_limit_reasons"] += ("target_unchanged" if move_xyz else "zero_xyz_action",)
                 if request.task:
                     reply.update(motion_completion=receipt.motion_completion,
-                                 requested_xyz_m=candidate.delta_policy_world_m,
-                                 target_rate_limited=candidate.target_rate_limited,
-                                 tracking_error_m=receipt.tracking_error_m,
-                                 actual_ee_speed_m_s=math.hypot(*controller.measurement.cartesian_velocity_base[:3]))
+                                 tracking_error_m=receipt.tracking_error_m)
                 return reply, candidate
         if controller.status == "armed":
             controller.status = "disarmed"  # An eligible submission consumes the local authorization even on refusal.
@@ -879,12 +890,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     if not 4 <= policy_hz <= 20:
         raise ValueError("policy_hz must be between 4 and 20")
     task_period_ns = round(1e9 / policy_hz)
-    if execute_task and preview_adapter.policy_task == REACH_TASK:
-        max_increment_m = limits.reach_target_lookahead_m
-        if max_increment_m is None:
-            max_increment_m = limits.max_speed * task_period_ns / 1e9
-    else:
-        max_increment_m = limits.task_target_speed_m_s * task_period_ns / 1e9
+    max_increment_m = (limits.task_target_speed_m_s * task_period_ns / 1e9
+                       if execute_task and preview_adapter.policy_task == PUSH_TASK else None)
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     reset_requested = threading.Event() if reset_plan is not None else None
@@ -1286,7 +1293,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         elif execute_xyz and request.task == execute_task:
                             reply, candidate = submit_xyz_action(controller, xyz_adapter, request, recent,
                                                                  arm_sequence, xyz_interrupted,
-                                                                 max_increment_m=max_increment_m if execute_task else None,
+                                                                 max_increment_m=max_increment_m,
                                                                  finish_task=execute_task and task_remaining == 1)
                             if candidate is not None:
                                 if execute_task:
@@ -1301,9 +1308,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                     task_remaining -= 1
                                     next_task_ns = submitted_ns + (task_period_ns if task_remaining else
                                                                    max(task_period_ns, GRIPPER_PERIOD_NS) + int(POLL_S * 1e9))
-                                    if (xyz_adapter.policy_task == PUSH_TASK or reply["arm_submitted"]
-                                            or xyz_adapter.target_world_m is None):
-                                        xyz_adapter.accept(candidate)
+                                    xyz_adapter.accept(candidate)
                                     grip_pending = candidate.candidate_robotiq_rpr
                                     reply.update(task_steps_remaining=task_remaining,
                                                  target_robotiq_rpr=grip_pending, policy_hz=policy_hz,
@@ -1312,8 +1317,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                 else:
                                     xyz_candidate = candidate
                                     xyz_request, last_xyz_message_ns = request, time.monotonic_ns()
-                            elif (reply["rejection_reason"] == REACH_TARGET_INFEASIBLE
-                                  or (execute_task and reply["rejection_reason"] != "expired_or_unknown_xyz_state")):
+                            elif execute_task and reply["rejection_reason"] != "expired_or_unknown_xyz_state":
                                 controller.stop("task_action_rejected")
                                 if xyz_adapter.policy_task == REACH_TASK:
                                     controller.log.warning("Reach action refused: %s", json.dumps(reply, allow_nan=False))
@@ -1637,12 +1641,10 @@ def main(argv=None):
         execute_xyz = execute_task or (args.mode == "serve" and args.ros_mode == "action-xyz")
         preview_adapter = None
         reset_plan = None
+        limits = None
         if args.mode == "serve":
-            if args.reset_config:
-                if not execute_xyz:
-                    raise ValueError("reset configuration requires action-xyz or action-task ROS mode")
-                limits = Limits.load(args.limits)
-                reset_plan = ResetPlan.load(Path(args.reset_config), limits)
+            if args.reset_config and not execute_xyz:
+                raise ValueError("reset configuration requires action-xyz or action-task ROS mode")
             if args.action_preview_config:
                 if not networked:
                     raise ValueError("action preview requires a network ROS mode")
@@ -1651,6 +1653,11 @@ def main(argv=None):
                     raise ValueError(f"Reach requires --policy-hz {preview_adapter.control.policy_hz}")
             if execute_xyz and preview_adapter is None:
                 raise ValueError("Policy execution requires the existing Policy YAML")
+            if execute_xyz and preview_adapter.policy_task == REACH_TASK:
+                limits = Limits.load(args.limits, require_approved_dynamics=True)
+            if args.reset_config:
+                limits = limits or Limits.load(args.limits)
+                reset_plan = ResetPlan.load(Path(args.reset_config), limits)
         robotiq_message_type = robotiq_output_type = None
         serve_feedback = (execute_task or reset_plan is not None
                           or (args.mode == "serve" and args.robotiq_feedback == "true"))
@@ -1681,7 +1688,7 @@ def main(argv=None):
             from std_srvs.srv import Trigger, TriggerResponse
 
             check_names(rospy)
-            if reset_plan is None:
+            if limits is None:
                 limits = Limits.load(args.limits)
             address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
             if not address:

@@ -1,5 +1,4 @@
 import json
-import math
 
 import numpy as np
 import pytest
@@ -34,52 +33,7 @@ def test_target_accumulates_and_transforms_from_policy_world_to_base():
     assert adapter.preview([0, 0, 0, 0], seed_tcp_world_m=(0, 0.6, 0.2)).accumulated_target_world_m == (0, 0.6, 0.2)
 
 
-@pytest.mark.parametrize("sign", [1, -1])
-def test_reach_updates_stay_within_the_commanded_and_previous_budgets(sign):
-    adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
-    measured = np.array([0.1, 0.6, 0.2])
-    commanded = measured + [0, sign * 0.0007, 0.0003]
-    previous = measured + [-0.0006, 0, 0]
-    adapter.target_world_m = tuple(previous)
-    budget = 0.001
-    target = adapter.preview([1, sign * 0.2, 0, -0.5], seed_tcp_world_m=measured,
-                             commanded_tcp_world_m=commanded, max_increment_m=budget)
-    delta = np.asarray(target.accumulated_target_world_m) - commanded
-    assert delta[0] > 0 and sign * delta[1] > 0
-    assert target.accumulated_target_world_m[2] == previous[2]
-    assert np.linalg.norm(delta) <= budget + 1e-12
-    assert np.linalg.norm(np.asarray(target.accumulated_target_world_m) - previous) <= budget + 1e-12
-    assert target.candidate_robotiq_rpr == 64
-    assert target.delta_policy_world_m == pytest.approx((0.1, sign * 0.02, 0))
-    assert adapter.target_world_m == tuple(previous)
-
-
-def test_reach_advances_other_axes_when_one_axis_is_at_the_training_limit():
-    adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
-    measured = np.array([0.49975, 0.6, 0.2])
-    commanded = np.array([0.5, 0.60055, 0.2])
-    budget = 0.0007
-    candidate = adapter.preview([1, 0.5, 0, 0], seed_tcp_world_m=measured,
-                                commanded_tcp_world_m=commanded, max_increment_m=budget)
-    target = np.asarray(candidate.accumulated_target_world_m)
-    assert target[0] == commanded[0]
-    assert target[1] > commanded[1] + 1e-6
-    assert target[2] == measured[2]
-    assert np.linalg.norm(target - commanded) <= budget + 1e-12
-
-
-def test_reach_target_stays_between_the_planner_and_native_endpoint_on_an_overshot_axis():
-    adapter = ActionAdapter(np.eye(4), policy_task=REACH_TASK)
-    measured = np.array([0.1, 0.6, 0.2])
-    commanded = measured + [0, 0.0002, 0]
-    budget = 0.001
-    target = adapter.preview([1, 0.001, 0, 0], seed_tcp_world_m=measured,
-                             commanded_tcp_world_m=commanded, max_increment_m=budget)
-    assert measured[1] + 0.0001 <= target.accumulated_target_world_m[1] < commanded[1]
-    assert target.accumulated_target_world_m[0] > commanded[0]
-
-
-def test_reach_preview_rebases_on_measured_pad_midpoint_and_caps_displacement():
+def test_reach_rebases_on_measured_pad_midpoint_and_only_clips_to_training_box():
     world_from_base = np.array([[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]])
     ee_from_tcp = np.eye(4)
     ee_from_tcp[2, 3] = -0.10
@@ -97,15 +51,13 @@ def test_reach_preview_rebases_on_measured_pad_midpoint_and_caps_displacement():
         adapter.preview(action)
     rebased = adapter.preview(action, measurement=second)
     np.testing.assert_allclose(rebased.accumulated_target_world_m, (-0.04, 0.63, 0.225))
-    budget = 0.005
-    capped = adapter.preview(action, measurement=second, max_increment_m=budget)
-    assert capped.target_rate_limited
-    measured = (-0.08, 0.68, 0.2)
-    assert math.dist(capped.accumulated_target_world_m, measured) == pytest.approx(budget)
+    assert not rebased.target_rate_limited and not rebased.target_limit_reasons
+    zero_axis = adapter.preview([0.4, -0.5, 0, 0], measurement=second)
+    np.testing.assert_allclose(zero_axis.accumulated_target_world_m, (-0.04, 0.63, 0.2))
     clipped = adapter.preview([1, 1, 1, -1], seed_tcp_world_m=(0.49, 0.96, 0.45))
     assert clipped.training_target_clipped and clipped.candidate_robotiq_rpr == 0
     assert clipped.accumulated_target_world_m == pytest.approx((0.5, 1, 0.5))
-    assert adapter.target_world_m == proposed.accumulated_target_world_m
+    assert adapter.target_world_m is None
 
 
 @pytest.mark.parametrize(("action", "position"), [(-2, 0), (-1, 0), (-0.5, 64), (0, 128), (0.5, 191), (1, 255), (2, 255)])

@@ -418,17 +418,17 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 
 三项均为笛卡尔平移的合量上限。显式配置时用 Franky 0.9.1 Cartesian 规划器的单轴基准
 `(0.68 m/s, 1.6 m/s², 416 m/s³)` 换算，每个因子等于合量上限除以 `√3 × 单轴基准`。
-完整三项会替代旧的保守动力学限幅。未填写该对象时，旧 JSON 的限幅和原 SDK 因子继续生效。
-首次单轴诊断继续使用首动限制。相同 JSON 用于其他普通笛卡尔入口时也会应用其批准值。
+Reach Policy 实机执行须提供已获现场批准的完整三项。只读预览不要求该对象。
+其他入口仍按各自原有规则读取已有配置，首次单轴诊断继续使用首动限制。
 [Franky 0.9.1 Cartesian 规划器](https://raw.githubusercontent.com/timschneider42/franky/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/cartesian_waypoint_motion.cpp)
 
-### Reach 连续目标前视距离
+### Reach 目标提交
 
-可在同一 JSON 的 `safety` 对象中（没有 `safety` 时放在根对象）添加 `reach_target_lookahead_m`，
-与 `max_step_m` 同级。这个可选字段以米为单位，必须大于零且不超过 `max_step_m`。
-例如 `"reach_target_lookahead_m": 0.003` 表示 3 mm，数值须现场验证后使用。
-省略该字段时沿用 `合速度上限 × 决策周期`。该字段只用于 Reach 连续执行，Franky 仍读取原有的
-`approved_dynamics`。提交时仍检查跟踪误差、工作区以及指令位移加实测与指令位置差是否符合最大步长。
+Reach 以 8 Hz 用最新实测 TCP 加上每轴 100 mm 乘策略输出，并按训练目标箱裁剪。
+从 TCP 换算到固定姿态的 EE 目标后，直接提交给 Franky 异步规划。控制器检查本地运动授权、
+状态时效、工作空间及最大步长。运动段的步长预算同时计入指令位移和实测与指令位置差。
+目标超出应用层限制时记录拒绝原因，正在运行的任务按现有受监督停止流程结束。
+执行期间继续检查实测速度及机器人状态。
 
 ### 启动与授权
 
@@ -465,20 +465,22 @@ read -r -p '现场批准的 Robotiq rSP rFR: ' GRIPPER_SPEED GRIPPER_FORCE
 Push 首步从实测 TCP 起算，后续动作以最近接纳的绝对 TCP 目标为基准。应用训练的 5 mm 尺度后，
 用 `合速度上限 ÷ √3 × 决策周期` 限制 XYZ 增量。默认 5 mm/s、8 Hz 时，上限约为 0.361 mm。
 
-Reach 每步从最新实测 TCP 按训练的 100 mm 尺度计算期望点。前视距离同时限制目标相对规划器当前
-指令位置的距离和相对上一目标的变化量。显式配置 10 mm/s、8 Hz 且省略前视距离时，两项距离上限均为
-1.25 mm。Franky 的单轴规划速度上限约为 5.774 mm/s。
-
 Franky 0.9.1 在同一 Cartesian Pose 控制流中接纳最新绝对目标。每条新指令使用原生异步
 `CartesianMotion`，抵达目标后保持，允许途中更新。Robotiq 独立以不超过 8 Hz 提交最新目标，
 使用现有反馈监控故障与断线。控制端选取最新有效动作，重复消息和过期历史动作不能维持任务。
-先以 8 Hz 验收，再通过 `policy_hz:=20` 尝试提高决策频率。[Franky 0.9.1 运动更新源码](https://github.com/TimSchneider42/franky/blob/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/motion_generator.cpp)
+Reach 固定使用 8 Hz。Push 可先以 8 Hz 验收，再通过 `policy_hz:=20` 尝试提高决策频率。
+[Franky 0.9.1 运动更新源码](https://github.com/TimSchneider42/franky/blob/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/motion_generator.cpp)
 
-4090 的逐条回执包含 `action_update_hz`、`arm_submission_hz`、`actual_ee_speed_m_s` 和
-`tracking_error_m`。回执中的 `arm_submitted` 只表示目标已提交。达到步数上限时，最后一个
-Cartesian 目标使用原有动力学并在到达后结束。若最后一步只更新夹爪，仍在执行的手臂目标原样提交为
-有限运动。控制端确认 Franky 退出、连续两次收到新的 Idle 和静止状态，并留出最后一次夹爪更新周期。
-任务成功停止时报告 `status: stopped` 和 `reason: task_step_limit`。物体任务成功需单独观察。
+4090 的逐条回执包含 `action_update_hz`、`arm_submission_hz` 和 `actual_ee_speed_m_s`。
+`requested_xyz_m` 是 policy world 中未限幅的请求位移，`submitted_target_delta_base_m`
+是本次实际提交相对上次提交的基座坐标位移。首次提交以当前指令 EE 为参考，未提交时为空。
+`commanded_to_target_ee_m` 是规划剩余行程，`measured_to_commanded_ee_m` 是实测跟踪误差，
+`measured_to_target_ee_m` 是实测位置距目标的误差。旧 `tracking_error_m` 字段沿用实测到目标
+的含义。`target_limit_reasons` 记录适配阶段的目标限制，拒绝继续使用 `rejection_reason`。
+回执中的 `arm_submitted` 只表示目标已提交。达到步数上限时，最后一个
+Cartesian 目标使用原有动力学并在到达后结束。Reach 的零 XYZ 动作以当前实测 TCP 为目标，
+仍可替换正在执行的目标。控制端确认 Franky 正常结束后，在新的 Idle 样本上确认停稳，并留出最后一次夹爪更新周期。
+任务成功停止时报告 `status: stopped` 和 `reason: task_step_limit`。任务达标需根据实测反馈另行判断。
 夹爪 `closing_contact` 表示 Driver 报告闭合接触，仍需现场判断抓持。
 
 需要中止时在 OptiPlex 运行 `xyz-access --stop`。断线或硬件故障在收尾阶段仍可中止。最后一个

@@ -1,0 +1,12 @@
+{
+  "entry_ee_position_base_m": null,
+  "entry_tolerance_m": null,
+  "return_waypoints_base_m": [],
+  "initial_ee_position_base_m": null,
+  "ee_quaternion_base_xyzw": null,
+  "gripper": {
+    "position": null,
+    "speed": null,
+    "force": null
+  }
+}

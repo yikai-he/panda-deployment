@@ -188,6 +188,15 @@ def test_dry_run_30_hz_inputs_use_fixed_20_hz_ticks():
     assert good[-1]["accumulated_target_world_m"][0] == pytest.approx(0.005 * len(good))
 
 
+def test_replay_drops_accumulated_push_target_on_controller_session_change():
+    inputs = [log_record(1, 0), log_record(2, 50), log_record(3, 100)]
+    for row, controller in zip(inputs, ("before-reset", "before-reset", "after-reset")):
+        row["policy"]["robot_state"]["controller_session_id"] = controller
+    targets = [row["accumulated_target_world_m"][0] for row in replay(inputs)
+               if row["safety_status"] == "diagnostic_unverified_calibration"]
+    assert targets == pytest.approx([0.005, 0.010, 0.005])
+
+
 def test_reach_replay_uses_125ms_ticks_and_rejects_mixed_push_log():
     inputs = [log_record(1, 0), log_record(2, 50), log_record(3, 125), log_record(4, 250)]
     for row in inputs[:3]:

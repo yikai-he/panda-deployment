@@ -180,9 +180,13 @@ def setup(tmp_path, monkeypatch, request):
     }))
     limits = Limits.load(path)
     robot = FakeRobot()
-    robot.stream = param == "task"
+    task_mode = param in ("task", "reset")
+    execute_xyz = param == "xyz" or task_mode
+    robot.stream = task_mode
 
     def cartesian_motion(affine, ref, **kwargs):
+        if param == "reset" and kwargs["return_when_finished"]:
+            robot.stream = robot.hold = False
         assert ref == "absolute" and kwargs["return_when_finished"] is not robot.stream
         return affine[0]
 
@@ -194,11 +198,22 @@ def setup(tmp_path, monkeypatch, request):
     ros = FakeRos()
     errors = []
     preview_adapter = None
-    if param in ("preview", "reach-preview", "xyz", "task"):
+    reset_options = {}
+    if param == "reset":
+        ros.reset_config = tmp_path / "reset.json"
+        ros.reset_config.write_text(json.dumps({
+            "entry_ee_position_base_m": [0.25, 0.125, 0.5], "entry_tolerance_m": 0.0005,
+            "return_waypoints_base_m": [[0.2512, 0.125, 0.5]],
+            "initial_ee_position_base_m": [0.2524, 0.125, 0.5],
+            "ee_quaternion_base_xyzw": [0, 0, 0, 1],
+            "gripper": {"position": 10, "speed": 20, "force": 5},
+        }))
+        reset_options["reset_plan"] = hardware.ResetPlan.load(ros.reset_config, limits)
+    if param in ("preview", "reach-preview") or execute_xyz:
         config_name = "policy_reach_cube_ros_smoke.yaml" if param == "reach-preview" else "policy_push_cube_ros_smoke.yaml"
         config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
-        if param in ("xyz", "task"):
+        if execute_xyz:
             monkeypatch.setattr(hardware, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
             local_requests = deque()
             channel = Mock()
@@ -226,10 +241,10 @@ def setup(tmp_path, monkeypatch, request):
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "reach-preview", "xyz", "task"),
-                           robotiq_message_type=SimpleNamespace if param in ("robotiq", "task") else None,
-                           preview_adapter=preview_adapter, execute_xyz=param in ("xyz", "task"),
-                           robotiq_output_type=SimpleNamespace if param == "task" else None)
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "reach-preview") or execute_xyz,
+                           robotiq_message_type=SimpleNamespace if param == "robotiq" or task_mode else None,
+                           preview_adapter=preview_adapter, execute_xyz=execute_xyz,
+                           robotiq_output_type=SimpleNamespace if task_mode else None, **reset_options)
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -742,6 +757,82 @@ def gripper_bus(monkeypatch):
     return bus
 
 
+@pytest.mark.parametrize("setup", ["reset"], indirect=True)
+@pytest.mark.parametrize("restore_outcome", ["complete", "contact", "abort"])
+def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper(
+        setup, tmp_path, caplog, restore_outcome):
+    ros, robot, initial = setup
+    ros.get_name = lambda: "/synthetic_controller"
+    ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
+    ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
+    ros.Publisher(ROBOTIQ_INPUT, SimpleNamespace, queue_size=1)
+    wrong_config = tmp_path / "different-reset.json"
+    wrong_config.write_text(ros.reset_config.read_text() + "\n")
+    assert hardware.main(["reset", "--authorize", "--config", str(wrong_config)]) == 0
+    wait(lambda: "route digest mismatch" in caplog.text or None)
+    assert not robot.moves
+
+    feedback = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=30, gPO=30, gCU=0)
+    shutdown = threading.Event()
+    commands = []
+
+    def grip(msg):
+        command = msg.data
+        commands.append((command.rGTO, command.rPR))
+        feedback.update(gGTO=command.rGTO, gPR=command.rPR)
+        if command.rGTO == 0:
+            feedback["gOBJ"] = 3
+        elif command.rPR == 10:
+            feedback.update(gPO=10 if restore_outcome == "complete" else 30,
+                            gOBJ=3 if restore_outcome == "complete" else 1)
+        else:
+            feedback["gOBJ"] = 0  # Policy leaves an in-progress gripper command.
+
+    def feedback_loop():
+        while not shutdown.wait(0.01):
+            ros.subscribers[ROBOTIQ_INPUT](SimpleNamespace(**feedback))
+
+    sub = ros.Subscriber(ROBOTIQ_OUTPUT, SimpleNamespace, grip, queue_size=1)
+    driver = threading.Thread(target=feedback_loop)
+    driver.start()
+    try:
+        wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
+        robot.hold = True
+        assert hardware.main(["xyz-access", "--authorize-task", "3", "20", "5"]) == 0
+        armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"))
+        active = ActionPreview(initial.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
+                               execute_xyz=True, task=True)
+        assert publish_action_request(ros, active)["accepted"]
+        wait(lambda: (1, 128) in commands or None)
+        assert hardware.main(["reset", "--authorize", "--config", str(ros.reset_config)]) == 0
+        if restore_outcome == "abort":
+            wait(lambda: len(robot.moves) == 2 or None)
+            assert hardware.main(["xyz-access", "--stop"]) == 0
+            wait(lambda: robot.stops == 1 and robot.target is None or None)
+            assert len(robot.moves) == 2 and commands == [(1, 128), (0, 128)]
+            return
+        terminal_status = "disarmed" if restore_outcome == "complete" else "fault"
+        terminal = wait(lambda: matching(ros, STATE, lambda state:
+                        state.session_id != initial.session_id and state.controller_status == terminal_status))
+        stopped = matching(ros, RESULT, lambda result: result.session_id == initial.session_id)
+        assert stopped.status == "stopped" and stopped.reason == "stop_requested"
+        assert robot.controlled_stops == 1
+        assert [move[0] for move in robot.moves[1:]] == pytest.approx([0.2512, 0.2524])
+        assert commands[:3] == [(1, 128), (0, 128), (1, 10)]
+        if restore_outcome == "complete":
+            assert terminal.measurement.ee_position_base_m == pytest.approx((0.2524, 0.125, 0.5))
+            assert terminal.measurement.gripper_width_m == pytest.approx((229 - 10) / 226 * 0.08)
+            stale = replace(active, request_id=uuid.uuid4().hex, execute_xyz=False, task=False)
+            assert publish_action_request(ros, stale)["rejection_reason"] == "controller_session_mismatch"
+        else:
+            assert terminal.fault_reason == "reset_gripper_unconfirmed"
+            assert commands[-1] == (0, 10)
+    finally:
+        shutdown.set()
+        driver.join(timeout=1)
+        sub.unregister()
+
+
 def test_manual_gripper_sends_once_and_confirms_position_from_fresh_feedback(gripper_bus):
     bus = gripper_bus
     bus.after = [bus.initial, dict(bus.initial, gPR=50, gPO=35, gOBJ=0), dict(bus.initial, gPR=50, gPO=48)]
@@ -1036,6 +1127,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     assert launch.find("arg[@name='robotiq_feedback']").get("default") == "false"
     assert launch.find("arg[@name='action_preview_config']").get("default") == ""
     assert launch.find("arg[@name='policy_hz']").get("default") == "8"
+    assert launch.find("arg[@name='reset_config']").get("default") == ""
     node = launch.find("node")
     assert node.get("pkg") == ElementTree.parse(root / "package.xml").findtext("name")
     assert node.get("type") == Path(hardware.__file__).name and node.get("launch-prefix") == "/usr/bin/python3 -B"
@@ -1060,7 +1152,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     monkeypatch.setattr(hardware, "run_controller", run)
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
     path = tmp_path / "approved limits.json"
-    argv = ["serve", "--limits", str(path), "__name:=panda_hardware_controller", "__log:=synthetic.log"]
+    argv = ["serve", "--limits", str(path), "--reset-config", "", "__name:=panda_hardware_controller", "__log:=synthetic.log"]
     if mode == "local":
         argv += ["--ros-mode", "local"]
         assert hardware.main([*argv, "--confirm-fci-and-collision-settings",

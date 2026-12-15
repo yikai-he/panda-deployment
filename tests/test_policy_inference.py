@@ -441,6 +441,39 @@ def test_hardware_telemetry_remains_read_only_and_missing_width_blocks_action(di
     assert settings["tcp_offset_source"] == "historical_estimate" and settings["tcp_validation_status"] == "unverified"
 
 
+@pytest.mark.parametrize("observe_reset", [False, True])
+def test_reset_session_clears_live_observation_history(diagnostic_policy, monkeypatch, observe_reset):
+    from panda_deployment.control_protocol import HARDWARE_STATE_TOPIC, RobotMeasurement, RobotState, encode
+    from panda_deployment.robot_state import LatestStateWriter
+
+    ipc = robot_config(diagnostic_policy)
+    diagnostic_policy.config["task"] = REACH_TASK
+    diagnostic_policy.config["robot_state"].update(topic=HARDWARE_STATE_TOPIC, tcp_offset_ee_m=[0.0, 0.0, -0.099])
+    diagnostic_policy.path.write_text(yaml.safe_dump(diagnostic_policy.config))
+    session = PolicySession(diagnostic_policy.path, live=True)
+    clock = [1_000_000_000]
+    monkeypatch.setattr(inference.time, "monotonic_ns", lambda: clock[0])
+
+    with LatestStateWriter(ipc, topic=HARDWARE_STATE_TOPIC) as writer:
+        def process(number, session_id, status):
+            clock[0] += 125_000_000
+            measured = RobotMeasurement(clock[0], (0.25 + 0.01 * number, 0.125, 0.5), (0, 0, 0, 1),
+                                        (0,) * 7, (0,) * 7, (0,) * 6, 0.06, robot_mode="Idle")
+            writer.receive(encode(RobotState(session_id, number, clock[0], status, True, measured)))
+            frame, pose = pair(number, x=number / 100)
+            return session.process(replace(frame, acquisition_monotonic_ns=clock[0]), pose)
+
+        before = process(1, "before-reset", "moving")
+        moving = process(2, "before-reset", "moving")
+        assert moving["observation"][18:36] == before["observation"][:18]
+        if observe_reset:
+            assert process(3, "after-reset", "stopped")["action"] is None
+        reset = process(4, "after-reset", "disarmed")
+        assert reset["action_valid"]
+        assert reset["observation"][:18] == reset["observation"][18:36]
+        assert reset["history_reset_reason"] == ("robot_state_invalid" if observe_reset else "robot_state_continuity_changed")
+
+
 @pytest.mark.parametrize("offset", [[0, 0], [0, 0, float("nan")], [False, 0, -0.099]])
 def test_hardware_rejects_malformed_ee_to_tcp_offset(diagnostic_policy, offset):
     from panda_deployment.control_protocol import HARDWARE_STATE_TOPIC

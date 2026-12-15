@@ -105,7 +105,7 @@ def apply_tick(tick, adapter, timeline, max_state_age_ns):
         elif age is None or not 0 <= age <= max_state_age_ns:
             reason = "stale_or_future_robot_state"
         else:
-            identity = (tick.sample.source, state_session)
+            identity = (tick.sample.source, state_session, state.get("controller_session_id"))
             if identity != timeline.get("identity"):
                 adapter.reset()
                 timeline.update(identity=identity, last_state_sequence=0)

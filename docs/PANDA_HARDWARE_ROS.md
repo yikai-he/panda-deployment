@@ -237,6 +237,46 @@ read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
 输出均未接入。现场完成方向和标定确认后，实机验收沿用上文独立回环 Master **本机模式**的
 显式运动授权和停止流程，或使用下方的单步 Policy XYZ 模式。预览结果没有运动授权。
 
+## Episode reset
+
+Copy `configs/episode_reset.example.json` to `configs/local/episode_reset.json` and fill in the
+site-validated route. Keep historical EE measurements with the local experiment records as
+diagnostic references. The template leaves all motion targets unset.
+
+`entry_ee_position_base_m` and `entry_tolerance_m` define the approved start region for the
+return. Validate the approach to the first waypoint from that region. The controller traverses
+`return_waypoints_base_m` in order, then `initial_ee_position_base_m`, using the held
+`ee_quaternion_base_xyzw` throughout. The gripper configuration gives the approved Robotiq
+`position`, `speed`, and `force` register bytes. The gripper is restored after the last waypoint settles.
+
+Preview the complete path offline using the measured start and the same limits JSON used by the
+controller. Supply `--commanded-ee-base-m` and `--ee-quaternion-base-xyzw` when you have those
+measurements. The preview defaults to the measured XYZ for the commanded XYZ and to the
+configured orientation. It checks the Cartesian limits. Validation of the full physical path and
+clearance belongs in the site-approved route.
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py reset --dry-run \
+  --config configs/local/episode_reset.json \
+  --limits configs/local/panda_cartesian_move.json \
+  --start-ee-base-m "$START_X" "$START_Y" "$START_Z"
+```
+
+In the existing `action-xyz` or `action-task` launch, add
+`reset_config:="$PWD/configs/local/episode_reset.json"`. The controller loads the file at startup.
+On the control computer, authorize one reset with the exact same file.
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py reset --authorize \
+  --config configs/local/episode_reset.json
+```
+
+The command submits a request over the existing local authorization socket. The controller stops
+the current policy, invalidates the old action session and history, and publishes stopped state
+throughout the reset. Check the controller log for completion and wait for `disarmed`. A new
+policy run requires its own local authorization. The existing `xyz-access --stop` command cancels
+an active reset. A failed reset leaves the controller stopped or faulted.
+
 ## 单步 Policy XYZ 执行
 
 在实验室批准的隔离网络使用 `action-xyz`，确保只有授权节点能发布到现有 Action Topic。

@@ -186,6 +186,7 @@ class ResetPlan:
     orientation: Quaternion
     gripper: Tuple[int, int, int]
     dynamic: Optional[DynamicReset] = None
+    landing_tolerance_m: Optional[float] = None
 
     @classmethod
     def load(cls, path, limits):
@@ -196,6 +197,11 @@ class ResetPlan:
         mode = data.get("mode", "fixed")
         if mode not in ("fixed", "dynamic"):
             raise ValueError("reset mode must be fixed or dynamic")
+        landing_tolerance = None
+        if "landing_tolerance_m" in data:
+            landing_tolerance = finite_number(data["landing_tolerance_m"], "landing_tolerance_m")
+            if landing_tolerance <= 0:
+                raise ValueError("landing_tolerance_m must be positive")
         initial = finite_vector(data["initial_ee_position_base_m"], 3, "reset initial EE position")
         orientation = unit_quaternion(data["ee_quaternion_base_xyzw"], "reset EE orientation")
         grip = data["gripper"]
@@ -205,7 +211,8 @@ class ResetPlan:
         digest = hashlib.sha256(source).hexdigest()
         if mode == "dynamic":
             dynamic = DynamicReset.load(data, path, initial, limits)
-            return cls(digest, None, None, (initial,), orientation, values, dynamic)
+            return cls(digest, None, None, (initial,), orientation, values, dynamic,
+                       landing_tolerance_m=landing_tolerance)
         entry = finite_vector(data["entry_ee_position_base_m"], 3, "reset entry EE position")
         tolerance = finite_number(data["entry_tolerance_m"], "reset entry tolerance")
         if not 0 < tolerance <= limits.max_step:
@@ -214,7 +221,7 @@ class ResetPlan:
         if not isinstance(waypoints, list):
             raise ValueError("reset return waypoints must be a list of Robot Base XYZ positions")
         targets = tuple(finite_vector(point, 3, "reset waypoint") for point in waypoints) + (initial,)
-        plan = cls(digest, entry, tolerance, targets, orientation, values)
+        plan = cls(digest, entry, tolerance, targets, orientation, values, landing_tolerance_m=landing_tolerance)
         plan.validate(entry, entry, orientation, limits)
         return plan
 

@@ -1,7 +1,9 @@
 import json
 import math
+import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -82,6 +84,88 @@ def test_reset_config_cannot_enable_motion_in_state_only_mode(reset_files, monke
     backend.assert_not_called()
 
 
+RECORDED_START = (0.6616979, -0.0412927, 0.2377175)
+RECORDED_TARGET = (0.662516, -0.0414817, 0.260)
+RECORDED_LANDING = (0.661342, -0.0412345, 0.256942)
+
+
+@pytest.mark.parametrize(("reset", "configured_tolerance", "landed", "accepted"), [
+    pytest.param(True, None, RECORDED_LANDING, False, id="reset-default-rejects-trace"),
+    pytest.param(True, 0.004, RECORDED_LANDING, True, id="reset-override-accepts-trace"),
+    pytest.param(False, 0.004, RECORDED_LANDING, False, id="point-to-point-keeps-default"),
+    pytest.param(True, 0.025, RECORDED_START, False, id="reset-still-requires-progress"),
+])
+def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_tolerance, landed, accepted):
+    config, data, args = reset_files
+    limits = replace(hardware.Limits.load(Path(args[3])), workspace_min=(0, -0.1, 0), max_step=0.045)
+    home = (RECORDED_TARGET[0], RECORDED_TARGET[1], 0.265)
+    data.update(entry_ee_position_base_m=RECORDED_START, return_waypoints_base_m=[RECORDED_TARGET],
+                initial_ee_position_base_m=home)
+    if configured_tolerance is not None:
+        data["landing_tolerance_m"] = configured_tolerance
+    config.write_text(json.dumps(data))
+    plan = hardware.ResetPlan.load(config, limits)
+    assert plan.landing_tolerance_m == configured_tolerance
+
+    sdk = Mock()
+    sdk.Affine.side_effect = lambda *, translation, quaternion: translation
+    sdk.CartesianMotion.side_effect = lambda target, *args, **kwargs: target
+    robot = Mock()
+    robot.poll_motion.return_value = True
+    results = []
+    controller = hardware.Controller(sdk, robot, limits, results.append)
+    zero_twist = SimpleNamespace(linear_m_s=(0,) * 3, angular_rad_s=(0,) * 3)
+
+    def replay_stationary_sample():
+        count = robot.move.call_count
+        measured = RECORDED_START if count == 0 else landed if count == 1 else home
+        commanded = RECORDED_START if count == 0 else RECORDED_TARGET if count == 1 else home
+        controller.raw = SimpleNamespace(O_T_EE_c=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *commanded, 1),
+                                         O_ddP_EE_c=(0,) * 6, joint_contact=(0,) * 7, joint_collision=(0,) * 7,
+                                         cartesian_contact=(0,) * 6, cartesian_collision=(0,) * 6)
+        controller.sample = SimpleNamespace(ee_position_base_m=measured, ee_quaternion_base_xyzw=plan.orientation,
+                                            joint_velocities_rad_s=(0,) * 7, robot_mode="Idle", current_errors=(),
+                                            estimated_cartesian_velocity_base=zero_twist,
+                                            commanded_cartesian_velocity_base=zero_twist,
+                                            host_observed_monotonic_ns=time.monotonic_ns(), robot_time_ms=1)
+        controller.measurement = hardware.RobotMeasurement(time.time_ns(), measured, plan.orientation,
+                                                           (0,) * 7, (0,) * 7, (0,) * 6, 0.04)
+
+    controller.read = replay_stationary_sample
+    if reset:
+        def run_reset():
+            return hardware.execute_episode_reset(controller, plan, lambda: False, Mock(), lambda: True,
+                                                  lambda monitor: monitor(True))
+
+        if accepted:
+            run_reset()
+            assert robot.move.call_count == 2 and controller.status == "disarmed"
+        else:
+            with pytest.raises(RuntimeError, match="target_not_reached"):
+                run_reset()
+            assert robot.move.call_count == 1
+    else:
+        controller.read()
+        assert controller.arm() is None
+        command = hardware.RobotCommand(controller.session_id, 1, time.time_ns(),
+                                        hardware.COMMAND_TTL_NS, RECORDED_TARGET, plan.orientation)
+        assert controller.submit(hardware.encode(command), lambda: False).accepted
+        for _ in range(2):
+            controller.read()
+            controller.supervise()
+
+    error = math.dist(landed, RECORDED_TARGET)
+    assert results[0].final_error_m == pytest.approx(error)
+    assert results[0].reason == (None if accepted else "target_not_reached")
+    if reset and not accepted:
+        tolerance = configured_tolerance or max(0.001, 0.05 * math.dist(RECORDED_START, RECORDED_TARGET))
+        assert "target_not_reached reset_waypoint=1" in caplog.text
+        assert f"target_ee_base_m={RECORDED_TARGET} actual_ee_base_m={landed}" in caplog.text
+        assert f"error_m={error:.9g} landing_tolerance_m={tolerance:.9g}" in caplog.text
+    else:
+        assert "target_not_reached reset_waypoint=" not in caplog.text
+
+
 @pytest.fixture
 def dynamic_files(reset_files, reset_validator):
     config, _, args = reset_files
@@ -92,6 +176,7 @@ def dynamic_files(reset_files, reset_validator):
         "clearance_region_base_m": {"min": [0.19, 0.09, 0.54], "max": [0.41, 0.31, 0.56]},
         "clearance_z_base_m": 0.55,
         "initial_ee_position_base_m": [0.275, 0.125, 0.5],
+        "landing_tolerance_m": 0.004,
         "ee_quaternion_base_xyzw": [0, 0, 0, 1],
         "gripper": {"position": 10, "speed": 20, "force": 5},
         "validator_executable": validator.name,
@@ -111,6 +196,7 @@ def dynamic_files(reset_files, reset_validator):
 ])
 def test_dynamic_route_lifts_traverses_and_lowers_from_live_state(dynamic_files, measured, commanded):
     _, data, _, limits, plan, state = dynamic_files
+    assert plan.landing_tolerance_m == data["landing_tolerance_m"]
     state = replace(state, measured_ee_base_m=measured, commanded_ee_base_m=commanded)
     targets, segments, windows, motion_windows = plan.prepare_dynamic(state, limits, lambda: None)
     assert targets[-1] == tuple(data["initial_ee_position_base_m"])

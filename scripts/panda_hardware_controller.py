@@ -385,7 +385,7 @@ class Controller:
             self.log_termination("sdk_motion_error", level=logging.ERROR, sdk_error=repr(exc))
             raise
 
-    def supervise(self):
+    def supervise(self, *, reset_waypoint=None, reset_landing_tolerance_m=None):
         if self.status not in ("armed", "moving"):
             return
         now = time.monotonic_ns()
@@ -438,10 +438,17 @@ class Controller:
             return
         distance = math.dist(start, target)
         progress = sum((p - a) * (t - a) / distance for p, a, t in zip(actual, start, target))
-        if error <= landing_tolerance_m(distance) and progress >= distance / 4:
+        tolerance = landing_tolerance_m(distance)
+        if reset_waypoint is not None and reset_landing_tolerance_m is not None:
+            tolerance = reset_landing_tolerance_m
+        if error <= tolerance and progress >= distance / 4:
             self.status = "disarmed"
             self._finish("completed", error=error)
         else:
+            if reset_waypoint is not None:
+                self.log.warning("target_not_reached reset_waypoint=%d target_ee_base_m=%s actual_ee_base_m=%s "
+                                 "error_m=%.9g landing_tolerance_m=%.9g",
+                                 reset_waypoint, target, actual, error, tolerance)
             self.stop("target_not_reached", error=error)
 
     def _finish(self, status, reason=None, error=None, grip=(None, None)):
@@ -830,7 +837,7 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
             while controller.status == "moving":
                 read_stopped()
                 check_pending_waypoint()
-                controller.supervise()
+                controller.supervise(reset_waypoint=index + 1, reset_landing_tolerance_m=plan.landing_tolerance_m)
             if controller.status != "disarmed":
                 raise RuntimeError(controller.fault_reason or "reset waypoint did not complete")
             commanded, orientation = wait_for_reset_settling(

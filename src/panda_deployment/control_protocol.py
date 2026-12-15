@@ -14,6 +14,8 @@ ACTION_PREVIEW_RESULT_TOPIC = "/panda_hardware/action_preview_result"
 ACTION_PREVIEW_TTL_NS = 1_000_000_000
 POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
+PUSH_TASK = "panda-push-cube-v3"
+REACH_TASK = "panda-reach-v3"
 CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
 
 XYZ = Tuple[float, float, float]
@@ -164,6 +166,7 @@ class ActionPreview:
     action: Tuple[float, float, float, float]
     execute_xyz: bool = False
     task: bool = False
+    policy_task: Optional[str] = None
 
     def __post_init__(self):
         check_session_id(self.session_id)
@@ -176,6 +179,8 @@ class ActionPreview:
             raise ValueError("execute_xyz must be boolean")
         if type(self.task) is not bool or (self.task and not self.execute_xyz):
             raise ValueError("task requires XYZ execution")
+        if self.policy_task is not None and self.policy_task not in (PUSH_TASK, REACH_TASK):
+            raise ValueError("unsupported action policy task")
 
 
 @dataclass(frozen=True)
@@ -237,7 +242,7 @@ def encode(message):
         raise ValueError("unsupported control message")
     payload = asdict(message)
     if kind == "action_preview":
-        for field in ("execute_xyz", "task"):
+        for field in ("execute_xyz", "task", "policy_task"):
             if not payload[field]:
                 del payload[field]
     if kind == "motion_result" and payload["gripper_status"] is None:

@@ -16,13 +16,14 @@ from unittest.mock import Mock
 import pytest
 
 from panda_deployment.control_protocol import (
-    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, ActionPreview, CommandReceipt,
+    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt,
     MotionResult, RobotCommand, RobotState, decode, encode,
 )
 from panda_deployment.franky_motion import Limits
 from panda_deployment import franky_readonly
 from panda_deployment.robot_state import LatestStateWriter, read_snapshot
 from scripts import panda_hardware_controller as hardware
+from scripts import ros_state_reader
 from scripts.ros_state_reader import send_action_preview
 from scripts.panda_hardware_controller import (
     ARM, COMMAND, RECEIPT, RESULT, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, STATE, STOP, check_ros_transport, run_controller,
@@ -193,8 +194,9 @@ def setup(tmp_path, monkeypatch, request):
     ros = FakeRos()
     errors = []
     preview_adapter = None
-    if param in ("preview", "xyz", "task"):
-        config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_push_cube_ros_smoke.yaml"
+    if param in ("preview", "reach-preview", "xyz", "task"):
+        config_name = "policy_reach_cube_ros_smoke.yaml" if param == "reach-preview" else "policy_push_cube_ros_smoke.yaml"
+        config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
         if param in ("xyz", "task"):
             monkeypatch.setattr(hardware, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
@@ -224,7 +226,7 @@ def setup(tmp_path, monkeypatch, request):
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "xyz", "task"),
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "reach-preview", "xyz", "task"),
                            robotiq_message_type=SimpleNamespace if param in ("robotiq", "task") else None,
                            preview_adapter=preview_adapter, execute_xyz=param in ("xyz", "task"),
                            robotiq_output_type=SimpleNamespace if param == "task" else None)
@@ -444,6 +446,80 @@ def publish_action_request(ros, request):
     ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(request)))
     return wait(lambda: next((row for topic, value in reversed(ros.messages) if topic == ACTION_PREVIEW_RESULT_TOPIC
                               for row in [json.loads(value)] if row["request_id"] == request.request_id), None))
+
+
+@pytest.mark.parametrize(("setup", "selected"), [("reach-preview", REACH_TASK), ("preview", PUSH_TASK)], indirect=["setup"])
+def test_preview_only_accepts_matching_policy_task_before_scaling(setup, selected):
+    ros, robot, initial = setup
+    request = ActionPreview(initial.session_id, initial.sequence, uuid.uuid4().hex, [0, 0.5, 0, 0])
+    other = PUSH_TASK if selected == REACH_TASK else REACH_TASK
+    for label in ((None, other) if selected == REACH_TASK else (other,)):
+        rejected = publish_action_request(ros, replace(request, policy_task=label, request_id=uuid.uuid4().hex))
+        assert rejected["rejection_reason"] == "policy_task_mismatch"
+        assert "delta_policy_world_m" not in rejected
+    preview = publish_action_request(ros, replace(request, policy_task=selected))
+    assert preview["preview_accepted"] and preview["execution_disabled"]
+    assert preview["candidate_robotiq_rpr"] == 128
+    if selected == REACH_TASK:
+        assert preview["policy_hz"] == 8 and preview["target_rate_limited"]
+        assert preview["delta_policy_world_m"] == pytest.approx([0, 0.05, 0])
+        assert preview["candidate_ee_target_base_m"][0] == pytest.approx(0.25 + 0.005 / (math.sqrt(3) * 8))
+    else:
+        assert preview["delta_policy_world_m"] == pytest.approx([0, 0.0025, 0])
+    assert not robot.moves and not ros.services
+
+
+@pytest.mark.parametrize("setup", ["reach-preview"], indirect=True)
+def test_reach_live_log_preview_preserves_policy_label(setup, tmp_path, monkeypatch):
+    ros, robot, _ = setup
+    with LatestStateWriter(tmp_path, topic=STATE) as writer:
+        sub = ros.Subscriber(STATE, str, lambda msg: writer.receive(msg.data), queue_size=1)
+
+        def wait_for_policy(*_args, **_kwargs):
+            snapshot = read_snapshot(tmp_path)
+            controller = snapshot["controller_state"]
+            return {"task": REACH_TASK, "action": [0, 0.3, 0, -1],
+                    "robot_state": {"status": "ok", "reader_session_id": snapshot["session_id"],
+                                    "controller_session_id": controller["session_id"],
+                                    "controller_sequence": controller["sequence"]}}
+
+        monkeypatch.setattr(ros_state_reader, "wait_for_policy_action", wait_for_policy)
+        try:
+            wait(lambda: read_snapshot(tmp_path)["controller_state"])
+            preview = send_action_preview(ros, str, tmp_path, live_log=tmp_path / "live_results.jsonl")
+            assert preview["preview_accepted"] and preview["execution_disabled"]
+            assert preview["policy_task"] == REACH_TASK and preview["candidate_robotiq_rpr"] == 0
+        finally:
+            sub.unregister()
+    assert not robot.moves
+
+
+@pytest.mark.parametrize("setup", ["reach-preview"], indirect=True)
+def test_reach_submission_uses_associated_tcp_and_still_requires_authorization(setup):
+    _, robot, state = setup
+    config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_reach_cube_ros_smoke.yaml"
+    adapter = hardware.load_preview_adapter(config)
+    associated = state.measurement
+    current = replace(associated, ee_position_base_m=(0.255, 0.125, 0.5))
+    controller = SimpleNamespace(session_id=state.session_id, status="disarmed", measurement=current,
+                                 submit=Mock(return_value=SimpleNamespace(accepted=True, reason=None,
+                                             motion_completion="not_reported", tracking_error_m=0.005)))
+    request = ActionPreview(state.session_id, state.sequence, uuid.uuid4().hex, [0, 0.5, 0, 0],
+                            execute_xyz=True, task=True, policy_task=REACH_TASK)
+    recent = [(state.sequence, time.monotonic_ns(), associated)]
+    reply, _ = hardware.submit_xyz_action(controller, adapter, request, recent, 0, lambda: False, max_increment_m=0.001)
+    assert reply["rejection_reason"] == "local_xyz_authorization_required"
+    controller.status = "armed"
+    controller.arm_until_ns = time.monotonic_ns() + 1_000_000_000
+    reply, _ = hardware.submit_xyz_action(controller, adapter, replace(request, policy_task=PUSH_TASK),
+                                          recent, 0, lambda: False, max_increment_m=0.001)
+    assert reply["rejection_reason"] == "policy_task_mismatch"
+    controller.submit.assert_not_called()
+    reply, _ = hardware.submit_xyz_action(controller, adapter, request, recent, 0, lambda: False, max_increment_m=0.001)
+    assert reply["accepted"] and reply["target_rate_limited"]
+    command = decode(controller.submit.call_args.args[0])
+    assert command.target_ee_position_base_m == pytest.approx((0.251, 0.125, 0.5))
+    assert not robot.moves
 
 
 @pytest.mark.parametrize("setup", ["xyz"], indirect=True)

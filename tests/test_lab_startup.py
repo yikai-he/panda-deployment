@@ -535,6 +535,30 @@ def test_hardware_reader_starts_diagnostics_without_gripper_width(lab):
         assert config["robot_state"]["tcp_offset_ee_m"] == [0.0, 0.0, -0.099]
 
 
+def test_ros_launcher_selects_explicit_reach_profile(lab):
+    with lab.config.open("a") as env:
+        env.write(f"ROS_STATE_TOPIC={HARDWARE_STATE_TOPIC}\n")
+    (lab.ros / "master").write_text("hardware")
+    measured = RobotMeasurement(1, (0.25, 0.125, 0.5), (0, 0, 0, 1), (0,) * 7, (0,) * 7,
+                                (0,) * 6, 0.04, robot_mode="Idle")
+    (lab.ros / "hardware_state").write_text(encode(RobotState("test", 1, 1, "disarmed", True, measured)))
+    template = ROOT / "configs" / "policy_reach_cube_ros_smoke.yaml"
+    policy_path = lab.project / "configs" / template.name
+    shutil.copyfile(template, policy_path)
+    policy = yaml.safe_load(template.read_text())
+    artifact = (policy_path.parent / policy["artifact"]).resolve()
+    artifact.mkdir()
+    for name in ("manifest.json", "model.npz", "parity.npz"):
+        (artifact / name).touch()
+    with foreground(lab, "reader"):
+        wait_for(lambda: read_snapshot(lab.ipc)["controller_state"])
+        output, _ = result_directory(run(lab, "live", "--mode", "ros", "--policy-config", str(policy_path)))
+        selected = yaml.safe_load((output / "policy_config.yaml").read_text())
+    assert selected["task"] == "panda-reach-v3" and selected["artifact"] == str(artifact)
+    assert selected["goal"] == policy["goal"]
+    assert selected["robot_state"] == {**policy["robot_state"], "ipc_directory": str(lab.ipc)}
+
+
 def test_live_propagates_exit_and_flushes_on_ctrl_c(lab):
     lab.env["MOCK_LIVE_EXIT"] = "27"
     failed = run(lab, "live", "--mode", "perception")

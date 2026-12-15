@@ -16,7 +16,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
-    HARDWARE_STATE_TOPIC, PERIOD_NS, ActionPreview, MotionResult, decode, encode,
+    HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, ActionPreview, MotionResult, decode, encode,
 )
 from panda_deployment.robot_state import TOPIC, TOPIC_TYPES, LatestStateWriter, read_snapshot
 
@@ -76,6 +76,9 @@ def live_policy_rows(path, *, latest=False):
             if partial:
                 partial = False  # Ignore a row whose write began before invocation.
                 continue
+            policy = json.loads(line).get("policy") or {}
+            if policy.get("decision_skipped") is True:
+                policy = None
             if latest:
                 # Consume the latest complete row at this decision tick, including invalidation rows.
                 while True:
@@ -84,8 +87,10 @@ def live_policy_rows(path, *, latest=False):
                     if not newer.endswith(b"\n"):
                         stream.seek(start)
                         break
-                    line = newer
-            yield json.loads(line).get("policy") or {}
+                    next_policy = json.loads(newer).get("policy") or {}
+                    if next_policy.get("decision_skipped") is not True:
+                        policy = next_policy
+            yield policy
 
 
 def valid_policy(policy, max_age_ns=ACTION_PREVIEW_TTL_NS):
@@ -219,7 +224,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                             and observed.get("controller_session_id") == session == state["controller_state"]["session_id"]
                             and type(sequence) is int and last_sequence < sequence <= state["controller_state"]["sequence"]):
                         request = ActionPreview(session, sequence, uuid.uuid4().hex, policy["action"],
-                                                execute_xyz=True, task=True)
+                                                execute_xyz=True, task=True,
+                                                policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))
                         pub.publish(encode(request))
                         last_sequence = sequence
         time.sleep(0.01)
@@ -271,7 +277,9 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
                     or type(sequence) is not int or not 0 < sequence <= state["sequence"]):
                 raise RuntimeError("the Policy action is not associated with the current hardware Reader session")
             action = policy["action"]
-        request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action, execute_xyz=execute_xyz)
+        task_label = policy.get("task") if policy is not None else None
+        request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action, execute_xyz=execute_xyz,
+                                policy_task=None if task_label == PUSH_TASK else task_label)
         if ros.is_shutdown() or any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
             raise RuntimeError("action connection changed before submission")
         wire = encode(request)

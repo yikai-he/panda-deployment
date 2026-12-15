@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from panda_deployment.action_adapter import ActionAdapter, ControlScheduler, TimedAction, robotiq_rpr
-from panda_deployment.control_protocol import PERIOD_NS, RobotMeasurement
+from panda_deployment.control_protocol import PERIOD_NS, REACH_TASK, RobotMeasurement
 from panda_deployment.policy import CONTROLLER, FORMAT, NATIVE_CONTRACT, TASK
 from scripts import dry_run_sac_control as dry
 
@@ -31,6 +31,34 @@ def test_target_accumulates_and_transforms_from_policy_world_to_base():
     assert adapter.target_world_m == first.accumulated_target_world_m
     adapter.reset()
     assert adapter.preview([0, 0, 0, 0], seed_tcp_world_m=(0, 0.6, 0.2)).accumulated_target_world_m == (0, 0.6, 0.2)
+
+
+def test_reach_action_rebases_on_measured_pad_midpoint_and_preserves_increment_limit():
+    world_from_base = np.array([[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]])
+    ee_from_tcp = np.eye(4)
+    ee_from_tcp[2, 3] = -0.10
+    adapter = ActionAdapter(world_from_base, ee_from_tcp=ee_from_tcp, policy_task=REACH_TASK)
+    first = RobotMeasurement(1, (0.50, 0.05, 0.30), (0, 0, 0, 1), (0,) * 7, (0,) * 7, (0,) * 6, 0.04)
+    second = RobotMeasurement(2, (0.52, 0.08, 0.30), (0, 0, 0, 1), (0,) * 7, (0,) * 7, (0,) * 6, 0.04)
+    action = [0.4, -0.5, 0.25, 0]
+    proposed = adapter.preview(action, measurement=first)
+    np.testing.assert_allclose(proposed.delta_policy_world_m, (0.04, -0.05, 0.025))
+    np.testing.assert_allclose(proposed.accumulated_target_world_m, (-0.01, 0.61, 0.225))
+    np.testing.assert_allclose(proposed.candidate_ee_target_base_m, (0.45, 0.01, 0.325))
+    assert proposed.candidate_robotiq_rpr == 128 and proposed.simulated_gripper_driver is None
+    adapter.accept(proposed)
+    with pytest.raises(ValueError, match="measured TCP"):
+        adapter.preview(action)
+    rebased = adapter.preview(action, measurement=second)
+    np.testing.assert_allclose(rebased.accumulated_target_world_m, (-0.04, 0.63, 0.225))
+    budget = 0.005
+    capped = adapter.preview(action, measurement=second, max_increment_m=budget)
+    assert capped.target_rate_limited
+    assert np.linalg.norm(np.subtract(capped.accumulated_target_world_m, proposed.accumulated_target_world_m)) == pytest.approx(budget)
+    clipped = adapter.preview([1, 1, 1, -1], seed_tcp_world_m=(0.49, 0.96, 0.45))
+    assert clipped.training_target_clipped and clipped.candidate_robotiq_rpr == 0
+    assert clipped.accumulated_target_world_m == pytest.approx((0.5, 1, 0.5))
+    assert adapter.target_world_m == proposed.accumulated_target_world_m
 
 
 @pytest.mark.parametrize(("action", "position"), [(-2, 0), (-1, 0), (-0.5, 64), (0, 128), (0.5, 191), (1, 255), (2, 255)])
@@ -158,6 +186,24 @@ def test_dry_run_30_hz_inputs_use_fixed_20_hz_ticks():
     assert len(good) == 21  # Inclusive tick at the replay's end after the last arrival.
     assert np.diff([row["scheduled_tick_ns"] for row in good]).tolist() == [PERIOD_NS] * 20
     assert good[-1]["accumulated_target_world_m"][0] == pytest.approx(0.005 * len(good))
+
+
+def test_reach_replay_uses_125ms_ticks_and_rejects_mixed_push_log():
+    inputs = [log_record(1, 0), log_record(2, 50), log_record(3, 125), log_record(4, 250)]
+    for row in inputs[:3]:
+        row["policy"]["task"] = REACH_TASK
+    inputs[1]["policy"].update(decision_skipped=True, action=None, action_valid=False)
+    inputs[2]["policy"]["observation"][0] = 0.01
+    inputs[2]["policy"]["robot_state"]["tcp_world_m"][0] = 0.01
+    calibration = {"status": "uncalibrated", "reference": "synthetic fixture", "camera_frame": CAMERA,
+                   "T_policy_world_base": np.eye(4).tolist()}
+    rows = list(dry.replay(map(json.dumps, inputs), calibration, 100 * MS, policy_task=REACH_TASK))
+    by_line = {row["line"]: row for row in rows if "line" in row}
+    assert set(by_line) == {1, 3, 4}
+    assert by_line[3]["scheduled_tick_ns"] - by_line[1]["scheduled_tick_ns"] == 125 * MS
+    assert by_line[1]["accumulated_target_world_m"][0] == pytest.approx(0.10)
+    assert by_line[3]["accumulated_target_world_m"][0] == pytest.approx(0.11)
+    assert by_line[4]["rejection_reason"] == "policy_contract_unavailable"
 
 
 def test_dry_run_policy_failure_clears_an_undelivered_action():

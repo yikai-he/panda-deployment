@@ -171,6 +171,12 @@ def test_live_shadow_preserves_ros_policy_values_failures_and_history(tmp_path, 
     class ScriptedSource:
         dropped_frames = 0
 
+        def __init__(self, backend, **_options):
+            self.backend = backend
+
+        def start(self):
+            return True
+
         def __iter__(self):
             with LatestStateWriter(ipc) as writer:
                 for i in range(len(STAGING)):
@@ -183,7 +189,7 @@ def test_live_shadow_preserves_ros_policy_values_failures_and_history(tmp_path, 
         def close(self):
             pass
 
-    monkeypatch.setattr(live_perception, "LiveFrameSource", lambda *_a, **_kw: ScriptedSource())
+    monkeypatch.setattr(live_perception, "LiveFrameSource", ScriptedSource)
     for name in ("old", "shadow"):
         args = ["--config", str(ROOT / "configs/perception.yaml"), "--backend", "mock:camera",
                 "--output", str(tmp_path / name), "--policy-config", str(policy_path)]

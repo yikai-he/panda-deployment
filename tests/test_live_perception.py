@@ -303,7 +303,7 @@ def test_recording_roundtrips_all_processed_frames_even_when_preview_skips(previ
     policy_options["max_frame_age_s"] = 5
     policy_path = tmp_path / "policy.yaml"
     policy_path.write_text(yaml.safe_dump(policy_options))
-    monkeypatch.setattr(inference, "CubePolicy", lambda _path: SimpleNamespace(
+    monkeypatch.setattr(inference, "CubePolicy", lambda _path, **_kwargs: SimpleNamespace(
         metadata={"model_sha256": "mock"}, act=lambda _obs: np.array([0.125, -0.5, 0.75, -1.0]),
     ))
     hud_lines = []
@@ -433,7 +433,7 @@ def test_ros_policy_hud_and_video_share_state_and_action(preview_cli, tmp_path, 
     monkeypatch.setattr(MockSegmenter, "detect", detect)
     monkeypatch.setattr(MockEstimator, "track", lambda self, frame: self.register(frame, None))
     valid_action = [0.1, 0.2, 0.3, -0.5]
-    monkeypatch.setattr(inference, "CubePolicy", lambda _path: SimpleNamespace(
+    monkeypatch.setattr(inference, "CubePolicy", lambda _path, **_kwargs: SimpleNamespace(
         metadata={"model_sha256": "mock"}, act=lambda _obs: np.array(valid_action, dtype=np.float32),
     ))
     ipc = tmp_path / "ipc"

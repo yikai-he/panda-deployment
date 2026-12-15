@@ -7,6 +7,7 @@ Usage: bash scripts/start_live_policy.sh [options]
 
   --mode ros|manual|perception  Default: ros
   --camera d455|l515            Default: d455 (existing LIVE_CFG and CAMERA_SERIAL)
+  --policy-config YAML          Override the selected camera's policy YAML
   --max-frames N                Stop after N processed frames (default: continuous)
   --no-show                     Disable the live window
   --no-video                    Disable MP4 recording
@@ -28,9 +29,10 @@ show=(--show)
 video=(--save-visualization)
 options=()
 fps_override=''
+policy_override=''
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --mode|--camera|--max-frames|--video-fps|--state-estimation-config)
+        --mode|--camera|--max-frames|--video-fps|--state-estimation-config|--policy-config)
             [[ $# -ge 2 && -n $2 && $2 != --* ]] || lab_error "Missing value for $1"
             case $1 in
                 --mode) mode=$2 ;;
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
                     options+=("$1" "$2")
                     ;;
                 --video-fps) fps_override=$2 ;;
+                --policy-config) policy_override=$(/usr/bin/realpath -m -- "$2") ;;
                 --state-estimation-config)
                     # Preserve the caller's relative path before changing directories.
                     options+=("$1" "$(/usr/bin/realpath -m -- "$2")")
@@ -62,7 +65,7 @@ if [[ $camera == l515 ]]; then
     require_absolute L515_LIVE_CFG "${L515_LIVE_CFG:-}"
     require_realsense_serial L515_CAMERA_SERIAL "${L515_CAMERA_SERIAL:-}" l515
     if [[ $mode != perception ]]; then
-        require_absolute L515_POLICY_CFG "${L515_POLICY_CFG:-}"
+        require_absolute L515_POLICY_CFG "${policy_override:-${L515_POLICY_CFG:-}}"
     fi
     LIVE_CFG=$L515_LIVE_CFG
     CAMERA_SERIAL=$L515_CAMERA_SERIAL
@@ -70,6 +73,7 @@ if [[ $camera == l515 ]]; then
 else
     require_realsense_serial CAMERA_SERIAL "${CAMERA_SERIAL:-}" d455
 fi
+POLICY_CFG=${policy_override:-${POLICY_CFG:-}}
 cd -- "$PROJECT"
 require_absolute CONDA_SH "${CONDA_SH:-}"
 [[ -r $CONDA_SH && -f $CONDA_SH ]] || lab_error "Conda initialization file not found: $CONDA_SH"
@@ -119,7 +123,7 @@ import tempfile
 import time
 from pathlib import Path
 
-mode, live_file, expected_fp, manual_file, ipc, results, serial, fps, camera, d455_policy, ros_topic = sys.argv[1:]
+mode, live_file, expected_fp, policy_file, ipc, results, serial, fps, camera, d455_policy, ros_topic = sys.argv[1:]
 sys.path.insert(0, str(Path.cwd() / "src"))
 
 try:
@@ -156,27 +160,36 @@ try:
     policy = None
     if mode != "perception":
         from panda_deployment.inference import PolicyInputs, RosPolicyState
+        from panda_deployment.policy import TASK
 
-        manual = Path(manual_file).resolve()
-        if camera == "l515" and d455_policy and manual == Path(d455_policy).resolve():
+        selected = Path(policy_file).resolve()
+        if camera == "l515" and d455_policy and selected == Path(d455_policy).resolve():
             raise ValueError("L515_POLICY_CFG must be separate from the D455 POLICY_CFG")
-        policy = yaml.safe_load(manual.read_text(encoding="utf-8"))
-        if policy["calibration"]["status"] != "uncalibrated" or policy["robot_state"]["source"] != "manual":
+        policy = yaml.safe_load(selected.read_text(encoding="utf-8"))
+        explicit_ros = mode == "ros" and policy["robot_state"]["source"] == "ros1"
+        if not explicit_ros and (policy["calibration"]["status"] != "uncalibrated"
+                                 or policy["robot_state"]["source"] != "manual"):
             raise ValueError("POLICY_CFG must use uncalibrated calibration and manual robot state")
         inputs = PolicyInputs.from_config(policy)
         if camera == "l515" and inputs.camera_frame != camera_config["frame_id"]:
             raise ValueError("L515_POLICY_CFG must use the L515 optical frame l515_color_optical_frame")
-        artifact = (manual.parent / Path(policy["artifact"]).expanduser()).resolve()
+        artifact = (selected.parent / Path(policy["artifact"]).expanduser()).resolve()
         for name in ("manifest.json", "model.npz", "parity.npz"):
             if not (artifact / name).is_file():
                 raise FileNotFoundError(f"Policy asset not found: {artifact / name}")
         policy["artifact"] = str(artifact)
         if mode == "ros":
-            template = Path("configs/policy_push_cube_ros_smoke.yaml")
-            state = yaml.safe_load(template.read_text(encoding="utf-8"))["robot_state"]
-            if state["source"] != "ros1" or state["tcp_reference"] != "ee_proxy":
-                raise ValueError(f"{template} must use ros1 and an explicit ee_proxy")
+            state = policy["robot_state"]
+            if not explicit_ros:
+                if policy["task"] != TASK:
+                    raise ValueError("select an explicit ROS policy YAML for this task")
+                template = Path("configs/policy_push_cube_ros_smoke.yaml")
+                state = yaml.safe_load(template.read_text(encoding="utf-8"))["robot_state"]
+                if state["source"] != "ros1" or state["tcp_reference"] != "ee_proxy":
+                    raise ValueError(f"{template} must use ros1 and an explicit ee_proxy")
             state["ipc_directory"] = ipc
+            if explicit_ros and ros_topic and state.get("topic", ros_topic) != ros_topic:
+                raise ValueError("selected policy ROS topic differs from ROS_STATE_TOPIC")
             if ros_topic:
                 state["topic"] = ros_topic
             policy["robot_state"] = state

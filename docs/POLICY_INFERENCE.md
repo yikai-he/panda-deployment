@@ -87,6 +87,28 @@ ROS 状态接收时间、相机年龄和两者的接收时间差参与有效性�
 Reader 断开、重启及无效状态会清除策略步历史。离线回放继续使用手动输入。
 [ROS 数据契约、门控和双终端验收](ROS_STATE_ACQUISITION.md)
 
+## Reach Cube
+
+The ManiSkill red-cube actor uses task `panda-reach-v3` and object variant
+`red-cube`. Select it with [the Reach ROS profile](../configs/policy_reach_cube_ros_smoke.yaml).
+The same red-cube pose and 39D input layout are used. Reach samples the previous observation
+on its 8 Hz decision clock and takes an independent 3D TCP goal.
+
+Export the selected PyTorch actor in a CPU environment with the matching training source available.
+The exporter verifies deterministic inference parity before writing the three deployment files.
+
+```bash
+PYTHONPATH="$TRAINING_SRC" python scripts/export_cube_policy.py \
+  --checkpoint "$REACH_CHECKPOINT" --output artifacts/panda-reach-red-cube-1040384
+```
+
+In the private copy of the Reach ROS YAML, set the artifact path, goal, and site calibration.
+Use `ROS_STATE_TOPIC=/panda_hardware/state` in the local lab environment and select the profile
+with `bash scripts/start_live_policy.sh --mode ros --policy-config "$REACH_POLICY_YAML"`.
+For state-only action preview, load the same Reach YAML on the controller. A Reach request carries
+the task label, and the adapter uses the measured TCP with a 0.1 m per-axis scale before the existing
+hardware increment and motion checks. [State-only preview](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)
+
 ## 同步到实验室
 
 GitHub 同步部署代码。继续使用现场已有的推理 artifact，目录下应有

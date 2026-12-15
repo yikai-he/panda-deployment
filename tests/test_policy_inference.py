@@ -1,4 +1,5 @@
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,15 +10,17 @@ import pytest
 import yaml
 
 from panda_deployment import inference
-from panda_deployment.inference import PolicySession
+from panda_deployment.control_protocol import PUSH_TASK, REACH_TASK
+from panda_deployment.inference import PolicyInputs, PolicySession
 from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
-from panda_deployment.perception.transforms import rotation_xyzw
+from panda_deployment.perception.transforms import rotation_matrix_xyzw, rotation_xyzw
 from panda_deployment.policy import CubePolicy, PARITY_TOLERANCE, sha256_file
 from scripts import replay_perception
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "configs" / "policy_push_cube_smoke.yaml"
 ARTIFACT = ROOT / "artifacts" / "panda-push-cube-1000448"
+REACH_ARTIFACT = ROOT / "artifacts" / "panda-reach-red-cube-1040384"
 ACTION = np.array([0.125, -0.5, 0.75, -1.0], dtype=np.float32)
 
 
@@ -28,8 +31,8 @@ def diagnostic_policy(tmp_path, monkeypatch):
     class MockPolicy:
         metadata = {"model_sha256": "mock"}
 
-        def __init__(self, _artifact):
-            pass
+        def __init__(self, _artifact, *, expected_task):
+            assert expected_task in (PUSH_TASK, REACH_TASK)
 
         def act(self, observation):
             calls.append(observation.copy())
@@ -123,7 +126,7 @@ def test_failed_policy_setup_never_emits_an_action(diagnostic_policy, monkeypatc
     elif reason == "invalid_transform":
         config["calibration"]["T_base_camera"][0][0] = 2
     else:
-        def missing(_path):
+        def missing(_path, **_kwargs):
             raise FileNotFoundError("missing model.npz")
         monkeypatch.setattr(inference, "CubePolicy", missing)
     diagnostic_policy.path.write_text(yaml.safe_dump(config))
@@ -170,6 +173,86 @@ def test_real_checkpoint_reproduces_native_actions_and_checks_digest(tmp_path):
     (tmp_path / "model.npz").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="digest mismatch"):
         CubePolicy(tmp_path)
+
+
+def test_reach_checkpoint_npz_parity_and_task_identity(tmp_path, diagnostic_policy, monkeypatch):
+    if not REACH_ARTIFACT.is_dir():
+        pytest.skip("export the trained Reach checkpoint to artifacts/ to run native parity")
+    pytest.importorskip("torch")
+    actor = CubePolicy(REACH_ARTIFACT, expected_task=REACH_TASK)
+    assert actor.metadata["source_actor_sha256"] == "17039146084a4c1f931b3dcfa82f243d93393dfecc0199427b816cb5f1fe63d8"
+    assert actor.metadata["environment"]["object_variant"] == "red-cube"
+    assert actor.metadata["policy_hz"] == 8
+    inputs = PolicyInputs.from_config(diagnostic_policy.config)
+    with np.load(REACH_ARTIFACT / "parity.npz", allow_pickle=False) as fixture:
+        observations = fixture["observations"]
+        actual = np.stack([actor.act(obs) for obs in observations])
+        np.testing.assert_allclose(actual, fixture["native_actions"], rtol=0, atol=PARITY_TOLERANCE)
+        for native in observations[:actor.metadata["parity"]["reach_bank_samples"], :18]:
+            pose = np.eye(4)
+            pose[:3, :3] = rotation_matrix_xyzw(native[7:11])
+            pose[:3, 3] = native[4:7]
+            np.testing.assert_allclose(inputs.current(pose, native[:3], native[3]), native, rtol=0, atol=1e-6)
+    assert actual.shape == (actor.metadata["parity"]["samples"], 4) and np.max(np.abs(actual)) <= 1
+    with pytest.raises(ValueError, match="does not match artifact task"):
+        CubePolicy(REACH_ARTIFACT, expected_task=PUSH_TASK)
+    if ARTIFACT.is_dir():
+        with pytest.raises(ValueError, match="does not match artifact task"):
+            CubePolicy(ARTIFACT, expected_task=REACH_TASK)
+    monkeypatch.setattr(inference, "CubePolicy", CubePolicy)
+    config = diagnostic_policy.config
+    config.update(artifact=str(REACH_ARTIFACT), task=PUSH_TASK)
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+    assert session.policy is None and "does not match artifact task" in session.setup_error
+    config.update(task=REACH_TASK)
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    assert PolicySession(diagnostic_policy.path, live=False).process(*pair())["action_valid"]
+    for name in ("manifest.json", "model.npz"):
+        shutil.copyfile(REACH_ARTIFACT / name, tmp_path / name)
+    (tmp_path / "parity.npz").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="parity digest mismatch"):
+        CubePolicy(tmp_path)
+    manifest = actor.metadata
+    manifest["environment"]["action_scale"] = 0.005
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="disagrees with its source contract"):
+        CubePolicy(tmp_path)
+
+
+def test_reach_decisions_use_previous_decision_and_reset_on_tracking_loss(diagnostic_policy):
+    config = diagnostic_policy.config
+    config["task"] = REACH_TASK
+    config["goal"]["position_m"] = [0.05, 0.60, 0.20]
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+
+    def process(number, ms, status=TrackingStatus.TRACKED):
+        frame, pose = pair(number, x=number / 100, status=status)
+        stamp = ms * 1_000_000
+        return session.process(replace(frame, timestamp_ns=stamp), replace(pose, timestamp_ns=stamp))
+
+    assert process(1, 0)["task_success"]  # Exactly 50 mm in the policy observation.
+    skipped = process(2, 60)
+    assert skipped["decision_skipped"] and skipped["action"] is None and skipped["failure_code"] is None
+    second = process(3, 125)
+    assert second["action_valid"] and second["task"] == REACH_TASK
+    at_reset, at_second = diagnostic_policy.calls
+    np.testing.assert_array_equal(at_reset[:18], at_reset[18:36])
+    np.testing.assert_array_equal(at_second[18:36], at_reset[:18])
+    np.testing.assert_array_equal(at_second[11:18], np.zeros(7))
+    np.testing.assert_allclose(at_second[36:39], config["goal"]["position_m"])
+    assert not np.array_equal(at_second[4:7], at_second[36:39])
+    assert process(4, 150, TrackingStatus.TRACKING_FAILED)["failure_code"] == "invalid_pose"
+    assert process(5, 200)["decision_skipped"]
+    assert process(6, 250)["history_reset_reason"] == "invalid_pose"
+    np.testing.assert_array_equal(diagnostic_policy.calls[-1][:18], diagnostic_policy.calls[-1][18:36])
+    reregistered = process(7, 300, TrackingStatus.REREGISTERED)
+    assert reregistered["failure_code"] == "policy_history_reset"
+    assert process(8, 375)["history_reset_reason"] == "reregistered"
+    config["goal"]["position_m"][0] += 0.00001
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    assert not PolicySession(diagnostic_policy.path, live=False).process(*pair())["task_success"]
 
 
 def test_replay_cli_reads_recorded_frames_and_logs_actions(tmp_path, monkeypatch, diagnostic_policy):

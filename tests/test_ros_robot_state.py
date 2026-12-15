@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from panda_deployment.control_protocol import ACTION_PREVIEW_TTL_NS
+from panda_deployment.control_protocol import ACTION_PREVIEW_TTL_NS, REACH_TASK
 from panda_deployment.robot_state import LatestStateWriter, gripper_ratio, parse_pose7, read_snapshot
 from scripts import ros_state_reader
 
@@ -96,6 +96,28 @@ def test_preview_log_sends_only_one_new_valid_live_action(tmp_path, monkeypatch,
     result = ros_state_reader.wait_for_policy_action(path, SimpleNamespace(is_shutdown=lambda: False),
                                                      require_armed=require_armed)
     assert result["action"] == [0.1, 0, 0, 1]
+
+
+def test_latest_reach_log_ignores_only_benign_between_decision_rows(tmp_path):
+    log = tmp_path / "live_results.jsonl"
+    log.touch()
+    rows = ros_state_reader.live_policy_rows(log, latest=True)
+    assert next(rows) is None
+
+    def append(*policies):
+        with log.open("a") as out:
+            for policy in policies:
+                out.write(json.dumps({"policy": {"task": REACH_TASK, **policy}}) + "\n")
+
+    skip = {"action_valid": False, "decision_skipped": True}
+    action = {"action_valid": True, "action": [0.2, 0, 0, 0]}
+    append(action, skip)
+    assert next(rows) == {"task": REACH_TASK, **action}
+    append(action, {"action_valid": False, "failure_code": "invalid_pose"}, skip)
+    assert next(rows)["failure_code"] == "invalid_pose"
+    append(skip)
+    assert next(rows) is None
+    rows.close()
 
 
 def test_reader_cli_across_processes_with_mock_rospy(tmp_path):

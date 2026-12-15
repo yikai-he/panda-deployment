@@ -1,0 +1,24 @@
+# Diagnostic defaults. Copy to configs/local and use the site's validated calibration.
+artifact: ../artifacts/panda-reach-red-cube-1040384
+task: panda-reach-v3
+max_frame_age_s: 0.20
+calibration:
+  status: uncalibrated
+  reference: Diagnostic identity camera extrinsic and simulation base convention.
+  camera_frame: camera_color_optical_frame
+  T_policy_world_base: [[0, -1, 0, 0], [1, 0, 0, 0.16], [0, 0, 1, 0], [0, 0, 0, 1]]
+  T_base_camera: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+  T_cad_task_object: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+robot_state:
+  source: ros1
+  topic: /panda_hardware/state
+  ipc_directory: null  # Filled by start_live_policy.sh from ROS_STATE_DIR.
+  frame: robot_base
+  frame_validation_status: unverified
+  tcp_reference: ee_proxy
+  tcp_offset_ee_m: [0.0, 0.0, -0.099]  # Historical estimate. Use the site calibration.
+  max_age_s: 0.20
+  max_receive_skew_s: 0.20
+goal:
+  frame: policy_world
+  position_m: [0.0, 0.85, 0.20]  # Independent TCP waypoint in metres.

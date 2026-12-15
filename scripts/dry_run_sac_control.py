@@ -17,9 +17,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.action_adapter import ActionAdapter, ControlScheduler, TimedAction
-from panda_deployment.control_protocol import PERIOD_NS, POLICY_HZ
 from panda_deployment.perception.transforms import transform_point
-from panda_deployment.policy import CONTROLLER, FORMAT, TASK, checked_observation, verify_native_contract
+from panda_deployment.policy import TASK, checked_observation, task_control, verify_artifact_contract
 from panda_deployment.robot_state import parse_pose7
 
 
@@ -30,15 +29,15 @@ def load_settings(args):
         raise ValueError("run metrics must contain an object for policy metadata")
     summary = metrics.get("policy", {})
     manifest = summary.get("artifact_manifest")
-    if manifest is not None:
-        verify_native_contract(manifest["source_contract"], manifest["environment"])
-        if (manifest["format"] != FORMAT or manifest["controller"] != CONTROLLER
-                or manifest["policy_hz"] != POLICY_HZ or manifest["inference"] != "tanh_mean"):
-            raise ValueError("recorded artifact does not match the Panda SAC control contract")
+    manifest_task = verify_artifact_contract(manifest) if manifest is not None else None
     inputs = summary.get("inputs") or {}
     supplied = yaml.safe_load(args.policy_config.read_text(encoding="utf-8")) if args.policy_config else {}
     if not isinstance(supplied, dict):
         raise ValueError("policy config must be a YAML mapping")
+    task = manifest_task or summary.get("task") or supplied.get("task") or TASK
+    task_control(task)
+    if any(selected is not None and selected != task for selected in (summary.get("task"), supplied.get("task"))):
+        raise ValueError("policy config task differs from the recorded run")
     calibration = inputs.get("calibration") or supplied.get("calibration")
     if calibration is None:
         raise ValueError("pass --policy-config for a run without calibration in live_metrics.json")
@@ -52,7 +51,7 @@ def load_settings(args):
     max_age_s = args.max_state_age_ms / 1000 if args.max_state_age_ms is not None else state_settings.get("max_age_s", 0.20)
     if not math.isfinite(max_age_s) or max_age_s <= 0:
         raise ValueError("replay state age limit must be finite and positive")
-    return calibration, max_age_s * 1e9
+    return calibration, max_age_s * 1e9, task
 
 
 def action_time(policy, state):
@@ -143,8 +142,9 @@ def apply_tick(tick, adapter, timeline, max_state_age_ns):
     return row
 
 
-def replay(records, calibration, max_state_age_ns):
-    adapter = ActionAdapter(calibration["T_policy_world_base"])
+def replay(records, calibration, max_state_age_ns, *, policy_task=TASK):
+    adapter = ActionAdapter(calibration["T_policy_world_base"], policy_task=policy_task)
+    period_ns = adapter.control.period_ns
     timeline = {}
     scheduler = None
     for line, entry in enumerate(records, 1):
@@ -154,15 +154,17 @@ def replay(records, calibration, max_state_age_ns):
         policy = source_row.get("policy") or {}
         if not isinstance(policy.get("robot_state") or {}, dict):
             raise ValueError(f"line {line} has invalid robot_state metadata")
+        if policy.get("decision_skipped") is True and policy.get("task") == policy_task:
+            continue
         row = base_record(source_row, calibration, line)
         timestamp = row["action_timestamp_ns"]
         if scheduler is not None and timestamp is not None:
             if scheduler.pending is not None and scheduler.next_tick_ns < timestamp:
                 yield apply_tick(scheduler.tick(scheduler.next_tick_ns), adapter, timeline, max_state_age_ns)
             if scheduler.next_tick_ns < timestamp:
-                due = scheduler.next_tick_ns + (timestamp - 1 - scheduler.next_tick_ns) // PERIOD_NS * PERIOD_NS
+                due = scheduler.next_tick_ns + (timestamp - 1 - scheduler.next_tick_ns) // period_ns * period_ns
                 yield apply_tick(scheduler.tick(due), adapter, timeline, max_state_age_ns)
-        if policy.get("task") != TASK or policy.get("execution_mode") != "inference_only":
+        if policy.get("task") != policy_task or policy.get("execution_mode") != "inference_only":
             row["rejection_reason"] = "policy_contract_unavailable"
         elif policy.get("action_valid") is not True or policy.get("observation_valid") is not True:
             row["rejection_reason"] = policy.get("failure_code") or "invalid_recorded_policy_action"
@@ -184,7 +186,7 @@ def replay(records, calibration, max_state_age_ns):
             yield row
             continue
         if scheduler is None:
-            scheduler = ControlScheduler(timestamp)
+            scheduler = ControlScheduler(timestamp, period_ns=period_ns)
         discarded, reason = scheduler.offer(sample)
         if discarded is not None:
             discarded.record["rejection_reason"] = reason
@@ -202,11 +204,11 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="new JSONL file; default is stdout")
     args = parser.parse_args(argv)
     try:
-        calibration, max_age_ns = load_settings(args)
+        calibration, max_age_ns, policy_task = load_settings(args)
         with args.input.open(encoding="utf-8") as records:
             destination = nullcontext(sys.stdout) if args.output is None else args.output.open("x", encoding="utf-8")
             with destination as output:
-                for row in replay(records, calibration, max_age_ns):
+                for row in replay(records, calibration, max_age_ns, policy_task=policy_task):
                     print(json.dumps(row, allow_nan=False), file=output)
     except KeyboardInterrupt:
         return 130

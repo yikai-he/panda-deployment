@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from .control_protocol import finite_vector
+from .control_protocol import PUSH_TASK, REACH_TASK, finite_vector
 from .perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from .perception.transforms import compose, rotation_matrix_xyzw, rotation_xyzw, transform_point, validate_transform
-from .policy import TASK, CubePolicy, checked_action, checked_observation
+from .policy import CubePolicy, checked_action, checked_observation, task_control
 from .robot_state import HARDWARE_STATE_TOPIC, TOPIC, gripper_ratio, read_snapshot
 
 
@@ -277,20 +277,26 @@ class PolicySession:
         self.reset_reason: str | None = "first_policy_step"
         self.stream: tuple[str, int] | None = None
         self.last_inference_ns: int | None = None
+        self.task = PUSH_TASK
+        self.last_decision_ns: int | None = None
         try:
             config = yaml.safe_load(path.read_text(encoding="utf-8"))
             if not isinstance(config, dict):
                 raise ValueError("policy config must be a YAML mapping")
-            if config["task"] != TASK or config.get("task_id") is not None:
-                raise ValueError(f"expected task {TASK}; the single-task SAC actor has no task_id")
+            task_control(config["task"])
+            self.task = config["task"]
+            if config.get("task_id") is not None:
+                raise ValueError("the single-task SAC actor has no task_id")
             inputs = PolicyInputs.from_config(config)
             if inputs.manual_state is None:
                 if not live:
                     raise ValueError("ROS1 robot state is live only; use manual inputs for recorded RGB-D")
                 self.ros_state = RosPolicyState(config["robot_state"], path.resolve().parent, inputs.world_from_base)
+                if self.task == REACH_TASK and self.ros_state.tcp_offset_ee_m is None:
+                    raise ValueError("Reach ROS requires hardware state with an explicit EE-to-TCP offset")
             self.inputs = inputs
             self.artifact = (path.resolve().parent / Path(config["artifact"]).expanduser()).resolve()
-            self.policy = CubePolicy(self.artifact)
+            self.policy = CubePolicy(self.artifact, expected_task=self.task)
         except Exception as exc:
             self.setup_error = f"{type(exc).__name__}: {exc}"
 
@@ -304,7 +310,7 @@ class PolicySession:
             state_settings = {"source": "manual", "frame": "policy_world",
                               "tcp_m": tcp_m.tolist(), "gripper_opening_ratio": opening}
         return {
-            "execution_mode": "inference_only", "task": TASK, "task_id": None,
+            "execution_mode": "inference_only", "task": self.task, "task_id": None,
             "policy_loaded": self.policy is not None, "setup_error": self.setup_error,
             "valid_actions": self.valid_actions,
             "valid_action_ratio": self.valid_actions / self.processed_frames if self.processed_frames else None,
@@ -330,7 +336,7 @@ class PolicySession:
 
     def process(self, frame: RGBDFrame, pose: ObjectPoseEstimate) -> dict:
         self.processed_frames += 1
-        data = {"execution_mode": "inference_only", "task": TASK, "task_id": None,
+        data = {"execution_mode": "inference_only", "task": self.task, "task_id": None,
                 "policy_loaded": self.policy is not None,
                 "calibration_status": self.inputs.calibration_status if self.inputs else "unavailable",
                 "robot_state_source": "ros1" if self.ros_state else "manual" if self.inputs else "unavailable",
@@ -342,7 +348,7 @@ class PolicySession:
                 "action_ready_monotonic_ns": None}
         failure_stage = "policy_setup"
         try:
-            state = None
+            state = state_reset = None
             if self.ros_state is not None:
                 state, state_reset = self.ros_state.sample(frame.acquisition_monotonic_ns)
                 data["robot_state"] = state
@@ -352,12 +358,18 @@ class PolicySession:
                 raise ValueError(self.setup_error)
             inputs = self.inputs
             stream = frame.frame_id, frame.stream_epoch
-            if self.stream is not None and stream != self.stream:
+            stream_changed = self.stream is not None and stream != self.stream
+            history_reset = state_reset is not None or stream_changed
+            if stream_changed:
                 self.reset("stream_changed")
+                if not self.live:
+                    self.last_decision_ns = None
             elif pose.status == TrackingStatus.REREGISTERED:
                 self.reset("reregistered")
+                history_reset = True
             elif pose.status == TrackingStatus.REGISTERED and self.previous is not None:
                 self.reset("new_registration")
+                history_reset = True
             self.stream = stream
             failure_stage = "invalid_pose"
             if not pose.valid or pose.T_frame_object is None:
@@ -394,8 +406,25 @@ class PolicySession:
             observation = checked_observation(np.concatenate((current, previous, inputs.goal_m)))
             data.update(T_policy_world_object=world_pose.tolist(), observation=observation.tolist(),
                         observation_valid=True, history_reset_reason=self.reset_reason)
-            failure_stage = "policy_inference_failed"
             started = time.monotonic_ns()
+            if self.task == REACH_TASK:
+                failure_stage = "invalid_policy_timestamp"
+                decision_ns = started if self.live else frame.timestamp_ns
+                if decision_ns is None and not self.live:
+                    decision_ns = frame.presentation_timestamp_ns
+                last = self.last_decision_ns
+                if decision_ns is None or (last is not None and decision_ns < last):
+                    raise ValueError("Reach decisions require nondecreasing frame timestamps")
+                if last is not None and decision_ns - last < task_control(self.task).period_ns:
+                    if history_reset:
+                        data.update(failure_code="policy_history_reset", failure_reason=self.reset_reason)
+                    else:
+                        data["decision_skipped"] = True
+                    return data
+                self.last_decision_ns = decision_ns
+                distance = np.linalg.norm(observation[:3] - observation[36:39])
+                data.update(tcp_goal_distance_m=float(distance), task_success=bool(distance <= np.float32(0.05)))
+            failure_stage = "policy_inference_failed"
             if self.last_inference_ns is not None:
                 data["inference_interval_ms"] = (started - self.last_inference_ns) / 1e6
             self.last_inference_ns = started

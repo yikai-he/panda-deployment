@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
-    ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
+    PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
     finite_vector,
 )
 from panda_deployment.franky_motion import (
@@ -96,7 +96,8 @@ def load_preview_adapter(path):
         raise ValueError("action preview requires the hardware ROS policy YAML with the existing EE-to-TCP offset")
     ee_from_tcp = np.eye(4)
     ee_from_tcp[:3, 3] = finite_vector(state.get("tcp_offset_ee_m"), 3, "robot_state.tcp_offset_ee_m")
-    return ActionAdapter(config["calibration"]["T_policy_world_base"], ee_from_tcp=ee_from_tcp)
+    return ActionAdapter(config["calibration"]["T_policy_world_base"], ee_from_tcp=ee_from_tcp,
+                         policy_task=config.get("task", PUSH_TASK))
 
 
 def poll_xyz_access(channel, arm, stop):
@@ -430,6 +431,8 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
               "tcp_validation_status": "unverified", "rejection_reason": None}
     if request.session_id != controller.session_id:
         result["rejection_reason"] = "controller_session_mismatch"
+    elif (request.policy_task or PUSH_TASK) != adapter.policy_task:
+        result["rejection_reason"] = "policy_task_mismatch"
     elif request.state_sequence <= last_sequence:
         result["rejection_reason"] = "duplicate_or_old_preview"
     elif controller.measurement is None or controller.measurement.robot_mode != "Idle":
@@ -442,8 +445,13 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
             if 0 <= time.monotonic_ns() - stamp <= ACTION_PREVIEW_TTL_NS:
                 last_sequence = sequence
                 try:
-                    candidate = adapter.preview(request.action, measurement=measurement)
+                    reach = adapter.policy_task == REACH_TASK
+                    max_increment = controller.limits.task_target_speed_m_s / adapter.control.policy_hz if reach else None
+                    candidate = adapter.preview(request.action, measurement=measurement, max_increment_m=max_increment,
+                                                require_seed_in_bounds=reach, allow_stationary=reach)
                     result.update(asdict(candidate))
+                    if reach:
+                        result.update(policy_task=adapter.policy_task, policy_hz=adapter.control.policy_hz)
                     if candidate.candidate_ee_target_base_m is None:
                         raise ValueError("EE-to-TCP offset is required for action preview")
                     commanded, _ = commanded_pose(controller.raw)
@@ -464,6 +472,8 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
              "tcp_validation_status": "unverified", "rejection_reason": None}
     if request.session_id != controller.session_id:
         reply["rejection_reason"] = "controller_session_mismatch"
+    elif (request.policy_task or PUSH_TASK) != adapter.policy_task:
+        reply["rejection_reason"] = "policy_task_mismatch"
     elif not (request.task and controller.status == "moving") and (
             controller.status != "armed" or time.monotonic_ns() >= controller.arm_until_ns):
         reply["rejection_reason"] = "local_xyz_authorization_required"
@@ -483,7 +493,8 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                 raise ValueError("a nonzero XYZ policy action is required")
             if controller.measurement is None:
                 raise ValueError("fresh_state_and_velocity_required")
-            candidate = adapter.preview(request.action, measurement=controller.measurement,
+            measurement = anchor[1] if adapter.policy_task == REACH_TASK else controller.measurement
+            candidate = adapter.preview(request.action, measurement=measurement,
                                         commanded_orientation=controller.measurement.commanded_ee_quaternion_base_xyzw,
                                         require_seed_in_bounds=True, allow_stationary=request.task,
                                         max_increment_m=max_increment_m)
@@ -502,7 +513,7 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                 if request.task:
                     reply.update(arm_submitted=advance, motion_completion=receipt.motion_completion,
                                  requested_xyz_m=candidate.delta_policy_world_m,
-                                 target_rate_limited=math.hypot(*candidate.delta_policy_world_m) > max_increment_m,
+                                 target_rate_limited=candidate.target_rate_limited,
                                  tracking_error_m=receipt.tracking_error_m,
                                  actual_ee_speed_m_s=math.hypot(*controller.measurement.cartesian_velocity_base[:3]))
                 return reply, candidate
@@ -761,7 +772,9 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                     task_remaining -= 1
                                     next_task_ns = submitted_ns + (task_period_ns if task_remaining else
                                                                    max(task_period_ns, GRIPPER_PERIOD_NS) + int(POLL_S * 1e9))
-                                    xyz_adapter.accept(candidate)
+                                    if (xyz_adapter.policy_task == PUSH_TASK or reply["arm_submitted"]
+                                            or xyz_adapter.target_world_m is None):
+                                        xyz_adapter.accept(candidate)
                                     grip_pending = candidate.candidate_robotiq_rpr
                                     reply.update(task_steps_remaining=task_remaining,
                                                  target_robotiq_rpr=grip_pending, policy_hz=policy_hz,
@@ -1040,6 +1053,8 @@ def main(argv=None):
                 if not networked:
                     raise ValueError("action preview requires a network ROS mode")
                 preview_adapter = load_preview_adapter(Path(args.action_preview_config))
+                if preview_adapter.policy_task == REACH_TASK and args.policy_hz != preview_adapter.control.policy_hz:
+                    raise ValueError(f"Reach requires --policy-hz {preview_adapter.control.policy_hz}")
             if execute_xyz and preview_adapter is None:
                 raise ValueError("Policy execution requires the existing Policy YAML")
         robotiq_message_type = robotiq_output_type = None

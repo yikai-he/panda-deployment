@@ -539,18 +539,13 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
             candidate = adapter.preview(request.action, measurement=measurement,
                                         commanded_orientation=measurement.commanded_ee_quaternion_base_xyzw,
                                         require_seed_in_bounds=True, allow_stationary=request.task,
-                                        max_increment_m=max_increment_m)
+                                        max_increment_m=None if reach else max_increment_m)
             if reach:
-                reply.update(unadjusted_target_tcp_world_m=candidate.accumulated_target_world_m,
-                             target_rate_limited=candidate.target_rate_limited)
-                if move_xyz:
-                    candidate = adapter.guard_reach_target(candidate, reply["submission_tcp_world_m"],
-                                                          reply["commanded_tcp_world_m"], max_increment_m)
-                elif (max_increment_m is not None
-                      and math.dist(candidate.accumulated_target_world_m, reply["submission_tcp_world_m"])
-                      > max_increment_m + 1e-12):
-                    raise ValueError(REACH_TARGET_INFEASIBLE)
+                reply["unadjusted_target_tcp_world_m"] = candidate.accumulated_target_world_m
+                candidate = adapter.guard_reach_target(candidate, reply["submission_tcp_world_m"],
+                                                       reply["commanded_tcp_world_m"], max_increment_m)
                 reply.update(target_tcp_world_m=candidate.accumulated_target_world_m,
+                             target_rate_limited=candidate.target_rate_limited,
                              target_direction_adjusted=(candidate.accumulated_target_world_m
                                                         != reply["unadjusted_target_tcp_world_m"]))
             advance = move_xyz and adapter.target_world_m != candidate.accumulated_target_world_m

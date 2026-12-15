@@ -41,11 +41,15 @@ class FakeRobot:
         self.stops = 0
         self.controlled_stops = 0
         self.online_updates = 0
+        self.finish_flags = []
         self.stream = False
         self.contact = False
         self.hold = False
         self.next_state_error = None
         self.move_error = None
+        self.finish_error = None
+        self.reflex = False
+        self.finishing_step = 0.00015
         self.joint_speed = 0.0
         self.joint_position = 0.0
         self.commanded_offset = 0.0
@@ -70,8 +74,9 @@ class FakeRobot:
             O_T_EE=pose, O_T_EE_c=commanded, O_dP_EE_c=[self.command_velocity, 0, 0, 0, 0, 0],
             O_ddP_EE_c=[0] * 6,
             q=[self.joint_position] + [0] * 6, dq=[0, 0, self.joint_speed, 0, 0, 0, 0],
-            robot_mode=SimpleNamespace(name="Move" if self.target else "Idle"),
+            robot_mode=SimpleNamespace(name="Reflex" if self.reflex else "Move" if self.target else "Idle"),
             time=SimpleNamespace(to_msec=lambda: self.ms), current_errors=[],
+            last_motion_errors=["cartesian_motion_generator_joint_acceleration_discontinuity"] if self.reflex else [],
             joint_contact=[0] * 7, cartesian_contact=[int(self.contact), 0, 0, 0, 0, 0],
             joint_collision=[0] * 7, cartesian_collision=[0] * 6,
         )
@@ -95,18 +100,28 @@ class FakeRobot:
     def poll_motion(self):
         if self.target is None:
             return True
-        if self.hold:
+        finite_stream = self.stream and self.finish_flags and self.finish_flags[-1]
+        if finite_stream and self.finish_error is not None:
+            self.reflex = True
+            self.target = None
+            raise self.finish_error
+        if self.hold and not finite_stream:
             return False
-        if abs(self.target[0] - self.x) <= 0.00015:
+        step = self.finishing_step if finite_stream else 0.00015
+        if abs(self.target[0] - self.x) <= step:
             self.x, self.target = self.target[0], None
             self.joint_speed = self.settle_speed
+            if finite_stream:
+                self.command_velocity = self.commanded_offset = 0.0
             return True
-        self.x += 0.00015 if self.target[0] > self.x else -0.00015
+        self.x += step if self.target[0] > self.x else -step
         return False
 
     def stop(self):
         self.stops += 1
         self.target = None
+        self.joint_speed = self.stop_settle_speed
+        self.command_velocity = 0.0
 
     def join_motion(self, *, timeout):
         return self.target is None
@@ -198,7 +213,10 @@ def setup(tmp_path, monkeypatch, request):
     def cartesian_motion(affine, ref, **kwargs):
         if reset_mode and kwargs["return_when_finished"]:
             robot.stream = robot.hold = False
-        assert ref == "absolute" and kwargs["return_when_finished"] is not robot.stream
+        assert ref == "absolute"
+        if not robot.stream:
+            assert kwargs["return_when_finished"]
+        robot.finish_flags.append(kwargs["return_when_finished"])
         assert kwargs["relative_dynamics_factor"] == limits.dynamics_factors
         return affine[0]
 
@@ -780,8 +798,9 @@ def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reas
     ("task", "budget"), ("task", "local_stop"), ("task", "stale_actions"), ("task", "gripper_fault"),
     ("task", "unconfirmed_stop"), ("task", "sdk_refusal"), ("reach-task", "reach_wait"),
     ("reach-lookahead", "reach_stale"), ("push-lookahead", "budget"),
+    ("reach-lookahead", "final_hold"), ("reach-lookahead", "final_reflex"),
 ], indirect=["setup"])
-def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch):
+def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch, caplog):
     ros, robot, initial = setup
     ros.get_name = lambda: "/synthetic_controller"
     ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
@@ -810,21 +829,25 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
         robot.joint_speed = 0.006
         robot.command_velocity = 1e-5
         if end == "unconfirmed_stop":
-            robot.stop_settle_speed = 0.006
-            monkeypatch.setattr(hardware, "STOP_WAIT_S", 0.1)
+            robot.settle_speed = 0.006
+            monkeypatch.setattr(hardware, "STOP_WAIT_S", 0.4)
         if end == "sdk_refusal":
             robot.move_error = RuntimeError("SDK refused the initial velocity")
-        steps = "2" if end in ("budget", "unconfirmed_stop") else "3"
+        if end == "final_reflex":
+            robot.finish_error = RuntimeError("libfranka: synthetic acceleration discontinuity")
+        if end == "final_hold":
+            robot.finishing_step = 0.00006
+        steps = "2" if end in ("budget", "unconfirmed_stop", "final_hold", "final_reflex") else "3"
         assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
         armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
                                       and state.measurement.joint_velocities_rad_s[2] == 0.006))
-        reach = end in ("reach_wait", "reach_stale")
+        reach = end in ("reach_wait", "reach_stale", "final_hold", "final_reflex")
         first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
                               execute_xyz=True, task=True, policy_task=REACH_TASK if reach else None)
         first_receipt = publish_action_request(ros, first)
         if end == "sdk_refusal":
             assert not first_receipt["accepted"] and first_receipt["rejection_reason"] == "backend_apply_failed"
-            assert not commands and robot.controlled_stops == 1
+            assert not commands and robot.stops == 1 and not robot.controlled_stops
             fault = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
             assert fault.fault_reason == "backend_apply_failed"
             return
@@ -832,7 +855,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
         assert first_receipt["motion_completion"] == "not_reported"
         increment = 0.005 / (math.sqrt(3) * 8)
         if reach:
-            increment = 0.003 if end == "reach_stale" else 0.005 / 8
+            increment = 0.003 if end in ("reach_stale", "final_hold", "final_reflex") else 0.005 / 8
             measured = np.asarray(first_receipt["submission_tcp_world_m"])
             assert first_receipt["unadjusted_target_tcp_world_m"] == pytest.approx(measured + [0, 0.1, 0])
         assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
@@ -845,8 +868,20 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
         moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
                                       and state.measurement.robot_mode == "Move"))
         next_action = [1, -0.25, 1, 1] if reach else [0, 1, 0, 1]
+        if end == "final_hold":
+            next_action = [0, 0, 0, 1]
         second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=next_action)
         receipt = publish_action_request(ros, second)
+        last_receipt_ns = time.monotonic_ns()
+        if end == "final_reflex":
+            assert receipt["accepted"] and receipt["arm_submitted"]
+            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
+            assert result.status == "failed" and result.reason == "motion_supervision_failed"
+            assert robot.finish_flags == [False, True] and not robot.controlled_stops and not robot.stops
+            assert "synthetic acceleration discontinuity" in caplog.text and "'Reflex'" in caplog.text
+            assert "cartesian_motion_generator_joint_acceleration_discontinuity" in caplog.text
+            assert matching(ros, STATE, lambda state: state.controller_status == "fault")
+            return
         if end == "reach_wait":
             assert receipt["accepted"] and not receipt["arm_submitted"], receipt
             assert receipt["target_tcp_world_m"] == first_receipt["target_tcp_world_m"]
@@ -864,12 +899,15 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
             assert receipt["arm_submitted"] and target[1] < receipt["commanded_tcp_world_m"][1]
             assert math.dist(target, receipt["commanded_tcp_world_m"]) <= increment + 1e-12
             assert math.dist(target, first_receipt["target_tcp_world_m"]) <= increment + 1e-12
+        elif end == "final_hold":
+            assert receipt["arm_submitted"] and robot.moves[1] == robot.moves[0]
         else:
             assert receipt["tracking_error_m"] == pytest.approx(2 * increment)
             assert robot.moves[1][0] == pytest.approx(0.25 + 2 * increment)
         assert robot.online_updates == 1 and not robot.controlled_stops
         wait(lambda: len(commands) >= 2 or None)
         if end == "local_stop":
+            xyz_access("--stop")
             xyz_access("--stop")
         elif end == "gripper_fault":
             feedback["gFLT"] = 14
@@ -879,21 +917,31 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch)
                 ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(second)))
                 time.sleep(0.1)
         result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
+        if end == "final_hold":
+            assert time.monotonic_ns() - last_receipt_ns >= hardware.XYZ_HEARTBEAT_TIMEOUT_NS
         assert not matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
-        assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested",
+        normal_end = end in ("budget", "final_hold")
+        assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested", final_hold="task_step_limit",
                                      stale_actions="xyz_action_sender_disconnected",
                                      reach_stale="xyz_action_sender_disconnected",
                                      gripper_fault="robotiq_feedback_unavailable",
                                      unconfirmed_stop="controlled_stop_not_stationary")[end]
-        assert result.status == ("stopped" if end in ("budget", "local_stop") else "failed")
+        assert result.status == ("stopped" if normal_end or end == "local_stop" else "failed")
         assert result.gripper_status == "stop_requested"
         assert [(c.rPR, c.rSP, c.rFR, c.rGTO) for _, c in commands] == [
             (128, 20, 5, 1), (255, 20, 5, 1), (255, 20, 5, 0),
         ]
         assert commands[1][0] - commands[0][0] >= hardware.GRIPPER_PERIOD_NS
-        assert robot.controlled_stops == 1 and not robot.stops and len(robot.moves) == 2
+        if normal_end or end == "unconfirmed_stop":
+            assert robot.finish_flags == [False, True]
+            assert not robot.controlled_stops and not robot.stops
+        elif end == "local_stop":
+            assert robot.controlled_stops == 1 and not robot.stops
+        else:
+            assert not robot.controlled_stops and robot.stops == 1
+        assert len(robot.moves) == 2
         assert robot.target is None
-        if end == "budget":
+        if normal_end:
             wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
                                   and state.sequence > moving.sequence))
         elif end == "unconfirmed_stop":

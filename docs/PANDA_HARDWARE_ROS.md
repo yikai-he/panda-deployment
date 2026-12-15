@@ -475,14 +475,15 @@ Franky 0.9.1 在同一 Cartesian Pose 控制流中接纳最新绝对目标。每
 先以 8 Hz 验收，再通过 `policy_hz:=20` 尝试提高决策频率。[Franky 0.9.1 运动更新源码](https://github.com/TimSchneider42/franky/blob/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/motion_generator.cpp)
 
 4090 的逐条回执包含 `action_update_hz`、`arm_submission_hz`、`actual_ee_speed_m_s` 和
-`tracking_error_m`。回执中的 `arm_submitted` 只表示目标已提交。达到步数上限后，控制端留出一个
-决策或夹爪更新周期（取较长者），然后请求受控停止，等待 Franky 退出并确认 Idle、静止。任务结束
-时查看唯一终态 `status: stopped`、`reason: task_step_limit` 及最终跟踪误差；该终态表示
-完成有界执行并停机，物体任务成功需单独观察。夹爪 `closing_contact` 表示 Driver 报告闭合接触，
-仍需现场判断抓持。
+`tracking_error_m`。回执中的 `arm_submitted` 只表示目标已提交。达到步数上限时，最后一个
+Cartesian 目标使用原有动力学并在到达后结束。若最后一步只更新夹爪，仍在执行的手臂目标原样提交为
+有限运动。控制端确认 Franky 退出、连续两次收到新的 Idle 和静止状态，并留出最后一次夹爪更新周期。
+任务成功停止时报告 `status: stopped` 和 `reason: task_step_limit`。物体任务成功需单独观察。
+夹爪 `closing_contact` 表示 Driver 报告闭合接触，仍需现场判断抓持。
 
-需要中止时在 OptiPlex 运行 `xyz-access --stop`。断线、连续 500 ms 没有新接纳动作或硬件故障触发
-停止。有未确认的夹爪目标时，通过仍可达且最近确认已激活的 Driver 请求 `rGTO=0`。
+需要中止时在 OptiPlex 运行 `xyz-access --stop`。断线或硬件故障在收尾阶段仍可中止。最后一个
+动作接纳前，连续 500 ms 没有新接纳动作也会触发停止。有未确认的夹爪目标时，通过仍可达且最近
+确认已激活的 Driver 请求 `rGTO=0`。
 [Robotiq 输入寄存器](https://s3.amazonaws.com/com-robotiq-website-prod-assets/website-assets/support_documents/document/Robotiq_2F-85_and_2F-140_Instruction_Manual_Universal_Robots_20240226.pdf#page=54) · [Go To 停止语义](https://blog.robotiq.com/bid/56591/how-to-verify-gripper-contact)
 
 ## 人工夹爪单次验收

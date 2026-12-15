@@ -164,6 +164,8 @@ class Controller:
         self.armed_at_ns = self.arm_until_ns = self.arm_position = None
         self.command = self.start = self.deadline_ns = None
         self.joined = False
+        self.finishing_task = False
+        self.settled_samples = 0
         self.resetting = False
 
     @property
@@ -262,7 +264,7 @@ class Controller:
                               None if command is None else command.sequence,
                               False, self.status, reason, error)
 
-    def submit(self, wire, interrupted, *, expires_ns=None, advance=True):
+    def submit(self, wire, interrupted, *, expires_ns=None, advance=True, finish_task=False):
         try:
             command = decode(wire)
             if not isinstance(command, RobotCommand):
@@ -271,6 +273,8 @@ class Controller:
             return self._rejected(None, "invalid_command")
         stream = self.streaming
         updating = stream and self.status == "moving"
+        if self.finishing_task:
+            return self._rejected(command, "task_finishing")
         if self.status != "armed" and not updating:
             return self._rejected(command, self.fault_reason or f"controller_{self.status}")
         if command.session_id != self.session_id:
@@ -319,7 +323,7 @@ class Controller:
             return self._rejected(command, str(exc), error)
         try:
             motion = make_motion(self.sdk, target, command.target_ee_quaternion_base_xyzw, self.limits,
-                                 hold=stream) if advance else None
+                                 hold=stream and not finish_task) if advance else None
             if interrupted():
                 return self._rejected(command, "stop_requested", error)
             now = time.monotonic_ns()
@@ -336,9 +340,15 @@ class Controller:
             if motion is not None:
                 self.joined = False
                 self.robot.move(motion, asynchronous=True)
-        except Exception:
+            if finish_task:
+                self.finishing_task = True
+                self.settled_samples = 0
+                self.deadline_ns = min(self.deadline_ns, now + int(STOP_WAIT_S * 1e9))
+                self.log_termination("final_target", sequence=command.sequence, target_ee_base_m=target)
+        except Exception as exc:
             if not self.joined and self.command is None:
                 self.command = command  # The SDK may have started before raising.
+            self.log_termination("sdk_submission_error", level=logging.ERROR, sdk_error=repr(exc))
             try:
                 self.stop("backend_apply_failed")
             finally:
@@ -348,6 +358,33 @@ class Controller:
         return CommandReceipt(self.session_id, time.time_ns(), command.session_id, command.sequence,
                               True, self.status, tracking_error_m=error)
 
+    def log_termination(self, phase, *, sample=None, level=logging.INFO, **details):
+        sample = sample if sample is not None else self.sample
+        measured_twist = getattr(sample, "estimated_cartesian_velocity_base", None)
+        self.log.log(level, "Franky termination %s %s", phase, {
+            "robot_mode": getattr(sample, "robot_mode", None),
+            "current_errors": getattr(sample, "current_errors", None),
+            "last_motion_errors": getattr(sample, "last_motion_errors", None),
+            "q_rad": getattr(sample, "joint_positions_rad", None),
+            "measured_dq_rad_s": getattr(sample, "joint_velocities_rad_s", None),
+            "commanded_dq_rad_s": getattr(self.raw, "dq_d", None),
+            "commanded_ddq_rad_s2": getattr(self.raw, "ddq_d", None),
+            "measured_ee_twist": (measured_twist.linear_m_s + measured_twist.angular_rad_s
+                                  if measured_twist is not None else None),
+            "commanded_ee_twist": getattr(self.raw, "O_dP_EE_c", None),
+            "commanded_ee_acceleration": getattr(self.raw, "O_ddP_EE_c", None),
+            **details,
+        })
+
+    def poll_motion(self):
+        try:
+            self.joined = self.robot.poll_motion()
+        except Exception as exc:
+            # Franky 0.9.1 joins the terminated thread before rethrowing its stored exception.
+            self.joined = True
+            self.log_termination("sdk_motion_error", level=logging.ERROR, sdk_error=repr(exc))
+            raise
+
     def supervise(self):
         if self.status not in ("armed", "moving"):
             return
@@ -356,7 +393,9 @@ class Controller:
             self.status = "disarmed"
             return
         if self.status == "moving" and now >= self.deadline_ns:
-            self.stop("motion_completion_timeout")
+            fault = ("controlled_stop_not_stationary" if self.finishing_task and self.joined
+                     else "motion_completion_timeout")
+            self.stop(fault)
             return
         try:
             actual = self.sample.ee_position_base_m
@@ -367,7 +406,8 @@ class Controller:
                     self.stop("tracking_error_limit")
                 return
 
-            check_motion_safety(self.sample, self.raw, self.limits, active=not stream or not self.joined)
+            check_motion_safety(self.sample, self.raw, self.limits,
+                                active=not stream or not self.joined or self.finishing_task)
             start = self.start.ee_position_base_m
             target = self.command.target_ee_position_base_m
             error = math.dist(actual, target)
@@ -376,14 +416,18 @@ class Controller:
                     > ORIENTATION_TOLERANCE_RAD):
                 raise ValueError("measured EE exceeded the motion bounds")
 
-            if stream:
-                if not self.joined and self.robot.poll_motion():
-                    self.joined = True
-                    raise RuntimeError("Franky ended the streaming motion unexpectedly")
-                return
             if not self.joined:
-                self.joined = self.robot.poll_motion()
+                self.poll_motion()
+                if self.joined and stream and not self.finishing_task:
+                    raise RuntimeError("Franky ended the streaming motion unexpectedly")
                 return  # Confirm the endpoint using a state sample read after the SDK finished.
+            if stream:
+                if self.finishing_task:
+                    settled = (self.sample.robot_mode == "Idle"
+                               and stationary_issue(self.sample.joint_velocities_rad_s) is None
+                               and planner_at_rest(self.raw, self.sample))
+                    self.settled_samples = self.settled_samples + 1 if settled else 0
+                return
             if self.sample.robot_mode != "Idle" or stationary_issue(self.sample.joint_velocities_rad_s) is not None:
                 return  # The existing motion deadline also bounds settling.
         except Exception:
@@ -408,6 +452,7 @@ class Controller:
 
     def stop(self, fault=None, *, error=None, task_finished=False):
         accepted = self.status == "moving"
+        sample = self.sample
         grip = (None, None)
         if self.streaming:
             try:
@@ -419,30 +464,48 @@ class Controller:
             self.fault_reason = fault
         if grip[0] == "stop_unconfirmed":
             self.fault_reason = self.fault_reason or "robotiq_stop_unconfirmed"
+        if self.streaming and self.command is not None and not self.joined and not task_finished:
+            try:
+                self.poll_motion()
+            except Exception:
+                self.fault_reason = self.fault_reason or "motion_supervision_failed"
         if self.command is not None and not self.joined:
-            self.joined = stop_motion(self.robot, lambda event, **fields: self.log.warning("%s: %s", event, fields),
-                                      sdk=self.sdk if self.streaming else None)
+            self.log_termination("interrupt", level=logging.WARNING, reason=fault or "stop_requested")
+            # A finite last target or a hardware fault goes directly to StopMove when interrupted.
+            sdk = self.sdk if self.streaming and not self.finishing_task and self.fault_reason is None else None
+            self.joined = stop_motion(
+                self.robot, lambda event, **fields: self.log_termination(event, level=logging.WARNING, **fields),
+                sdk=sdk, attempts=1 if self.streaming else 2,
+            )
             if not self.joined:
                 self.fault_reason = self.fault_reason or "controlled_stop_failed"
-        if accepted and self.streaming and self.joined:
+        if task_finished:
+            error = math.dist(self.sample.ee_position_base_m, self.command.target_ee_position_base_m)
+        elif accepted and self.streaming and self.joined and fault != "controlled_stop_not_stationary":
             deadline = time.monotonic() + STOP_WAIT_S
             previous_ms = self.sample.robot_time_ms if self.sample is not None else -1
             try:
                 while time.monotonic() < deadline:
                     sample = self.reader.read_state()
                     check_sample_timing(sample, None, self.limits)
+                    check_robot_interlocks(sample, self.raw, self.limits, active=True)
                     if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
                             and stationary_issue(sample.joint_velocities_rad_s) is None):
-                        if self.fault_reason is None:
-                            check_robot_interlocks(sample, self.raw, self.limits)
                         error = math.dist(sample.ee_position_base_m, self.command.target_ee_position_base_m)
                         break
                     time.sleep(POLL_S)
                 else:
                     self.fault_reason = self.fault_reason or "controlled_stop_not_stationary"
-            except Exception:
+            except Exception as exc:
                 self.fault_reason = self.fault_reason or "controlled_stop_state_failed"
-                self.log.exception("Franky stop state confirmation failed")
+                self.log_termination("stop_state_failed", sample=sample, level=logging.ERROR, error=repr(exc))
+        if accepted and self.streaming:
+            self.log_termination("complete" if not self.fault_reason else "failed",
+                                 sample=sample,
+                                 level=logging.ERROR if self.fault_reason else logging.INFO,
+                                 sequence=self.command.sequence,
+                                 reason=self.fault_reason or ("task_step_limit" if task_finished else "stop_requested"))
+        self.finishing_task = False
         self.status = "fault" if self.fault_reason else ("disarmed" if task_finished else "stopped")
         if not accepted:
             self.command = None
@@ -494,7 +557,8 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
     return result, last_sequence
 
 
-def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, interrupted, *, max_increment_m=None):
+def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, interrupted, *,
+                      max_increment_m=None, finish_task=False):
     reply = {"request_id": request.request_id, "session_id": request.session_id, "state_sequence": request.state_sequence,
              "xyz_receipt": True, "accepted": False, "gripper_execution_disabled": not request.task,
              "tcp_validation_status": "unverified", "rejection_reason": None}
@@ -554,13 +618,17 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                              target_direction_adjusted=(candidate.accumulated_target_world_m
                                                         != candidate.desired_target_world_m))
             advance = move_xyz and adapter.target_world_m != candidate.accumulated_target_world_m
+            if finish_task and controller.status == "moving" and not controller.joined:
+                # Even a gripper-only last decision must release an outstanding hold at its existing target.
+                advance = True
             target = candidate.candidate_ee_target_base_m
             command = RobotCommand(controller.session_id, request.state_sequence, anchor[1].timestamp_ns, COMMAND_TTL_NS,
                                    target, candidate.candidate_ee_quaternion_base_xyzw)
         except ValueError as exc:
             reply["rejection_reason"] = str(exc)
         else:
-            receipt = controller.submit(encode(command), interrupted, expires_ns=anchor[0] + ttl, advance=advance)
+            receipt = controller.submit(encode(command), interrupted, expires_ns=anchor[0] + ttl, advance=advance,
+                                        finish_task=finish_task)
             reply.update(accepted=receipt.accepted, rejection_reason=receipt.reason, command_sequence=command.sequence,
                          target_ee_position_base_m=command.target_ee_position_base_m,
                          target_tcp_world_m=candidate.accumulated_target_world_m)
@@ -1121,7 +1189,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 preview_reset(*reset_previews.popleft())
             if execute_xyz and controller.status == "moving" and (
                     preview_sub.get_num_connections() != 1
-                    or time.monotonic_ns() - last_xyz_message_ns >= XYZ_HEARTBEAT_TIMEOUT_NS):
+                    or (not controller.finishing_task
+                        and time.monotonic_ns() - last_xyz_message_ns >= XYZ_HEARTBEAT_TIMEOUT_NS)):
                 controller.stop("xyz_action_sender_disconnected")
             now = time.monotonic_ns()
             if task_settings is not None and controller.status in ("armed", "moving"):
@@ -1162,7 +1231,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 elif not state_only and pending:
                     publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
                 elif task_settings is not None and controller.status == "moving":
-                    if not task_remaining and now >= next_task_ns:
+                    if not task_remaining and now >= next_task_ns and controller.settled_samples >= 2:
                         controller.stop(task_finished=True)
                     elif grip_pending is not None and now - grip_sent_ns >= GRIPPER_PERIOD_NS and not xyz_interrupted():
                         if grip_pending != grip_sent:
@@ -1210,7 +1279,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         elif execute_xyz and request.task == execute_task:
                             reply, candidate = submit_xyz_action(controller, xyz_adapter, request, recent,
                                                                  arm_sequence, xyz_interrupted,
-                                                                 max_increment_m=max_increment_m if execute_task else None)
+                                                                 max_increment_m=max_increment_m if execute_task else None,
+                                                                 finish_task=execute_task and task_remaining == 1)
                             if candidate is not None:
                                 if execute_task:
                                     submitted_ns = time.monotonic_ns()

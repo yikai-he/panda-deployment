@@ -235,7 +235,7 @@ def make_motion(sdk, target, orientation, limits, *, hold=False):
     )
 
 
-def stop_motion(robot, emit, *, sdk=None):
+def stop_motion(robot, emit, *, sdk=None, attempts=2):
     if sdk is not None:
         try:
             robot.move(sdk.CartesianPoseStopMotion(), asynchronous=True)
@@ -244,18 +244,24 @@ def stop_motion(robot, emit, *, sdk=None):
             emit("controlled_stop_timeout")
         except Exception as exc:
             emit("controlled_stop_failed", error=repr(exc))
+            try:
+                if robot.poll_motion():
+                    return False
+            except Exception as poll_error:
+                emit("controlled_stop_motion_error", error=repr(poll_error))
+                return False
     # libfranka StopMove preempts the control loop and may yield a ControlException.
-    for attempt in (1, 2):
+    for attempt in range(1, attempts + 1):
         stop_error = join_error = None
         joined = False
         try:
             robot.stop()
         except Exception as exc:
-            stop_error = type(exc).__name__
+            stop_error = repr(exc)
         try:
             joined = robot.join_motion(timeout=STOP_WAIT_S)
         except Exception as exc:
-            join_error = type(exc).__name__
+            join_error = repr(exc)
         try:
             emit("stop_attempt", attempt=attempt, stop_error=stop_error,
                  joined=joined, join_error=join_error)
@@ -269,8 +275,8 @@ def stop_motion(robot, emit, *, sdk=None):
             try:
                 if robot.poll_motion():
                     return True
-            except Exception:
-                pass
+            except Exception as exc:
+                emit("stop_motion_error", error=repr(exc))
     print("Panda Cartesian motion: stop was not confirmed; use the site stop procedure", file=sys.stderr)
     return False
 

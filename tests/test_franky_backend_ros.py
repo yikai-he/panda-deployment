@@ -779,14 +779,24 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         robot.joint_speed = 0.006
         robot.command_velocity = 1e-5
         if end == "unconfirmed_stop":
-            robot.settle_speed = 0.006
             monkeypatch.setattr(hardware, "STOP_WAIT_S", 0.4)
+            allow_idle = threading.Event()
+            read_state = FakeRobot.state.fget
+
+            def read_without_post_finish_idle(self):
+                sample = read_state(self)
+                if self.finish_flags and self.finish_flags[-1] and self.target is None and not allow_idle.is_set():
+                    sample.robot_mode.name = "Move"
+                return sample
+
+            monkeypatch.setattr(FakeRobot, "state", property(read_without_post_finish_idle))
         if end == "sdk_refusal":
             robot.move_error = RuntimeError("SDK refused the initial velocity")
         if end == "final_reflex":
             robot.finish_error = RuntimeError("libfranka: synthetic acceleration discontinuity")
         if end == "final_hold":
             robot.finishing_step = 0.00022
+            robot.settle_speed = 0.00588999
         steps = "2" if end in ("budget", "unconfirmed_stop", "final_hold", "final_reflex") else "3"
         assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
         armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
@@ -900,14 +910,16 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         assert len(robot.moves) == 2
         assert robot.target is None
         if normal_end:
-            wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
-                                 and state.sequence > moving.sequence))
+            terminal = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
+                                             and state.sequence > moving.sequence))
+            if end == "final_hold":
+                assert terminal.measurement.joint_velocities_rad_s[2] == pytest.approx(0.00588999)
         elif end == "unconfirmed_stop":
             fault = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
-            robot.joint_speed = 0
+            allow_idle.set()
             assert hardware.main(["xyz-access", "--authorize-task", "2", "20", "5"]) == 0
             follow = wait(lambda: matching(ros, STATE, lambda state: state.sequence > fault.sequence and state.valid
-                                           and state.measurement.joint_velocities_rad_s[2] == 0))
+                                           and state.measurement.robot_mode == "Idle"))
             assert follow.controller_status == "fault"
     finally:
         stop_feedback.set()
@@ -945,6 +957,7 @@ def gripper_bus(monkeypatch):
     ("dynamic-reset", "complete"), ("dynamic-reset", "contact"), ("dynamic-reset", "abort"),
     ("dynamic-reset", "collision"), ("dynamic-reset", "deviation"),
     ("reset", "interactive_transient"), ("reset", "interactive_timeout"),
+    ("reset", "interactive_stale"), ("reset", "interactive_sdk_error"),
     ("dynamic-reset", "interactive_complete"), ("dynamic-reset", "interactive_drift"), ("reset", "interactive_decline"),
 ], indirect=["setup"])
 def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper(
@@ -965,7 +978,7 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
     commands = []
     completes = restore_outcome in ("complete", "interactive_complete", "interactive_transient")
     high_velocity_samples = []
-    if restore_outcome in ("interactive_transient", "interactive_timeout"):
+    if restore_outcome in ("interactive_transient", "interactive_timeout", "interactive_stale"):
         landed = threading.Event()
         finish = hardware.Controller._finish
         read_state = FakeRobot.state.fget
@@ -973,6 +986,9 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
         def finish_waypoint(controller, status, *args, **kwargs):
             finish(controller, status, *args, **kwargs)
             if controller.resetting and status == "completed" and len(robot.moves) == 2:
+                if restore_outcome == "interactive_stale":
+                    robot.stale_clock = True
+                    return
                 if restore_outcome == "interactive_timeout":
                     controller.deadline_ns = time.monotonic_ns() + 150_000_000
                 landed.set()
@@ -987,6 +1003,16 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
 
         monkeypatch.setattr(hardware.Controller, "_finish", finish_waypoint)
         monkeypatch.setattr(FakeRobot, "state", property(read_with_joint_velocity))
+    elif restore_outcome == "interactive_sdk_error":
+        poll_motion = robot.poll_motion
+
+        def fail_first_reset_waypoint():
+            if len(robot.moves) == 2:
+                robot.target = None  # The failed SDK motion has already exited.
+                raise RuntimeError("synthetic reset waypoint failure")
+            return poll_motion()
+
+        monkeypatch.setattr(robot, "poll_motion", fail_first_reset_waypoint)
 
     def grip(msg):
         command = msg.data
@@ -1046,8 +1072,17 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
                 return "cancel" if restore_outcome == "interactive_decline" else "reset"
 
             monkeypatch.setattr("builtins.input", confirm)
-            fails = restore_outcome in ("interactive_timeout", "interactive_drift")
+            fails = restore_outcome in ("interactive_timeout", "interactive_drift", "interactive_stale", "interactive_sdk_error")
             assert hardware.main(["reset", "--interactive"]) == int(fails)
+            if restore_outcome in ("interactive_stale", "interactive_sdk_error"):
+                stale = restore_outcome == "interactive_stale"
+                reason = "no fresh robot measurement during reset" if stale else "motion_supervision_failed"
+                assert reason in capsys.readouterr().err
+                assert len(robot.moves) == 2 and (1, 10) not in commands
+                expected_status = "stopped" if stale else "fault"
+                assert matching(ros, STATE, lambda state: state.session_id != initial.session_id
+                                and state.controller_status == expected_status)
+                return
             if restore_outcome == "interactive_drift":
                 assert "outside the validated reset route window" in capsys.readouterr().err
                 assert len(robot.moves) == 1 and (1, 10) not in commands
@@ -1329,18 +1364,16 @@ def test_joint_velocity_blocks_arm_and_submit_without_invalidating_state(setup):
     assert not robot.moves and robot.stops == 0
 
 
-def test_completion_waits_for_a_fresh_stationary_sample_after_sdk_join(setup):
+def test_fresh_idle_completes_after_sdk_join_with_joint_velocity_noise(setup):
     ros, robot, _ = setup
-    robot.settle_speed = 0.006
+    robot.settle_speed = 0.00588999
     arm(ros)
     command = send_target(ros, str, (0.251, 0.125, 0.5))
     assert receipt(ros, command, status=True).accepted
-    settling = wait(lambda: matching(ros, STATE, lambda state: state.valid
-                                    and state.measurement.joint_velocities_rad_s[2] == 0.006))
-    assert settling.controller_status == "moving" and settling.fault_reason is None
-    assert matching(ros, RESULT, lambda event: event.command_sequence == command.sequence) is None
-    robot.joint_speed = 0
     assert result(ros, command).status == "completed"
+    finished = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "disarmed"
+                                    and state.measurement.joint_velocities_rad_s[2] == 0.00588999))
+    assert finished.measurement.robot_mode == "Idle" and finished.fault_reason is None
     assert len(robot.moves) == 1 and robot.stops == 0
 
 

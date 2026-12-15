@@ -71,7 +71,7 @@ read -r -p 'Approved absolute EE target in Robot Base, XYZ (m): ' GOAL_X GOAL_Y 
 状态读取与运动许可分别判断。单步模式的使能和提交使用静止门槛
 `max(|dq|) ≤ 0.005 rad/s`。若不满足，`not_stationary` 会报告对应的关节及实测值，
 状态可继续为 `valid: true`。收到已使能状态后仍未停稳的指令会被拒绝，并回到
-`disarmed`。SDK 结束后需再取得一个新鲜的 `Idle` 静止样本，才检查实际落点和位移；
+`disarmed`。SDK 成功结束后需再取得一个新鲜有效的 `Idle` 样本，才检查实际落点和位移；
 这段等待仍计入原运动超时。
 
 状态话题可在 `fault` 后继续发布。故障保持锁存。`send` 收到故障状态会报告故障原因
@@ -262,6 +262,12 @@ new local authorization. Ctrl+C after confirmation requests the existing supervi
 After Franky completes each waypoint, the controller waits for two fresh `Idle` samples with
 joint velocities within 0.005 rad/s and the commanded planner at rest. The previous waypoint's
 motion deadline also bounds settling. A fault or missed deadline prevents the next waypoint.
+The final waypoint and the gripper restore use the same measured home tolerance. Each waypoint
+uses the optional `landing_tolerance_m` or the greater of 1 mm and 5% of its starting distance
+to the target. During gripper restore, fresh feedback must stay within the accepted home
+tolerance and satisfy the workspace, approved orientation, and stationary checks. Dynamic mode
+also checks the certified home window for measured and commanded EE position and measured
+joint position. The fixed home and gripper clearance must be reviewed on site.
 
 ### Fixed-route setup and manual fallback
 
@@ -479,7 +485,7 @@ Reach 固定使用 8 Hz。Push 可先以 8 Hz 验收，再通过 `policy_hz:=20`
 的含义。`target_limit_reasons` 记录适配阶段的目标限制，拒绝继续使用 `rejection_reason`。
 回执中的 `arm_submitted` 只表示目标已提交。达到步数上限时，最后一个
 Cartesian 目标使用原有动力学并在到达后结束。Reach 的零 XYZ 动作以当前实测 TCP 为目标，
-仍可替换正在执行的目标。控制端确认 Franky 正常结束后，在新的 Idle 样本上确认停稳，并留出最后一次夹爪更新周期。
+仍可替换正在执行的目标。控制端确认 Franky 正常结束后，等待新的有效 Idle 状态，并留出最后一次夹爪更新周期。
 任务成功停止时报告 `status: stopped` 和 `reason: task_step_limit`。任务达标需根据实测反馈另行判断。
 夹爪 `closing_contact` 表示 Driver 报告闭合接触，仍需现场判断抓持。
 

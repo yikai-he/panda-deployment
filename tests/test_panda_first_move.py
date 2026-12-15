@@ -224,19 +224,60 @@ def test_bad_preflight_never_submits(cli, limits, sdk, second):
     robot.stop.assert_not_called()
 
 
-@pytest.mark.parametrize("result, motion_state, error", [
-    (KeyboardInterrupt(), None, KeyboardInterrupt),
-    (RuntimeError("SDK error"), None, RuntimeError),
-    (False, state(150), RuntimeError),
-    (False, state(200, dx=0.0021), RuntimeError),
+@pytest.mark.parametrize("result, motion_state, error, stops", [
+    (KeyboardInterrupt(), None, KeyboardInterrupt, 1),
+    (RuntimeError("SDK error"), None, RuntimeError, 0),
+    (False, state(150), RuntimeError, 1),
+    (False, state(200, dx=0.0021), RuntimeError, 1),
 ])
-def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits, sdk, result, motion_state, error):
+def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits, sdk, result, motion_state, error, stops):
     robot = Robot([state(100), state(150), motion_state], [result])
+    emit = Mock()
     with pytest.raises(error):
-        cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
+        cli.run_once(sdk, robot, limits, START, DELTA_MM, emit)
     robot.move.assert_called_once()
+    assert robot.stop.call_count == robot.join_motion.call_count == stops
+    if not stops:
+        emit.assert_called_with("sdk_motion_error", error=repr(result))
+
+
+def test_cli_waits_for_fresh_idle_after_join_without_a_joint_speed_gate(cli, limits, sdk):
+    moving = state(200, dx=0.00015, mode="Move")
+    idle = state(250, dx=0.0003)
+    idle.dq[2] = 0.006
+    robot = Robot([state(100), state(150), moving, idle], [True])
+    cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
+    robot.move.assert_called_once()
+    robot.stop.assert_not_called()
+
+
+def test_cli_reports_idle_confirmation_timeout_after_join(cli, limits, sdk, monkeypatch):
+    clock = iter((0.0, 0.02, 0.06))
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
+    robot = Robot([state(100), state(150), state(200, mode="Move")], [True])
+    with pytest.raises(RuntimeError, match="Idle confirmation timed out"):
+        cli.run_once(sdk, robot, replace(limits, timeout=0.05), START, DELTA_MM, Mock())
+    robot.stop.assert_not_called()
+
+
+@pytest.mark.parametrize("message, expected_preempt", [
+    ("libfranka: Move command preempted!", True),
+    ("libfranka: Move command aborted: motion aborted by reflex!", False),
+])
+def test_stopmove_preserves_unexpected_join_errors(message, expected_preempt):
+    class ControlException(RuntimeError):
+        pass
+
+    error = ControlException(message)
+    robot = Robot([], [])
+    robot.join_motion.side_effect = error
+    emit = Mock()
+    assert franky_motion.stop_motion(robot, emit, sdk=SimpleNamespace(ControlException=ControlException)) == (
+        True, None if expected_preempt else error,
+    )
     robot.stop.assert_called_once()
-    robot.join_motion.assert_called_once_with(timeout=franky_motion.STOP_WAIT_S)
+    emit.assert_called_with("stop_attempt", attempt=1, stop_error=None, joined=True,
+                            join_error=repr(error), preempted=expected_preempt)
 
 
 def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):

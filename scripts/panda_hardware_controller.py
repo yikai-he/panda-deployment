@@ -165,7 +165,7 @@ class Controller:
         self.submitted_target_ee_base_m = None
         self.joined = False
         self.finishing_task = False
-        self.settled_samples = 0
+        self.final_idle_confirmed = False
         self.resetting = False
 
     @property
@@ -299,18 +299,18 @@ class Controller:
         if not updating:
             if not stream:
                 self.status = "disarmed"
-            issue = self._admission_issue()
-            if issue is not None:
-                self.log.warning("Panda command refused: %s", issue)
-                return self._rejected(command, issue)
+            # Reset arms and submits synchronously on the same validated sample.
+            if not self.resetting:
+                issue = self._admission_issue()
+                if issue is not None:
+                    self.log.warning("Panda command refused: %s", issue)
+                    return self._rejected(command, issue)
         actual = self.sample.ee_position_base_m
         target = command.target_ee_position_base_m
         error = math.dist(actual, target)
-        if not self.limits.contains(target):
-            return self._rejected(command, "target_outside_workspace", error if math.isfinite(error) else None)
-        if error > self.limits.max_step or (not updating and math.dist(self.arm_position, target) > self.limits.max_step):
-            return self._rejected(command, "target_step_limit", error if math.isfinite(error) else None)
         try:
+            if not updating and math.dist(self.arm_position, target) > self.limits.max_step:
+                raise ValueError("target_step_limit")
             commanded, orientation = (commanded_pose(self.raw) if updating
                                       else planner_start(self.raw, self.sample, require_rest=not stream))
             if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
@@ -320,8 +320,14 @@ class Controller:
             if stationary and not stream:
                 raise ValueError("target is too close to the measured EE for a one-shot motion")
         except (ValueError, RuntimeError) as exc:
-            self.log.warning("Panda command refused: %s", exc)
-            return self._rejected(command, str(exc), error)
+            reason = str(exc)
+            # Preserve the public receipt reasons for these subsets of a failed check.
+            if not self.limits.contains(target):
+                reason = "target_outside_workspace"
+            elif error > self.limits.max_step:
+                reason = "target_step_limit"
+            self.log.warning("Panda command refused: %s", reason)
+            return self._rejected(command, reason, error if math.isfinite(error) else None)
         try:
             motion = make_motion(self.sdk, target, command.target_ee_quaternion_base_xyzw, self.limits,
                                  hold=stream and not finish_task) if advance else None
@@ -344,7 +350,7 @@ class Controller:
                 self.submitted_target_ee_base_m = target
             if finish_task:
                 self.finishing_task = True
-                self.settled_samples = 0
+                self.final_idle_confirmed = False
                 self.deadline_ns = min(self.deadline_ns, now + int(STOP_WAIT_S * 1e9))
                 self.log_termination("final_target", sequence=command.sequence, target_ee_base_m=target)
         except Exception as exc:
@@ -397,6 +403,8 @@ class Controller:
         if self.status == "moving" and now >= self.deadline_ns:
             fault = ("controlled_stop_not_stationary" if self.finishing_task and self.joined
                      else "motion_completion_timeout")
+            phase = "idle_confirmation_timeout" if self.joined else "motion_completion_timeout"
+            self.log_termination(phase, level=logging.WARNING)
             self.stop(fault)
             return
         try:
@@ -425,13 +433,10 @@ class Controller:
                 return  # Confirm the endpoint using a state sample read after the SDK finished.
             if stream:
                 if self.finishing_task:
-                    settled = (self.sample.robot_mode == "Idle"
-                               and stationary_issue(self.sample.joint_velocities_rad_s) is None
-                               and planner_at_rest(self.raw, self.sample))
-                    self.settled_samples = self.settled_samples + 1 if settled else 0
+                    self.final_idle_confirmed = self.sample.robot_mode == "Idle"
                 return
-            if self.sample.robot_mode != "Idle" or stationary_issue(self.sample.joint_velocities_rad_s) is not None:
-                return  # The existing motion deadline also bounds settling.
+            if self.sample.robot_mode != "Idle":
+                return  # The motion deadline also bounds waiting for Idle.
         except Exception:
             try:
                 self.stop("motion_supervision_failed")
@@ -440,9 +445,7 @@ class Controller:
             return
         distance = math.dist(start, target)
         progress = sum((p - a) * (t - a) / distance for p, a, t in zip(actual, start, target))
-        tolerance = landing_tolerance_m(distance)
-        if reset_waypoint is not None and reset_landing_tolerance_m is not None:
-            tolerance = reset_landing_tolerance_m
+        tolerance = reset_landing_tolerance_m or landing_tolerance_m(distance)
         if error <= tolerance and progress >= distance / 4:
             self.status = "disarmed"
             self._finish("completed", error=error)
@@ -481,12 +484,12 @@ class Controller:
         if self.command is not None and not self.joined:
             self.log_termination("interrupt", level=logging.WARNING, reason=fault or "stop_requested")
             # A finite last target or a hardware fault goes directly to StopMove when interrupted.
-            sdk = self.sdk if self.streaming and not self.finishing_task and self.fault_reason is None else None
-            self.joined = stop_motion(
+            smooth = self.streaming and not self.finishing_task and self.fault_reason is None
+            self.joined, sdk_error = stop_motion(
                 self.robot, lambda event, **fields: self.log_termination(event, level=logging.WARNING, **fields),
-                sdk=sdk, attempts=1 if self.streaming else 2,
+                sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2,
             )
-            if not self.joined:
+            if not self.joined or sdk_error is not None:
                 self.fault_reason = self.fault_reason or "controlled_stop_failed"
         if task_finished:
             error = math.dist(self.sample.ee_position_base_m, self.command.target_ee_position_base_m)
@@ -504,6 +507,7 @@ class Controller:
                         break
                     time.sleep(POLL_S)
                 else:
+                    self.log_termination("stop_confirmation_timeout", sample=sample, level=logging.WARNING)
                     self.fault_reason = self.fault_reason or "controlled_stop_not_stationary"
             except Exception as exc:
                 self.fault_reason = self.fault_reason or "controlled_stop_state_failed"
@@ -515,6 +519,7 @@ class Controller:
                                  sequence=self.command.sequence,
                                  reason=self.fault_reason or ("task_step_limit" if task_finished else "stop_requested"))
         self.finishing_task = False
+        self.final_idle_confirmed = False
         self.status = "fault" if self.fault_reason else ("disarmed" if task_finished else "stopped")
         if not accepted:
             self.command = None
@@ -792,7 +797,8 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
         commanded, orientation = wait_for_reset_settling(controller, plan, read_stopped, deadline, gripper_idle)
         dynamic = plan.dynamic is not None
         targets = plan.targets
-        distance = math.dist(controller.sample.ee_position_base_m, targets[-1])
+        home = targets[-1]
+        home_tolerance = plan.landing_tolerance_m or landing_tolerance_m(0.0)
         if dynamic:
             start = reset_state(controller, commanded, orientation)
 
@@ -821,13 +827,16 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
         for index, target in enumerate(targets):
             actual = controller.sample.ee_position_base_m
             distance = math.dist(actual, target)
-            check_translation(actual, commanded, target, controller.limits, allow_zero=True)
+            tolerance = plan.landing_tolerance_m or landing_tolerance_m(distance)
+            if index == len(targets) - 1:
+                home_tolerance = tolerance
             if not gripper_idle():
                 raise RuntimeError("Robotiq became active during reset")
             if dynamic:
                 verify_window(windows[index], commanded, orientation)
                 verify_window(motion_windows[index], commanded, orientation)
             if max(distance, math.dist(commanded, target)) < MIN_OBSERVED_M:
+                check_translation(actual, commanded, target, controller.limits, allow_zero=True)
                 continue
             issue = controller.arm()
             if issue is not None:
@@ -848,7 +857,7 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
             while controller.status == "moving":
                 read_stopped()
                 check_pending_waypoint()
-                controller.supervise(reset_waypoint=index + 1, reset_landing_tolerance_m=plan.landing_tolerance_m)
+                controller.supervise(reset_waypoint=index + 1, reset_landing_tolerance_m=tolerance)
             if controller.status != "disarmed":
                 raise RuntimeError(controller.fault_reason or "reset waypoint did not complete")
             commanded, orientation = wait_for_reset_settling(
@@ -859,7 +868,8 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
             commanded, orientation = stationary()
             if dynamic:
                 verify_window(windows[-1], commanded, orientation, check_gripper=not submitted)
-            if math.dist(controller.sample.ee_position_base_m, plan.targets[-1]) > landing_tolerance_m(distance):
+            # Fresh feedback must remain within the same accepted home region.
+            if math.dist(controller.sample.ee_position_base_m, home) > home_tolerance:
                 raise RuntimeError("EE drifted from the reset endpoint")
 
         return restore_gripper(monitor_gripper_restore)
@@ -1245,7 +1255,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 elif not state_only and pending:
                     publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
                 elif task_settings is not None and controller.status == "moving":
-                    if not task_remaining and now >= next_task_ns and controller.settled_samples >= 2:
+                    if not task_remaining and now >= next_task_ns and controller.final_idle_confirmed:
                         controller.stop(task_finished=True)
                     elif grip_pending is not None and now - grip_sent_ns >= GRIPPER_PERIOD_NS and not xyz_interrupted():
                         if grip_pending != grip_sent:

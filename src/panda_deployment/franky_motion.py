@@ -231,21 +231,29 @@ def make_motion(sdk, target, orientation, limits, *, hold=False):
     )
 
 
-def stop_motion(robot, emit, *, sdk=None, attempts=2):
-    if sdk is not None:
+def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2):
+    """Return whether the control thread exited and any unexpected SDK error."""
+    failure = None
+    if smooth:
+        submitted = False
         try:
             robot.move(sdk.CartesianPoseStopMotion(), asynchronous=True)
+            submitted = True
             if robot.join_motion(timeout=STOP_WAIT_S):
-                return True
-            emit("controlled_stop_timeout")
+                return True, None
         except Exception as exc:
+            failure = exc
             emit("controlled_stop_failed", error=repr(exc))
+            if submitted:
+                return True, failure  # join_motion rethrows only after the control thread has exited.
             try:
                 if robot.poll_motion():
-                    return False
+                    return True, failure
             except Exception as poll_error:
                 emit("controlled_stop_motion_error", error=repr(poll_error))
-                return False
+                return True, poll_error
+        else:
+            emit("controlled_stop_timeout")
     # libfranka StopMove preempts the control loop and may yield a ControlException.
     for attempt in range(1, attempts + 1):
         stop_error = join_error = None
@@ -253,28 +261,25 @@ def stop_motion(robot, emit, *, sdk=None, attempts=2):
         try:
             robot.stop()
         except Exception as exc:
-            stop_error = repr(exc)
+            stop_error = exc
         try:
             joined = robot.join_motion(timeout=STOP_WAIT_S)
         except Exception as exc:
-            join_error = repr(exc)
+            # Franky 0.9.1 joins the thread before rethrowing its stored exception.
+            joined, join_error = True, exc
+        preempted = (join_error is not None and stop_error is None
+                     and isinstance(join_error, getattr(sdk, "ControlException", ()))
+                     and str(join_error) == "libfranka: Move command preempted!")
         try:
-            emit("stop_attempt", attempt=attempt, stop_error=stop_error,
-                 joined=joined, join_error=join_error)
+            emit("stop_attempt", attempt=attempt, stop_error=repr(stop_error) if stop_error else None,
+                 joined=joined, join_error=repr(join_error) if join_error else None, preempted=preempted)
         except OSError:
             # Finalization must continue even if the private audit log fails.
             pass
         if joined:
-            return True
-        if join_error is not None:
-            # A preempted control thread can exit by throwing; check its terminal state.
-            try:
-                if robot.poll_motion():
-                    return True
-            except Exception as exc:
-                emit("stop_motion_error", error=repr(exc))
+            return True, failure or stop_error or (None if preempted else join_error)
     print("Panda Cartesian motion: stop was not confirmed; use the site stop procedure", file=sys.stderr)
-    return False
+    return False, failure
 
 
 def open_robot(limits, address):

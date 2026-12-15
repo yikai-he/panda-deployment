@@ -89,16 +89,19 @@ RECORDED_TARGET = (0.662516, -0.0414817, 0.260)
 RECORDED_LANDING = (0.661342, -0.0412345, 0.256942)
 
 
-@pytest.mark.parametrize(("reset", "configured_tolerance", "landed", "accepted"), [
-    pytest.param(True, None, RECORDED_LANDING, False, id="reset-default-rejects-trace"),
-    pytest.param(True, 0.004, RECORDED_LANDING, True, id="reset-override-accepts-trace"),
-    pytest.param(False, 0.004, RECORDED_LANDING, False, id="point-to-point-keeps-default"),
-    pytest.param(True, 0.025, RECORDED_START, False, id="reset-still-requires-progress"),
+@pytest.mark.parametrize(("reset", "configured_tolerance", "landed", "accepted", "next_step_blocked", "home_drift"), [
+    pytest.param(True, None, RECORDED_LANDING, False, False, 0, id="reset-default-rejects-trace"),
+    pytest.param(True, 0.004, RECORDED_LANDING, True, False, 0, id="reset-override-accepts-trace"),
+    pytest.param(True, 0.004, RECORDED_LANDING, True, False, 0.001, id="reset-refuses-home-drift-before-gripper"),
+    pytest.param(True, 0.004, RECORDED_LANDING, True, True, 0, id="reset-rechecks-next-step-with-measured-gap"),
+    pytest.param(False, 0.004, RECORDED_LANDING, False, False, 0, id="point-to-point-keeps-default"),
+    pytest.param(True, 0.025, RECORDED_START, False, False, 0, id="reset-still-requires-progress"),
 ])
-def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_tolerance, landed, accepted):
+def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_tolerance, landed, accepted,
+                                         next_step_blocked, home_drift):
     config, data, args = reset_files
     limits = replace(hardware.Limits.load(Path(args[3])), workspace_min=(0, -0.1, 0), max_step=0.045)
-    home = (RECORDED_TARGET[0], RECORDED_TARGET[1], 0.265)
+    home = (RECORDED_TARGET[0], RECORDED_TARGET[1], 0.3018 if next_step_blocked else 0.265)
     data.update(entry_ee_position_base_m=RECORDED_START, return_waypoints_base_m=[RECORDED_TARGET],
                 initial_ee_position_base_m=home)
     if configured_tolerance is not None:
@@ -114,11 +117,14 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_
     robot.poll_motion.return_value = True
     results = []
     controller = hardware.Controller(sdk, robot, limits, results.append)
+    controller._admission_issue = Mock(wraps=controller._admission_issue)
     zero_twist = SimpleNamespace(linear_m_s=(0,) * 3, angular_rad_s=(0,) * 3)
+    restoring = False
 
     def replay_stationary_sample():
         count = robot.move.call_count
-        measured = RECORDED_START if count == 0 else landed if count == 1 else home
+        home_landing = (*home[:2], home[2] - 0.0032 - (home_drift if restoring else 0))
+        measured = RECORDED_START if count == 0 else landed if count == 1 else home_landing
         commanded = RECORDED_START if count == 0 else RECORDED_TARGET if count == 1 else home
         controller.raw = SimpleNamespace(O_T_EE_c=(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *commanded, 1),
                                          O_ddP_EE_c=(0,) * 6, joint_contact=(0,) * 7, joint_collision=(0,) * 7,
@@ -133,13 +139,28 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_
 
     controller.read = replay_stationary_sample
     if reset:
+        def restore_gripper(monitor):
+            nonlocal restoring
+            restoring = True
+            monitor(False)
+
         def run_reset():
             return hardware.execute_episode_reset(controller, plan, lambda: False, Mock(), lambda: True,
-                                                  lambda monitor: monitor(True))
+                                                  restore_gripper)
 
-        if accepted:
+        if next_step_blocked:
+            with pytest.raises(RuntimeError, match="initial EE gap plus requested translation exceeds the step limit"):
+                run_reset()
+            assert robot.move.call_count == 1 and controller.status == "stopped"
+        elif home_drift:
+            with pytest.raises(RuntimeError, match="EE drifted from the reset endpoint"):
+                run_reset()
+            assert robot.move.call_count == 2 and controller.status == "stopped"
+        elif accepted:
             run_reset()
             assert robot.move.call_count == 2 and controller.status == "disarmed"
+            assert controller._admission_issue.call_count == 2
+            assert results[-1].final_error_m == pytest.approx(0.0032)
         else:
             with pytest.raises(RuntimeError, match="target_not_reached"):
                 run_reset()

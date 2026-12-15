@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import ROBOT_BASE
 from panda_deployment.franky_motion import (
-    Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_state,
+    Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_motion_safety, check_sample_timing, check_state,
     landing_tolerance_m, make_motion, open_robot, orientation_error, plan, planner_start, stop_motion,
 )
 
@@ -42,22 +42,30 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
     motion = make_motion(sdk, target, orientation, limits)
     emit("before", state=asdict(before), commanded_start_base_m=commanded,
          initial_ee_gap_mm=1000 * math.dist(actual, commanded), target_ee_position_base_m=target)
-    check_state(before, raw, first, limits)
     requested = tuple(value / 1000 for value in delta_mm)
     distance = math.hypot(*requested)
     direction = tuple(value / distance for value in requested)
     deadline = time.monotonic() + limits.timeout
     previous = before
     joined = False
+    check_sample_timing(before, None, limits)
     try:
         robot.move(motion, asynchronous=True)
         while True:
             time.sleep(POLL_S)
             if time.monotonic() >= deadline:
-                raise RuntimeError("motion completion timed out")
-            joined = robot.poll_motion()
+                break
+            if not joined:
+                try:
+                    joined = robot.poll_motion()
+                except Exception as exc:
+                    # A stored SDK exception is rethrown after joining the control thread.
+                    joined = True
+                    emit("sdk_motion_error", error=repr(exc))
+                    raise
             sample = reader.read_state()
-            check_state(sample, raw, previous, limits, active=not joined)
+            check_sample_timing(sample, previous, limits)
+            check_motion_safety(sample, raw, limits, active=True)
             displacement = tuple(p - start for p, start in zip(sample.ee_position_base_m, actual))
             if math.hypot(*displacement) > limits.max_step:
                 raise RuntimeError("measured EE displacement exceeded the step limit")
@@ -65,8 +73,8 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
                                  before.ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
                 raise RuntimeError("EE orientation changed during the translation")
             if time.monotonic() >= deadline:
-                raise RuntimeError("motion completion timed out")
-            if joined:
+                break
+            if joined and sample.robot_mode == "Idle":
                 progress = sum(value * axis for value, axis in zip(displacement, direction))
                 sideways = math.hypot(*(value - progress * axis for value, axis in zip(displacement, direction)))
                 emit("after", state=asdict(sample),
@@ -79,9 +87,10 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
                     raise RuntimeError("measured translation did not match the requested displacement")
                 return
             previous = sample
+        raise RuntimeError("Idle confirmation timed out after SDK completion" if joined else "motion completion timed out")
     except BaseException:
         if not joined:
-            stop_motion(robot, emit)
+            stop_motion(robot, emit, sdk=sdk)
         raise
 
 

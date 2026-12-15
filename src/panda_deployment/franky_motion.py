@@ -118,7 +118,11 @@ def plan(actual, delta_mm, limits, commanded=None):
     return target
 
 
-def check_translation(actual, commanded, target, limits, *, delta=None, allow_zero=False):
+def check_translation(actual, commanded, target, limits, *, delta=None, allow_zero=False, authorized_start=None):
+    # A shared origin is already covered by the segment's step budget.
+    if authorized_start is not None and (delta is not None or authorized_start != actual or authorized_start != commanded):
+        if math.dist(authorized_start, target) > limits.max_step:
+            raise ValueError("target_step_limit")
     if delta is None:
         delta = tuple(goal - start for goal, start in zip(target, commanded))
     # Keep both the initial gap and the requested movement within one budget.

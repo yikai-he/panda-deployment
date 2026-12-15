@@ -742,11 +742,48 @@ def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reas
     assert not robot.moves and not robot.controlled_stops
 
 
+@pytest.mark.parametrize(("measured_x", "command_offset", "target_x", "reason"), [
+    (0.25, 0.0, 0.28125, None),
+    (0.25, 0.0, math.nextafter(0.28125, 1.0), "target_step_limit"),
+    (0.26, 0.0, 0.29, "target_step_limit"),
+    (0.25, -0.005, 0.279, "initial EE gap plus requested translation exceeds the step limit"),
+])
+def test_reach_first_target_preserves_authorization_and_segment_budgets(
+        tmp_path, measured_x, command_offset, target_x, reason):
+    config = tmp_path / "synthetic_limits.json"
+    config.write_text(json.dumps({
+        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.03125,
+        "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
+        "approved_dynamics": {"max_speed_m_s": 0.010, "max_acceleration_m_s2": 0.025, "max_jerk_m_s3": 0.25},
+    }))
+    limits = Limits.load(config, require_approved_dynamics=True)
+    robot, sdk = FakeRobot(), Mock()
+    controller = hardware.Controller(sdk, robot, limits, Mock(), stop_gripper=lambda: (None, None))
+    controller.read()
+    controller.read()
+    assert controller.arm() is None
+    robot.x, robot.commanded_offset = measured_x, command_offset
+    controller.read()
+    controller.read()
+    command = RobotCommand(controller.session_id, 1, controller.measurement.timestamp_ns,
+                           hardware.COMMAND_TTL_NS, (target_x, 0.125, 0.5), (0, 0, 0, 1))
+    result = controller.submit(encode(command), lambda: False, policy_task=REACH_TASK)
+    assert result.reason == reason
+    assert result.accepted == (reason is None)
+    if result.accepted:
+        assert len(robot.moves) == 1
+        sdk.RelativeDynamicsFactor.assert_called_once_with(*limits.dynamics_factors)
+        assert sdk.CartesianMotion.call_args.kwargs["return_when_finished"] is False
+    else:
+        assert not robot.moves
+
+
 @pytest.mark.parametrize(("setup", "end"), [
     ("task", "budget"), ("task", "local_stop"), ("task", "stale_actions"), ("task", "gripper_fault"),
     ("task", "unconfirmed_stop"), ("task", "sdk_refusal"),
     ("reach-task", "reach_local_stop"), ("reach-task", "reach_stale"),
-    ("reach-task", "reach_contact"), ("reach-task", "reach_speed"),
+    ("reach-task", "reach_contact"), ("reach-task", "reach_speed"), ("reach-task", "reach_tracking_gap"),
+    ("reach-task", "reach_projected_segment"),
     ("reach-task", "target_step_limit"), ("reach-task", "target_outside_workspace"),
     ("reach-task", "final_hold"), ("reach-task", "final_reflex"),
 ], indirect=["setup"])
@@ -827,12 +864,15 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         wait(lambda: commands or None)
         if end == "reach_stale":
             robot.commanded_offset = increment / 2  # Replace a target the planner is still pursuing.
+        elif end == "reach_projected_segment":
+            robot.commanded_offset = -0.004
         moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
                                       and state.measurement.robot_mode == "Move"))
         next_action = {
             "final_hold": [0, 0.08, 0, 1],
             "target_step_limit": [0, -0.25, 0, 1],
             "target_outside_workspace": [0, 0.15, 0, 1],
+            "reach_projected_segment": [0, 0.09, 0, 1],
         }.get(end, [0.04, -0.05, 0, 1] if reach else [0, 1, 0, 1])
         second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=next_action)
         receipt = publish_action_request(ros, second)
@@ -846,10 +886,15 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
             assert "cartesian_motion_generator_joint_acceleration_discontinuity" in caplog.text
             wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
             return
-        if end in ("target_step_limit", "target_outside_workspace"):
-            assert not receipt["accepted"] and not receipt["arm_submitted"] and receipt["rejection_reason"] == end
+        if end in ("target_step_limit", "target_outside_workspace", "reach_projected_segment"):
+            reason = ("measured or commanded segment is outside the approved workspace"
+                      if end == "reach_projected_segment" else end)
+            assert not receipt["accepted"] and not receipt["arm_submitted"] and receipt["rejection_reason"] == reason
             assert not receipt["target_rate_limited"]
             assert receipt["target_ee_position_base_m"] == pytest.approx((0.25 + 0.1 * next_action[1], 0.125, 0.5))
+            if end == "reach_projected_segment":
+                assert receipt["target_ee_position_base_m"][0] < 0.260
+                assert receipt["commanded_to_target_ee_m"] + receipt["measured_to_commanded_ee_m"] < 0.020
             result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence))
             assert result.status == "failed" and result.reason == "task_action_rejected"
             assert robot.stops == 1 and len(robot.moves) == 1 and robot.target is None
@@ -877,6 +922,9 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
             robot.contact = True
         elif end == "reach_speed":
             robot.x += 0.0008  # 16 mm/s over one 50 ms SDK tick exceeds the 10 mm/s fixture limit.
+        elif end == "reach_tracking_gap":
+            assert receipt["measured_to_target_ee_m"] < 0.020
+            robot.commanded_offset = -0.021
         elif end in ("stale_actions", "reach_stale"):
             # Repeated packets cannot buy more task time or integrate a target again.
             for _ in range(6):
@@ -888,10 +936,11 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         assert not matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
         normal_end = end in ("budget", "final_hold")
         assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested", final_hold="task_step_limit",
+                                     reach_local_stop="stop_requested",
+                                     reach_contact="motion_supervision_failed", reach_speed="motion_supervision_failed",
+                                     reach_tracking_gap="tracking_error_limit",
                                      stale_actions="xyz_action_sender_disconnected",
                                      reach_stale="xyz_action_sender_disconnected",
-                                     reach_local_stop="stop_requested", reach_contact="motion_supervision_failed",
-                                     reach_speed="motion_supervision_failed",
                                      gripper_fault="robotiq_feedback_unavailable",
                                      unconfirmed_stop="controlled_stop_not_stationary")[end]
         assert result.status == ("stopped" if normal_end or end in ("local_stop", "reach_local_stop") else "failed")

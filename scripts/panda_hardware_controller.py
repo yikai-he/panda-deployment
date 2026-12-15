@@ -265,7 +265,7 @@ class Controller:
                               None if command is None else command.sequence,
                               False, self.status, reason, error)
 
-    def submit(self, wire, interrupted, *, expires_ns=None, advance=True, finish_task=False):
+    def submit(self, wire, interrupted, *, expires_ns=None, advance=True, finish_task=False, policy_task=None):
         try:
             command = decode(wire)
             if not isinstance(command, RobotCommand):
@@ -308,14 +308,16 @@ class Controller:
         actual = self.sample.ee_position_base_m
         target = command.target_ee_position_base_m
         error = math.dist(actual, target)
+        reach_start = not updating and stream and policy_task == REACH_TASK
         try:
-            if not updating and math.dist(self.arm_position, target) > self.limits.max_step:
+            if not updating and not reach_start and math.dist(self.arm_position, target) > self.limits.max_step:
                 raise ValueError("target_step_limit")
             commanded, orientation = (commanded_pose(self.raw) if updating
                                       else planner_start(self.raw, self.sample, require_rest=not stream))
             if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
                 raise ValueError("target must hold the current commanded EE orientation")
-            check_translation(actual, commanded, target, self.limits, allow_zero=stream)
+            check_translation(actual, commanded, target, self.limits, allow_zero=stream,
+                              authorized_start=self.arm_position if reach_start else None)
             stationary = error < MIN_OBSERVED_M
             if stationary and not stream:
                 raise ValueError("target is too close to the measured EE for a one-shot motion")
@@ -393,7 +395,7 @@ class Controller:
             self.log_termination("sdk_motion_error", level=logging.ERROR, sdk_error=repr(exc))
             raise
 
-    def supervise(self, *, reset_waypoint=None, reset_landing_tolerance_m=None):
+    def supervise(self, *, policy_task=None, reset_waypoint=None, reset_landing_tolerance_m=None):
         if self.status not in ("armed", "moving"):
             return
         now = time.monotonic_ns()
@@ -418,6 +420,14 @@ class Controller:
 
             check_motion_safety(self.sample, self.raw, self.limits,
                                 active=not stream or not self.joined or self.finishing_task)
+            if stream and policy_task == REACH_TASK:
+                commanded, _ = commanded_pose(self.raw)
+                tracking_error = math.dist(actual, commanded)
+                if tracking_error > self.limits.max_step:
+                    self.log.warning("Reach measured-to-commanded EE tracking error %.6g exceeds %.6g m",
+                                     tracking_error, self.limits.max_step)
+                    self.stop("tracking_error_limit")
+                    return
             start = self.start.ee_position_base_m
             target = self.command.target_ee_position_base_m
             error = math.dist(actual, target)
@@ -645,7 +655,7 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
             reply["rejection_reason"] = str(exc)
         else:
             receipt = controller.submit(encode(command), interrupted, expires_ns=anchor[0] + ttl, advance=advance,
-                                        finish_task=finish_task)
+                                        finish_task=finish_task, policy_task=adapter.policy_task)
             actual = measurement.ee_position_base_m
             velocity = measurement.cartesian_velocity_base
             arm_submitted = receipt.accepted and advance
@@ -900,8 +910,9 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     if not 4 <= policy_hz <= 20:
         raise ValueError("policy_hz must be between 4 and 20")
     task_period_ns = round(1e9 / policy_hz)
+    policy_task = preview_adapter.policy_task if execute_task else None
     max_increment_m = (limits.task_target_speed_m_s * task_period_ns / 1e9
-                       if execute_task and preview_adapter.policy_task == PUSH_TASK else None)
+                       if policy_task == PUSH_TASK else None)
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     reset_requested = threading.Event() if reset_plan is not None else None
@@ -1223,7 +1234,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 elif grip_sent is not None and grip_outcome(controller.gripper_sample)[0] == "opening_contact":
                     controller.stop("robotiq_opening_contact")
             if (not state_only or execute_xyz) and not interrupted():
-                controller.supervise()
+                controller.supervise(policy_task=policy_task)
                 if arm.is_set():
                     arm.clear()
                     if execute_task and task_settings is None:

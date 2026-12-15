@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -34,7 +34,7 @@ from panda_deployment.episode_reset import RESET_ORIENTATION_TOLERANCE_RAD, VALI
 from panda_deployment.franky_motion import (
     Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, STOP_WAIT_S, check_motion_safety, check_robot_interlocks,
     check_sample_timing, check_translation, commanded_pose, landing_tolerance_m, make_motion, open_robot,
-    orientation_error, planner_start, stationary_issue, stop_motion,
+    orientation_error, planner_at_rest, planner_start, stationary_issue, stop_motion,
 )
 from panda_deployment.franky_readonly import FrankyReadOnlyBackend, read_robotiq_registers
 from panda_deployment.perception.transforms import transform_point
@@ -107,7 +107,7 @@ def load_preview_adapter(path):
                          policy_task=config.get("task", PUSH_TASK))
 
 
-def poll_xyz_access(channel, arm, stop, *, reset=None, reset_digest=None, preview_reset=None):
+def poll_xyz_access(channel, arm, stop, *, reset=None, reset_digest=None, preview_reset=None, confirm_reset=None):
     grant = None
     for _ in range(16):
         try:
@@ -120,6 +120,11 @@ def poll_xyz_access(channel, arm, stop, *, reset=None, reset_digest=None, previe
         fields = data.split()
         if preview_reset is not None and address and len(fields) == 2 and fields[0] == b"preview-reset":
             preview_reset(address, fields[1])
+            continue
+        if confirm_reset is not None and address and len(fields) == 3 and fields[0] == b"confirm-reset":
+            stamp = int(fields[1]) if fields[1].isdigit() else 0
+            if stamp and 0 <= time.monotonic_ns() - stamp < COMMAND_TTL_NS:
+                confirm_reset(address, stamp, fields[2])
             continue
         if reset is not None and len(fields) == 3 and fields[0] == b"reset":
             stamp = int(fields[1]) if fields[1].isdigit() else 0
@@ -593,53 +598,112 @@ def send_reset_preview(channel, address, result):
                 channel.sendto(b'{"error":"reset route exceeds the local preview message size"}', address)
 
 
-def request_live_reset_preview(config):
+@contextmanager
+def reset_reply_channel():
     private_directory(XYZ_SOCKET.parent)
-    digest = hashlib.sha256(config.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="pr-", dir=XYZ_SOCKET.parent) as directory:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
             channel.bind(str(Path(directory) / "reply"))
             channel.connect(str(XYZ_SOCKET))
-            channel.settimeout(VALIDATOR_TIMEOUT_S + 1)
-            channel.send(f"preview-reset {digest}".encode("ascii"))
-            result = json.loads(channel.recv(1024 * 1024))
+            yield channel
+
+
+def read_reset_reply(channel):
+    result = json.loads(channel.recv(1024 * 1024))
     if "error" in result:
         raise ValueError(result["error"])
     return result
 
 
-def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_idle, restore_gripper):
+def request_live_reset_preview(config):
+    digest = hashlib.sha256(config.read_bytes()).hexdigest()
+    with reset_reply_channel() as channel:
+        channel.settimeout(VALIDATOR_TIMEOUT_S + 1)
+        channel.send(f"preview-reset {digest}".encode("ascii"))
+        return read_reset_reply(channel)
+
+
+def interactive_reset():
+    with reset_reply_channel() as channel:
+        channel.settimeout(VALIDATOR_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
+        channel.send(b"preview-reset interactive")
+        preview = read_reset_reply(channel)
+        token = preview.pop("confirmation_token")
+        print(json.dumps(preview, indent=2), flush=True)
+        print("Dynamic route certified by the configured validator." if preview["route_validated"] else
+              "Fixed route. Confirm it matches the locally reviewed physical route.", flush=True)
+        try:
+            answer = input("Type reset to authorize this route: ")
+        except EOFError:
+            answer = ""
+        if answer.strip() != "reset":
+            print("Reset cancelled. The policy is stopped.")
+            return
+        channel.settimeout(len(preview["segments"]) * preview["waypoint_timeout_s"]
+                           + ROBOTIQ_MOVE_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
+        channel.send(f"confirm-reset {time.monotonic_ns()} {token}".encode("ascii"))
+        try:
+            print(json.dumps(read_reset_reply(channel), indent=2))
+        except (KeyboardInterrupt, OSError):
+            with suppress(OSError):
+                channel.send(b"stop")
+            raise
+
+
+def read_reset_state(controller, interrupted, publish_state):
+    time.sleep(POLL_S)
+    if interrupted():
+        raise RuntimeError("episode reset interrupted")
+    controller.read()
+    publish_state(controller.state())
+    if controller.sample is None or controller.fault_reason is not None:
+        raise RuntimeError(controller.fault_reason or "no fresh robot measurement during reset")
+
+
+def settled_reset_pose(controller, plan):
+    sample = controller.sample
+    check_motion_safety(sample, controller.raw, controller.limits, active=True)
+    commanded, orientation = planner_start(controller.raw, sample, require_rest=False)
+    if orientation_error(orientation, plan.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
+        raise RuntimeError("commanded EE orientation differs from the approved reset orientation")
+    if (controller.measurement.cartesian_velocity_base is None or sample.robot_mode != "Idle"
+            or stationary_issue(sample.joint_velocities_rad_s) is not None
+            or not planner_at_rest(controller.raw, sample)):
+        return None
+    return commanded, orientation
+
+
+def wait_for_reset_settling(controller, plan, read, deadline_ns, ready):
+    settled = False
+    while time.monotonic_ns() < deadline_ns:
+        read()
+        pose = settled_reset_pose(controller, plan)
+        if ready() and pose is not None:
+            if settled and time.monotonic_ns() < deadline_ns:
+                return pose
+            settled = True
+        else:
+            settled = False
+    raise RuntimeError("episode reset settling exceeded the motion deadline")
+
+
+def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_idle, restore_gripper, prepared=None):
     """Run each return waypoint with the existing one-shot supervision."""
     def read_stopped():
-        time.sleep(POLL_S)
-        if interrupted():
-            raise RuntimeError("episode reset interrupted")
-        controller.read()
-        publish_state(replace(controller.state(), controller_status="stopped"))
-        if controller.sample is None or controller.fault_reason is not None:
-            raise RuntimeError(controller.fault_reason or "no fresh robot measurement during reset")
+        read_reset_state(controller, interrupted, publish_state)
 
     def stationary():
         read_stopped()
-        issue = controller._admission_issue()
-        if issue is not None:
-            raise RuntimeError(issue)
-        commanded, orientation = planner_start(controller.raw, controller.sample)
-        if orientation_error(orientation, plan.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
-            raise RuntimeError("commanded EE orientation differs from the approved reset orientation")
-        return commanded, orientation
+        pose = settled_reset_pose(controller, plan)
+        if pose is None:
+            raise RuntimeError("robot moved during reset validation or gripper restore")
+        return pose
 
     controller.resetting = True
     controller.sample = None  # Start a new velocity estimate after stopping the policy.
     try:
-        read_stopped()
-        deadline = time.monotonic() + STOP_WAIT_S
-        while True:
-            commanded, orientation = stationary()
-            if gripper_idle():
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("Robotiq did not become stationary before reset")
+        deadline = time.monotonic_ns() + int(STOP_WAIT_S * 1e9)
+        commanded, orientation = wait_for_reset_settling(controller, plan, read_stopped, deadline, gripper_idle)
         dynamic = plan.dynamic is not None
         targets = plan.targets
         distance = math.dist(controller.sample.ee_position_base_m, targets[-1])
@@ -651,8 +715,11 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
                 if not gripper_idle():
                     raise RuntimeError("Robotiq became active during reset validation")
 
-            targets, _, windows, motion_windows = plan.prepare_dynamic(start, controller.limits, monitor_validation)
-            commanded, orientation = stationary()
+            if prepared is None:
+                targets, _, windows, motion_windows = plan.prepare_dynamic(start, controller.limits, monitor_validation)
+                commanded, orientation = stationary()
+            else:
+                start, (targets, _, windows, motion_windows) = prepared
             plan.dynamic.check_start(reset_state(controller, commanded, orientation))
         else:
             plan.validate(controller.sample.ee_position_base_m, commanded, orientation, controller.limits)
@@ -666,8 +733,6 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
         # The local reset grant owns the controller until all segments have settled.
         controller.status = "disarmed"
         for index, target in enumerate(targets):
-            if index:
-                commanded, orientation = stationary()
             actual = controller.sample.ee_position_base_m
             distance = math.dist(actual, target)
             check_translation(actual, commanded, target, controller.limits, allow_zero=True)
@@ -686,15 +751,23 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
             receipt = controller.submit(encode(command), interrupted)
             if not receipt.accepted:
                 raise RuntimeError(receipt.reason)
-            while controller.status == "moving":
-                read_stopped()
+
+            def check_pending_waypoint():
                 if not gripper_idle():
-                    raise RuntimeError("Robotiq became active during reset motion")
+                    raise RuntimeError("Robotiq became active during reset waypoint")
                 if dynamic:
                     verify_window(motion_windows[index], *commanded_pose(controller.raw))
+                return True
+
+            while controller.status == "moving":
+                read_stopped()
+                check_pending_waypoint()
                 controller.supervise()
             if controller.status != "disarmed":
                 raise RuntimeError(controller.fault_reason or "reset waypoint did not complete")
+            commanded, orientation = wait_for_reset_settling(
+                controller, plan, read_stopped, controller.deadline_ns, check_pending_waypoint,
+            )
 
         def monitor_gripper_restore(submitted):
             commanded, orientation = stationary()
@@ -742,7 +815,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     reset_requested = threading.Event() if reset_plan is not None else None
     reset_digest = reset_plan.config_sha256.encode("ascii") if reset_plan is not None else None
     reset_previews = deque(maxlen=1)
-    preview_worker = None
+    prepared_reset = confirmed_reset = None
     last_reset_request_ns = 0
     resources = []
     controller = None
@@ -761,6 +834,25 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             reset_requested.set()
 
     reset_callback = request_reset if reset_plan is not None else None
+
+    def queue_reset_preview(address, digest):
+        if reset_plan is None:
+            send_reset_preview(xyz_channel, address, {"error": "controller has no reset configuration loaded"})
+            return
+        if digest == b"interactive":
+            stop.set()
+        reset_previews.append((address, digest))
+
+    def confirm_reset(address, stamp, token):
+        nonlocal prepared_reset, confirmed_reset
+        if (prepared_reset is None or prepared_reset[:2] != (address, token)
+                or controller.status != "stopped" or controller.fault_reason is not None or interrupted()
+                or reset_requested.is_set() or stamp <= last_reset_request_ns):
+            send_reset_preview(xyz_channel, address, {"error": "reset preview is no longer available"})
+            return
+        confirmed_reset = (address, prepared_reset[2])
+        prepared_reset = None
+        request_reset(stamp)
 
     def xyz_interrupted():
         poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
@@ -807,6 +899,9 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         poll_xyz_access(xyz_channel, None, stop)
         return interrupted()
 
+    def publish_reset_state(state):
+        state_pub.publish(encode(replace(state, controller_status="stopped")))
+
     def reset_gripper_idle():
         sample = controller.gripper_sample
         if (not gripper_fresh(sample, time.monotonic_ns())
@@ -816,47 +911,56 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return (registers["gGTO"], registers["gOBJ"]) != (1, 0)
 
     def preview_reset(address, digest):
-        nonlocal preview_worker
+        nonlocal prepared_reset
+        interactive = digest == b"interactive"
+
+        def read():
+            publish = publish_reset_state if interactive else lambda state: state_pub.publish(encode(state))
+            read_reset_state(controller, reset_interrupted, publish)
+
         try:
-            if digest != reset_digest:
+            if not interactive and digest != reset_digest:
                 raise ValueError("reset preview configuration digest mismatch")
             if (controller.status not in ("disarmed", "stopped") or controller.fault_reason is not None
                     or arm.is_set() or task_settings is not None or interrupted()):
                 raise ValueError("reset preview requires an idle controller with no active policy authorization")
-            if preview_worker is not None and preview_worker.is_alive():
-                raise ValueError("another reset preview is in progress")
-            issue = controller._admission_issue()
-            if issue is None:
-                issue = stationary_issue(controller.sample.joint_velocities_rad_s)
-            if issue is not None:
-                raise ValueError(issue)
-            commanded, orientation = planner_start(controller.raw, controller.sample)
+            if interactive:
+                deadline = time.monotonic_ns() + int(STOP_WAIT_S * 1e9)
+                commanded, orientation = wait_for_reset_settling(controller, reset_plan, read, deadline, reset_gripper_idle)
+            else:
+                issue = controller._admission_issue()
+                if issue is None:
+                    issue = stationary_issue(controller.sample.joint_velocities_rad_s)
+                if issue is not None:
+                    raise ValueError(issue)
+                commanded, orientation = planner_start(controller.raw, controller.sample)
+            prepared = None
             if reset_plan.dynamic is None:
                 result = reset_plan.preview(controller.sample.ee_position_base_m, commanded, orientation, limits)
-                send_reset_preview(xyz_channel, address, result)
-                return
-            if not reset_gripper_idle():
-                raise ValueError("dynamic reset preview requires a stationary Robotiq")
-            snapshot = reset_state(controller, commanded, orientation)
-        except (ValueError, RuntimeError) as exc:
-            send_reset_preview(xyz_channel, address, {"error": str(exc)})
-            return
+                if interactive:
+                    result.update(mode="fixed", route_validated=False)
+            else:
+                if not reset_gripper_idle():
+                    raise ValueError("dynamic reset preview requires a stationary Robotiq")
+                snapshot = reset_state(controller, commanded, orientation)
 
-        def monitor():
-            if shutdown.is_set() or ros.is_shutdown():
-                raise RuntimeError("reset preview interrupted")
+                def monitor():
+                    read()
+                    if settled_reset_pose(controller, reset_plan) is None or not reset_gripper_idle():
+                        raise RuntimeError("robot moved during reset preview")
 
-        def validate_preview():
-            try:
-                _, segments, _, _ = reset_plan.prepare_dynamic(snapshot, limits, monitor)
+                route = reset_plan.prepare_dynamic(snapshot, limits, monitor)
+                _, segments, _, _ = route
                 result = reset_plan.preview_segments(segments, reset_plan.orientation)
                 result.update(mode="dynamic", start=asdict(snapshot), route_validated=True)
-            except (ValueError, RuntimeError) as exc:
-                result = {"error": str(exc)}
-            send_reset_preview(xyz_channel, address, result)
-
-        preview_worker = threading.Thread(target=validate_preview, name="reset-preview", daemon=True)
-        preview_worker.start()
+                prepared = (snapshot, route)
+            if interactive:
+                token = uuid.uuid4().hex
+                prepared_reset = (address, token.encode("ascii"), prepared)
+                result.update(confirmation_token=token, waypoint_timeout_s=limits.timeout)
+        except (ValueError, RuntimeError) as exc:
+            result = {"error": str(exc)}
+        send_reset_preview(xyz_channel, address, result)
 
     def restore_reset_gripper(monitor):
         submitted = False
@@ -954,24 +1058,32 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             if xyz_channel is not None:
                 grant = poll_xyz_access(xyz_channel, controller.status == "disarmed" and task_settings is None, stop,
                                         reset=reset_callback, reset_digest=reset_digest,
-                                        preview_reset=(lambda *request: reset_previews.append(request))
-                                        if reset_plan is not None else None)
+                                        preview_reset=queue_reset_preview, confirm_reset=confirm_reset)
                 if grant is not None and bool(grant) == execute_task:
                     arm.set()
             if stop.is_set():
                 controller.stop()
                 arm.clear()
+                task_settings = None
+                prepared_reset = None
+                if confirmed_reset is not None:
+                    send_reset_preview(xyz_channel, confirmed_reset[0], {"error": "episode reset interrupted"})
+                    confirmed_reset = None
                 if reset_requested is not None:
                     reset_requested.clear()
                 stop.clear()
             if reset_requested is not None and reset_requested.is_set():
                 reset_requested.clear()
+                address, prepared = confirmed_reset or (None, None)
+                confirmed_reset = prepared_reset = None
                 arm.clear()
                 pending.clear()
                 if controller.fault_reason is not None:
                     ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
+                    if address:
+                        send_reset_preview(xyz_channel, address, {"error": controller.fault_reason})
                     continue
-                state_pub.publish(encode(replace(controller.state(), controller_status="stopped")))
+                publish_reset_state(controller.state())
                 controller.stop()  # Finish the active policy under its original session.
                 task_settings = grip_pending = grip_sent = xyz_request = xyz_candidate = None
                 task_remaining = next_task_ns = 0
@@ -985,18 +1097,24 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     try:
                         check_gripper_owner(ros)
                         outcome, position = execute_episode_reset(
-                            controller, reset_plan, reset_interrupted,
-                            lambda state: state_pub.publish(encode(state)), reset_gripper_idle, restore_reset_gripper,
+                            controller, reset_plan, reset_interrupted, publish_reset_state,
+                            reset_gripper_idle, restore_reset_gripper, prepared,
                         )
                         controller.log.info("Episode reset complete, Robotiq %s at gPO=%d", outcome, position)
+                        reply = {"status": controller.status, "robotiq_status": outcome, "gripper_gpo": position}
                     except (ValueError, RuntimeError) as exc:
                         ros.logwarn(f"Panda episode reset failed: {exc}")
+                        reply = {"error": str(exc)}
                     finally:
                         pending.clear()
                         poll_xyz_access(xyz_channel, None, stop)
                         state_pub.publish(encode(controller.state()))
+                    if address:
+                        send_reset_preview(xyz_channel, address, reply)
                 else:
                     ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
+                    if address:
+                        send_reset_preview(xyz_channel, address, {"error": controller.fault_reason})
                 continue
             controller.read()
             if reset_previews:
@@ -1139,8 +1257,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller.stop()
         finally:
             shutdown.set()
-            if preview_worker is not None:
-                preview_worker.join(timeout=POLL_S * 3)
             for close in reversed(resources):
                 close()
 
@@ -1363,9 +1479,10 @@ def main(argv=None):
     operation.add_argument("--stop", action="store_true", help="request a stop and revoke the authorization")
     reset = modes.add_parser("reset", help="preview or locally authorize one episode reset")
     reset_mode = reset.add_mutually_exclusive_group(required=True)
+    reset_mode.add_argument("--interactive", action="store_true", help="stop, preview, and confirm the loaded reset route")
     reset_mode.add_argument("--dry-run", action="store_true", help="preview a route without authorizing motion")
     reset_mode.add_argument("--authorize", action="store_true", help="authorize one reset using the loaded local route")
-    reset.add_argument("--config", type=Path, required=True, help="the reset JSON loaded by the controller")
+    reset.add_argument("--config", type=Path, help="the reset JSON loaded by the controller")
     reset.add_argument("--limits", type=Path, help="the controller's approved hardware limits JSON")
     reset.add_argument("--start-ee-base-m", type=float, nargs=3, metavar="M", help="measured start pose for dry run")
     reset.add_argument("--commanded-ee-base-m", type=float, nargs=3, metavar="M", help="commanded start pose for dry run")
@@ -1386,6 +1503,14 @@ def main(argv=None):
         parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
         if args.mode == "reset":
+            if args.interactive:
+                if any(value is not None for value in (args.config, args.limits, args.start_ee_base_m,
+                                                        args.commanded_ee_base_m, args.ee_quaternion_base_xyzw)):
+                    parser.error("interactive reset uses the controller's state, loaded route, and loaded limits")
+                interactive_reset()
+                return 0
+            if args.config is None:
+                parser.error("--config is required for reset --dry-run or --authorize")
             if args.dry_run:
                 if args.start_ee_base_m is None:
                     if any(value is not None for value in (args.limits, args.commanded_ee_base_m, args.ee_quaternion_base_xyzw)):

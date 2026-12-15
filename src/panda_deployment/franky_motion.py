@@ -213,16 +213,17 @@ def planner_start(raw, measured, *, require_rest=True):
     position, orientation = commanded_pose(raw)
     if orientation_error(orientation, measured.ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
         raise RuntimeError("commanded and measured EE orientations disagree")
-    if not require_rest:
-        return position, orientation
-    velocity = measured.commanded_cartesian_velocity_base
-    acceleration = finite_vector(getattr(raw, "O_ddP_EE_c", None), 6, "O_ddP_EE_c")
-    if (velocity is None or math.hypot(*velocity.linear_m_s) > 1e-6
-            or math.hypot(*velocity.angular_rad_s) > 1e-6
-            or math.hypot(*acceleration[:3]) > 1e-6
-            or math.hypot(*acceleration[3:]) > 1e-6):
+    if require_rest and not planner_at_rest(raw, measured):
         raise RuntimeError("Franky planner start is not at rest")
     return position, orientation
+
+
+def planner_at_rest(raw, measured):
+    velocity = measured.commanded_cartesian_velocity_base
+    acceleration = finite_vector(getattr(raw, "O_ddP_EE_c", None), 6, "O_ddP_EE_c")
+    return (velocity is not None and math.hypot(*velocity.linear_m_s) <= 1e-6
+            and math.hypot(*velocity.angular_rad_s) <= 1e-6
+            and math.hypot(*acceleration[:3]) <= 1e-6 and math.hypot(*acceleration[3:]) <= 1e-6)
 
 
 def make_motion(sdk, target, orientation, limits, *, hold=False):

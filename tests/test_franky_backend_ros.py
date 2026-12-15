@@ -938,9 +938,11 @@ def gripper_bus(monkeypatch):
     ("reset", "complete"), ("reset", "contact"), ("reset", "abort"),
     ("dynamic-reset", "complete"), ("dynamic-reset", "contact"), ("dynamic-reset", "abort"),
     ("dynamic-reset", "collision"), ("dynamic-reset", "deviation"),
+    ("reset", "interactive_transient"), ("reset", "interactive_timeout"),
+    ("dynamic-reset", "interactive_complete"), ("dynamic-reset", "interactive_drift"), ("reset", "interactive_decline"),
 ], indirect=["setup"])
 def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper(
-        setup, tmp_path, caplog, capsys, restore_outcome):
+        setup, tmp_path, caplog, capsys, monkeypatch, restore_outcome):
     ros, robot, initial = setup
     ros.get_name = lambda: "/synthetic_controller"
     ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
@@ -955,6 +957,30 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
     feedback = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=30, gPO=30, gCU=0)
     shutdown = threading.Event()
     commands = []
+    completes = restore_outcome in ("complete", "interactive_complete", "interactive_transient")
+    high_velocity_samples = []
+    if restore_outcome in ("interactive_transient", "interactive_timeout"):
+        landed = threading.Event()
+        finish = hardware.Controller._finish
+        read_state = FakeRobot.state.fget
+
+        def finish_waypoint(controller, status, *args, **kwargs):
+            finish(controller, status, *args, **kwargs)
+            if controller.resetting and status == "completed" and len(robot.moves) == 2:
+                if restore_outcome == "interactive_timeout":
+                    controller.deadline_ns = time.monotonic_ns() + 150_000_000
+                landed.set()
+
+        def read_with_joint_velocity(self):
+            sample = read_state(self)
+            if landed.is_set() and len(self.moves) == 2:
+                if len(high_velocity_samples) < 3 or restore_outcome == "interactive_timeout":
+                    sample.dq[2] = 0.00588999
+                    high_velocity_samples.append(len(self.moves))
+            return sample
+
+        monkeypatch.setattr(hardware.Controller, "_finish", finish_waypoint)
+        monkeypatch.setattr(FakeRobot, "state", property(read_with_joint_velocity))
 
     def grip(msg):
         command = msg.data
@@ -963,8 +989,7 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
         if command.rGTO == 0:
             feedback["gOBJ"] = 3
         elif command.rPR == 10:
-            feedback.update(gPO=10 if restore_outcome == "complete" else 30,
-                            gOBJ=3 if restore_outcome == "complete" else 1)
+            feedback.update(gPO=10 if completes else 30, gOBJ=3 if completes else 1)
         else:
             feedback["gOBJ"] = 0  # Policy leaves an in-progress gripper command.
 
@@ -999,7 +1024,42 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
                                execute_xyz=True, task=True)
         assert publish_action_request(ros, active)["accepted"]
         wait(lambda: (1, 128) in commands or None)
-        assert hardware.main(["reset", "--authorize", "--config", str(ros.reset_config)]) == 0
+        if restore_outcome.startswith("interactive_"):
+            capsys.readouterr()
+
+            def confirm(_):
+                output = capsys.readouterr().out
+                preview, end = json.JSONDecoder().raw_decode(output)
+                assert preview["execution_disabled"] and preview["route_validated"] == dynamic
+                assert preview["segments"][-1]["target_ee_position_base_m"] == [0.2524, 0.125, 0.5]
+                assert ("Fixed route" in output[end:]) is not dynamic
+                assert robot.target is None and len(robot.moves) == 1
+                assert (0, 128) in commands and (1, 10) not in commands
+                if restore_outcome == "interactive_drift":
+                    robot.joint_position = 2.0
+                return "cancel" if restore_outcome == "interactive_decline" else "reset"
+
+            monkeypatch.setattr("builtins.input", confirm)
+            fails = restore_outcome in ("interactive_timeout", "interactive_drift")
+            assert hardware.main(["reset", "--interactive"]) == int(fails)
+            if restore_outcome == "interactive_drift":
+                assert "outside the validated reset route window" in capsys.readouterr().err
+                assert len(robot.moves) == 1 and (1, 10) not in commands
+                return
+            if restore_outcome == "interactive_decline":
+                assert len(robot.moves) == 1 and (1, 10) not in commands
+                assert matching(ros, STATE, lambda state: state.controller_status == "stopped")
+                return
+            if restore_outcome == "interactive_timeout":
+                assert "settling exceeded the motion deadline" in capsys.readouterr().err
+                assert len(high_velocity_samples) >= 3 and len(robot.moves) == 2
+                assert robot.target is None and (1, 10) not in commands
+                assert matching(ros, STATE, lambda state: state.session_id != initial.session_id
+                                and state.controller_status == "stopped")
+                return
+            assert json.loads(capsys.readouterr().out)["status"] == "disarmed"
+        else:
+            assert hardware.main(["reset", "--authorize", "--config", str(ros.reset_config)]) == 0
         if restore_outcome == "collision":
             wait(lambda: any("validator did not certify the complete route" in message for message in ros.warnings)
                  or None)
@@ -1015,7 +1075,7 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
             wait(lambda: robot.stops == 1 and robot.target is None or None)
             assert len(robot.moves) == 2 and commands == [(1, 128), (0, 128)]
             return
-        terminal_status = "disarmed" if restore_outcome == "complete" else "fault"
+        terminal_status = "disarmed" if completes else "fault"
         terminal = wait(lambda: matching(ros, STATE, lambda state:
                         state.session_id != initial.session_id and state.controller_status == terminal_status))
         stopped = matching(ros, RESULT, lambda result: result.session_id == initial.session_id)
@@ -1023,7 +1083,9 @@ def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper
         assert robot.controlled_stops == 1
         assert [move[0] for move in robot.moves[1:]] == pytest.approx([0.2524] if dynamic else [0.2512, 0.2524])
         assert commands[:3] == [(1, 128), (0, 128), (1, 10)]
-        if restore_outcome == "complete":
+        if completes:
+            if restore_outcome == "interactive_transient":
+                assert high_velocity_samples == [2, 2, 2]
             assert terminal.measurement.ee_position_base_m == pytest.approx((0.2524, 0.125, 0.5))
             assert terminal.measurement.gripper_width_m == pytest.approx((229 - 10) / 226 * 0.08)
             stale = replace(active, request_id=uuid.uuid4().hex, execute_xyz=False, task=False)

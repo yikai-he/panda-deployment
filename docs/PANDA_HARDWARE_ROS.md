@@ -239,6 +239,32 @@ read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
 
 ## Episode reset
 
+Run the command on the control computer under the same local account as the hardware controller.
+Load the lab's reset JSON once at startup with the existing `reset_config` launch argument. The
+same configuration is reused across episodes.
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/scripts/panda_reset" "$HOME/.local/bin/panda_reset"
+export PATH="$HOME/.local/bin:$PATH"
+panda_reset
+```
+
+The command stops the active policy, waits for stationary arm and gripper feedback, and displays
+the proposed Robot Base route and gripper settings. Type `reset` to confirm that route, or press
+Enter to leave the policy stopped. Dynamic mode displays a route certified by the configured
+validator. Fixed mode displays a locally reviewed route with Cartesian checks. After confirmation,
+the controller checks the current start against the certified windows or fixed entry tolerance
+and executes the displayed waypoints. A successful reset restores the configured gripper opening,
+clears the policy session and target history, and reports `disarmed`. Start the next policy with a
+new local authorization. Ctrl+C after confirmation requests the existing supervised stop.
+
+After Franky completes each waypoint, the controller waits for two fresh `Idle` samples with
+joint velocities within 0.005 rad/s and the commanded planner at rest. The previous waypoint's
+motion deadline also bounds settling. A fault or missed deadline prevents the next waypoint.
+
+### Fixed-route setup and manual fallback
+
 Copy `configs/episode_reset.example.json` to `configs/local/episode_reset.json` and fill in the
 site-validated route. Keep historical EE measurements with the local experiment records as
 diagnostic references. The template leaves all motion targets unset.
@@ -288,11 +314,10 @@ region, then lowers to home. The clearance plane must cover the entire start reg
 footprint and the home XY from above. The controller subdivides the route using the existing
 Cartesian step budget, including the measured-to-commanded gap.
 
-Pass the dynamic JSON to the existing `reset_config` launch argument. On the control computer,
-with the controller idle and receiving stationary robot and Robotiq feedback, preview from
-the current state using the same JSON. The output includes the starting snapshot, all Cartesian
-segments and the gripper restore. Motion requires the existing `reset --authorize --config …`
-command, which stops the policy and replans and validates from fresh state.
+Pass the dynamic JSON to the existing `reset_config` launch argument to use it with `panda_reset`.
+For a separate preview while the controller is idle, run the legacy command below. The legacy
+`reset --authorize --config …` command replans and validates from fresh state when authorizing
+without an interactive preview.
 
 ```bash
 /usr/bin/python3 -B scripts/panda_hardware_controller.py reset --dry-run \
@@ -317,8 +342,8 @@ Use the measured joint state to check a continuous feasible joint branch from th
 configuration. Validate self-collision, scene collision and tool clearance over the swept
 motion of every Franky Cartesian segment and over the gripper restore at home. The
 certification must cover the execution and stopping envelopes under the approved dynamics,
-including tracking deviations, pose differences and the actual tool configuration. Checking
-Use swept-volume checks or conservative bounds that cover the full motion between samples.
+including tracking deviations, pose differences and the actual tool configuration. Use swept-volume
+checks or conservative bounds that cover the full motion between samples.
 
 Return one JSON object on stdout within 10 seconds. A successful response contains
 `request_sha256` for the exact stdin bytes and the booleans `valid`, `joint_feasible`,

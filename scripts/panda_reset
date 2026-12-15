@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec /usr/bin/python3 -B "$(dirname -- "$(realpath -- "$0")")/panda_hardware_controller.py" reset --interactive "$@"

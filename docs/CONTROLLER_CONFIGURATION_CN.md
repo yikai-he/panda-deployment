@@ -27,7 +27,7 @@
 | position_limits.translation_budget_m | 0.020 m | 单步、复位等必填。无复位的 Reach 连续控制和独立预览可省略，连续目标不受该值限制，m |
 | workspace_min_base_m、workspace_max_base_m | [0,0,0] 至 [1,1,1] | 必填，Robot Base XYZ 三轴下界严格小于上界，m |
 | existing_uniform_torque_threshold_nm、existing_uniform_force_threshold_n | 1、1 | 必填，现场已有统一碰撞设置，N·m、N |
-| relative_dynamics_factor | 无默认值 | Franky 单个因子或按速度、加速度、Jerk 排列的三个因子 |
+| relative_dynamics_factor | 无默认值 | Franky 单个因子、速度/加速度/Jerk 三项因子或 `ma_normal` |
 | measured_ee_speed_limit_m_s | 无独立离线默认值 | 新格式和 lab-v3 实机任务均须显式指定，实测 EE 线速度合量上限，m/s |
 | approved_dynamics 下的 max_speed_m_s、max_acceleration_m_s2、max_jerk_m_s3 | 0.010、0.025、0.25 | 兼容旧配置，三项合量单位依次为 m/s、m/s²、m/s³，与新格式二选一 |
 | max_state_age_ns、watchdog_timeout_ns | 有效上限 100000000 ns | 可选，正整数，与已有 100 ms 上限一起取最小值 |
@@ -37,7 +37,11 @@
 
 ## Franky 规划因子
 
-新文件使用 `relative_dynamics_factor`。统一值 `f` 表示三个因子都取 `f`。也可以写成数组 `[速度因子, 加速度因子, Jerk 因子]`。每项都是 (0, 1] 内的有限数，不能用字符串、布尔值或 null。这三个因子分别作用于不同的导数，和 XYZ 方向无关。控制器逐次向 CartesianMotion 传入 RelativeDynamicsFactor，不设置 Robot 全局倍率。
+新文件使用 `relative_dynamics_factor`。统一值 `f` 表示三个因子都取 `f`。也可以写成数组 `[速度因子, 加速度因子, Jerk 因子]`。数值因子必须是 (0, 1] 内的有限数，不接受数字字符串、布尔值或 null。这三个因子分别作用于不同的导数，和 XYZ 方向无关。控制器逐次向 CartesianMotion 传入 RelativeDynamicsFactor，不设置 Robot 全局倍率。
+
+**旧 MA 普通运动**可显式选择 `"relative_dynamics_factor": "ma_normal"`，等价于数值 `0.05`，传给 Franky 的三个因子均为 0.05。只复用旧脚本的普通运动规划倍率，保留 lab-v3 的实测 TCP 参考、8 Hz、每轴 20 mm 和停止流程。无自动切换。使用同一份配置的 Cartesian Home 也会读取这三个因子，若要保留原复位响应，请继续为 Home 指定基线文件。
+
+仍须独立填写 `measured_ee_speed_limit_m_s`。控制器启动摘要在规划速度上限高于实测保护值时输出 `planning_speed_warning`，区分单轴和合速度。以 MA20 的 10 mm/s 保护值为例，普通 MA 倍率的理论单轴上限为 34 mm/s，三轴合量上限约 58.9 mm/s。实测超限仍会触发停止。提示不改变规划倍率和保护阈值，也不表示已经实测超速。
 
 **从现有文件等价迁移**。先用下方命令读取旧文件，复制输出的完整三项因子。在副本中删除整个 `approved_dynamics` 对象，填入 `relative_dynamics_factor`。保留原来的实测速度上限、工作区、位置监督、碰撞参数及超时。以下片段仅用于复现 MA20 的 64 步基线，不能代替完整现场文件。
 

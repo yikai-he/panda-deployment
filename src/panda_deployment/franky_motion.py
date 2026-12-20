@@ -30,6 +30,7 @@ LEGACY_REFERENCE_LIMITS = (1.7, 13.0, 6500.0)
 # https://github.com/TimSchneider42/franky/blob/v0.9.1/src/motion/cartesian_waypoint_motion.cpp#L116-L134
 FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
 FACTOR_KEY = "relative_dynamics_factor"
+MA_NORMAL_FACTOR = 0.05
 PLANNER_FIELDS = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
@@ -83,7 +84,8 @@ class ResolvedDynamics:
             if any(k in section for section in (config, safety)
                    for k in ("approved_dynamics", *PLANNER_FIELDS)):
                 raise ValueError(f"{FACTOR_KEY} conflicts with SI planning limits")
-            return cls.from_factors(safety[FACTOR_KEY])
+            value = safety[FACTOR_KEY]
+            return cls.from_factors(MA_NORMAL_FACTOR if value == "ma_normal" else value)
         if not first_move and "approved_dynamics" in safety:
             approved = safety["approved_dynamics"]
             if not isinstance(approved, dict):
@@ -181,6 +183,17 @@ class Limits:
         if self.dynamics.source == FACTOR_KEY:
             raise ValueError(f"{FACTOR_KEY} requires explicit measured_ee_speed_limit_m_s")
         return self.dynamics.velocity_m_s
+
+    @property
+    def planning_speed_warning(self):
+        """Compare theoretical planning bounds with the independent measured norm limit."""
+        if self.measured_ee_speed_limit_m_s is None:
+            return None
+        if self.dynamics.planner_axis_limits[0] > self.max_speed:
+            return "single_axis_planning_speed_exceeds_measured_limit"
+        if self.dynamics.velocity_m_s > self.max_speed:
+            return "planning_speed_norm_exceeds_measured_limit"
+        return None
 
     dynamics_factors = property(attrgetter("dynamics.factors"))
 

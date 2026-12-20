@@ -31,6 +31,8 @@ def configuration_summary(limits, execution_mode):
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
         relative_dynamics_factor=d.factors, theoretical_planner_axis_limits_si=d.planner_axis_limits,
     )
+    if limits.planning_speed_warning:
+        values["planning_speed_warning"] = limits.planning_speed_warning
     for name in ("tracking", "target"):
         limit = getattr(limits, name + "_error_limit_m")
         values[name + "_error_limit_m"] = limit

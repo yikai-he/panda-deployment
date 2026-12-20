@@ -354,3 +354,33 @@ def test_direct_factors_require_one_planner_and_explicit_supervision(tmp_path):
         load(tmp_path, cfg, first_move=True)
     with pytest.raises(ValueError, match="replace approved_dynamics"):
         load(tmp_path, dict(BASE, approved_dynamics=dict(APPROVED, relative_dynamics_factor=.02)))
+
+
+def test_ma_normal_motion_and_speed_diagnostics(tmp_path):
+    from panda_deployment.diagnostics import configuration_summary
+    from scripts.check_reach_motion import check
+
+    cfg = dict(BASE, relative_dynamics_factor="ma_normal")
+    with pytest.raises(ValueError, match="measured_ee_speed_limit"):
+        load(tmp_path, cfg)
+    cfg.update(measured_ee_speed_limit_m_s=.010)
+    limits = load(tmp_path, cfg, require_approved_dynamics=True, reach_only=True)
+    assert limits.dynamics == fm.ResolvedDynamics.from_factors(.05)
+    sdk = Mock()
+    fm.make_motion(sdk, (.25, .125, .5), (0.,0.,0.,1.), limits, hold=True)
+    sdk.RelativeDynamicsFactor.assert_called_once_with(.05, .05, .05)
+    info = configuration_summary(limits, "action-task")
+    assert info["planning_speed_warning"] == "single_axis_planning_speed_exceeds_measured_limit"
+    assert info["measured_ee_speed_limit_m_s"] == .01
+    assert any("34 mm/s" in w and "10 mm/s" in w for w in check(limits, 64)[3])
+    sample = Mock(robot_mode="Move", current_errors=(), ee_position_base_m=(.5,)*3)
+    sample.estimated_cartesian_velocity_base.linear_m_s = (.011, 0, 0)
+    raw = Mock(joint_contact=(0,)*7, joint_collision=(0,)*7, cartesian_contact=(0,)*6, cartesian_collision=(0,)*6)
+    with pytest.raises(RuntimeError, match="linear speed"):
+        fm.check_motion_safety(sample, raw, limits, active=True)
+    baseline = load(tmp_path, dict(cfg, relative_dynamics_factor=APPROVED_FACTORS))
+    assert "planning_speed_warning" not in configuration_summary(baseline, "action-task")
+    assert load(tmp_path, dict(cfg, relative_dynamics_factor=.01)).planning_speed_warning == (
+        "planning_speed_norm_exceeds_measured_limit")
+    with pytest.raises(ValueError, match="relative_dynamics_factor"):
+        load(tmp_path, dict(cfg, relative_dynamics_factor="ma_escape"))

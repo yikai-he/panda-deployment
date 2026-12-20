@@ -34,7 +34,10 @@ def check(limits, steps):
         errors.append("起点位置容差超过跟踪误差阈值")
     if limits.measured_ee_speed_limit_m_s is None:
         errors.append("缺少显式 measured_ee_speed_limit_m_s，lab-v3 无法启动")
-    elif limits.max_speed < limits.dynamics.velocity_m_s:
+    elif limits.planning_speed_warning == "single_axis_planning_speed_exceeds_measured_limit":
+        warnings.append(f"单轴规划速度上限 {v*1000:g} mm/s 已高于实测合速度保护值 "
+                        f"{limits.max_speed*1000:g} mm/s，运动中可能触发停止")
+    elif limits.planning_speed_warning:
         warnings.append("实测速度上限低于规划合速度上限，需核对运动中是否触发监督")
     if limits.target_error_limit_m < diagonal:
         warnings.append("三轴满幅请求超过活动目标距离阈值，可能在下一次监督时触发停止")

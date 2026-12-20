@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -eu
 here="$(dirname -- "$(realpath -- "$0")")"
+if [[ ${1:-} == --cartesian-home ]]; then
+    shift
+    exec /usr/bin/python3 -B "$here/panda_cartesian_home.py" "$@"
+fi
 if [[ ${1:-} == --joint-home ]]; then
     shift
     exec /usr/bin/python3 -B "$here/panda_joint_home.py" "$@"
 fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo "Old MA absolute Cartesian Home (offline by default): panda_reset --cartesian-home --help"
     echo "Fixed seven-joint Home (offline by default): panda_reset --joint-home --help"
     echo "Legacy interactive Cartesian reset:"
 fi

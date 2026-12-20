@@ -503,3 +503,42 @@ def open_robot(limits, address):
 
 def landing_tolerance_m(distance):
     return max(0.001, 0.05 * distance)
+
+
+def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint):
+    # A rejected submission or a failed poll may already have joined the worker.
+    # Do not start a fresh stop trajectory on an idle robot.
+    if not joined:
+        try:
+            joined = robot.poll_motion()
+        except Exception:
+            # Unknown worker state: use StopMove rather than another trajectory.
+            smooth = False
+        else:
+            smooth = not joined
+        if not joined:
+            events = []
+            stopped, error = stop_motion(robot, lambda *a, **k: events.append((a, k)),
+                                         sdk=sdk, smooth=smooth, joint=joint)
+            for args, fields in events:
+                emit(*args, **fields)
+            if not stopped:
+                raise RuntimeError("SDK thread did not exit")
+            if error:
+                emit("stop_sdk_error", error=str(error))
+    deadline = time.monotonic() + STOP_WAIT_S
+    last = None
+    count = 0
+    while time.monotonic() < deadline:
+        time.sleep(POLL_S)
+        sample = reader.read_state()
+        check_sample_timing(sample, last, limits)
+        last = sample
+        if sample.robot_mode == "Idle" and not stationary_issue(sample.joint_velocities_rad_s):
+            count += 1
+            if count == 2 and time.monotonic() < deadline:
+                emit("stop_confirmed")
+                return
+        else:
+            count = 0
+    raise RuntimeError("stationary Idle feedback missing")

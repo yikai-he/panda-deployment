@@ -7,15 +7,27 @@ import math
 import sys
 import time
 from dataclasses import dataclass
+from functools import cached_property
+from operator import attrgetter
+from pathlib import Path
+from typing import Literal, Optional
 
 from .control_protocol import finite_number, finite_vector, positive_int
 from .franky_sdk import check_sdk
 
-FIRST_MOVE_MAX_STEP_M = 0.002
+SIMULATION_DEFAULT = Path(__file__).resolve().parents[2] / "configs/defaults/simulation.json"
+FIRST_MOVE_POSITION_CAP_M = 0.002
+POSITION_FIELDS = (
+    "initial_displacement_limit_m", "motion_displacement_limit_m", "translation_budget_m",
+    "tracking_error_limit_m", "target_error_limit_m", "reset_entry_limit_m",
+)
 DEFAULT_SPEED_M_S = 0.005
 DEFAULT_ACCEL_M_S2 = 0.025
 DEFAULT_JERK_M_S3 = 0.25
+# Translation (m/s, m/s², m/s³). Legacy and first move retain robot.hpp denominators.
+LEGACY_REFERENCE_LIMITS = (1.7, 13.0, 6500.0)
 # Franky 0.9.1 CartesianWaypointMotion::getAbsoluteInputLimits(), per translation axis.
+# https://github.com/TimSchneider42/franky/blob/v0.9.1/src/motion/cartesian_waypoint_motion.cpp#L116-L134
 FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
@@ -36,72 +48,179 @@ def capped(value, upper, name):
 
 
 @dataclass(frozen=True)
-class Limits:
-    workspace_min: tuple
-    workspace_max: tuple
-    torque_threshold: float
-    force_threshold: float
-    max_step: float
-    max_speed: float
-    dynamics_factors: tuple
-    timeout: float
-    state_age_ns: int
-    preview_tolerance: float
-    single_axis: bool
+class ResolvedDynamics:
+    """Configured translation norms after caps. Factors are resolved once during Limits.load."""
+    source: Literal["legacy", "approved_dynamics", "first_move"]
+    velocity_m_s: float
+    acceleration_m_s2: float
+    jerk_m_s3: float
 
     @classmethod
-    def load(cls, path, *, first_move=False, require_approved_dynamics=False):
-        with path.open(encoding="utf-8") as file:
-            config = json.load(file)
-        if not isinstance(config, dict):
-            raise ValueError("expected a limits object")
-        safety = config.get("safety", config)
-        low = finite_vector(safety["workspace_min_base_m"], 3, "workspace_min_base_m")
-        high = finite_vector(safety["workspace_max_base_m"], 3, "workspace_max_base_m")
-        if any(a >= b for a, b in zip(low, high)):
-            raise ValueError("workspace minimum must be below maximum on every axis")
-        torque = capped(config["existing_uniform_torque_threshold_nm"], math.inf, "torque threshold")
-        force = capped(config["existing_uniform_force_threshold_n"], math.inf, "force threshold")
-        if first_move:
-            step = capped(safety.get("max_step_m", FIRST_MOVE_MAX_STEP_M), FIRST_MOVE_MAX_STEP_M, "max_step_m")
-            timeout = capped(config.get("motion_timeout_s", FIRST_MOVE_TIMEOUT_S), FIRST_MOVE_TIMEOUT_S, "motion timeout")
-        else:
-            step = capped(safety["max_step_m"], math.inf, "max_step_m")
-            timeout = capped(config.get("motion_timeout_s", MANUAL_TIMEOUT_S), math.inf, "motion timeout")
+    def parse(cls, config, safety, first_move, require_approved):
         if not first_move and "approved_dynamics" in safety:
             approved = safety["approved_dynamics"]
             if not isinstance(approved, dict):
                 raise ValueError("approved_dynamics must be an object")
             fields = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
-            speed, accel, jerk = (capped(approved.get(field), math.inf, f"approved_dynamics.{field}")
-                                  for field in fields)
-            reference = FRANKY_CARTESIAN_AXIS_LIMITS
+            return cls("approved_dynamics", *(capped(approved.get(k), math.inf, f"approved_dynamics.{k}")
+                                              for k in fields))
+        if require_approved:
+            raise ValueError("Reach execution requires explicit approved_dynamics in the hardware limits")
+        return cls("first_move" if first_move else "legacy",
+                   capped(safety.get("max_speed_m_s", DEFAULT_SPEED_M_S), DEFAULT_SPEED_M_S, "max_speed_m_s"),
+                   capped(config.get("max_acceleration_m_s2", DEFAULT_ACCEL_M_S2), DEFAULT_ACCEL_M_S2, "acceleration"),
+                   capped(config.get("max_jerk_m_s3", DEFAULT_JERK_M_S3), DEFAULT_JERK_M_S3, "jerk"))
+
+    @property
+    def approved(self):
+        return self.source == "approved_dynamics"
+
+    @property
+    def reference(self):
+        return FRANKY_CARTESIAN_AXIS_LIMITS if self.approved else LEGACY_REFERENCE_LIMITS
+
+    @cached_property
+    def factors(self):
+        norms = (self.velocity_m_s, self.acceleration_m_s2, self.jerk_m_s3)
+        return tuple(value / (bound * math.sqrt(3)) for value, bound in zip(norms, self.reference))
+
+    @property
+    def planner_axis_limits(self):
+        """Theoretical v/a/j with unit global factor, including on the legacy path."""
+        return tuple(f * bound for f, bound in zip(self.factors, FRANKY_CARTESIAN_AXIS_LIMITS))
+
+
+def position_limits(config, safety, first_move, reach_only):
+    # Reject old files even on the first-move path. Ignoring a stricter value would be unsafe.
+    if "max_step_m" in config or "max_step_m" in safety:
+        raise ValueError("max_step_m was removed; migrate approved values to position_limits")
+    cap = FIRST_MOVE_POSITION_CAP_M if first_move else math.inf
+    if first_move and "position_limits" not in safety:
+        return dict.fromkeys(POSITION_FIELDS, cap)
+    values = safety.get("position_limits")
+    required = set(POSITION_FIELDS)
+    if reach_only and not first_move:
+        required.remove("translation_budget_m")
+    if not isinstance(values, dict) or not required <= values.keys() <= set(POSITION_FIELDS):
+        raise ValueError("invalid position_limits, required: " + ", ".join(sorted(required)))
+    return {name: capped(values[name], cap, "position_limits." + name) if name in values else None
+            for name in POSITION_FIELDS}
+
+
+def read_limits(path):
+    with path.open(encoding="utf-8") as file:
+        config = json.load(file)
+    if not isinstance(config, dict) or not isinstance(config.get("safety", config), dict):
+        raise ValueError("expected a limits object")
+    if "offline_only" in config and config["offline_only"] is not True:
+        raise ValueError("offline_only must be true when present")
+    return config
+
+
+@dataclass(frozen=True)
+class Limits:
+    workspace_min: tuple
+    workspace_max: tuple
+    torque_threshold: float
+    force_threshold: float
+    initial_displacement_limit_m: float
+    motion_displacement_limit_m: float
+    translation_budget_m: Optional[float]
+    tracking_error_limit_m: float
+    target_error_limit_m: float
+    reset_entry_limit_m: float
+    dynamics: ResolvedDynamics
+    timeout: float
+    state_age_ns: int
+    preview_tolerance: float
+    single_axis: bool
+    configuration_source: str
+    configuration_path: str
+
+    @property
+    def reset_segment_limit_m(self):
+        return translation_budget_m(self) / 2
+
+    # Read-only access for existing callers and the original reset protocol.
+    max_speed = property(attrgetter("dynamics.velocity_m_s"))
+    dynamics_factors = property(attrgetter("dynamics.factors"))
+
+    @property
+    def dynamics_profile(self):
+        d = self.dynamics
+        return d.source, d.acceleration_m_s2, d.jerk_m_s3
+
+    @classmethod
+    def load(cls, path, *, first_move=False, require_approved_dynamics=False, reach_only=False):
+        """Hardware only. Never read or merge simulation defaults here."""
+        path = Path(path).resolve()
+        config = read_limits(path)
+        safety = config.get("safety", config)
+        if path == SIMULATION_DEFAULT or any(
+                key in section for section in (config, safety)
+                for key in ("offline_only", "configuration_source", "execution_mode")):
+            raise ValueError("hardware limits require a site file without offline or mode declarations")
+        return cls._parse(config, path, "hardware_explicit", first_move, require_approved_dynamics, reach_only)
+
+    @classmethod
+    def load_offline(cls, path=None):
+        """A complete study file replaces the default. Position-only overrides inherit other fields."""
+        source = "simulation_default" if path is None else "offline_explicit"
+        path = SIMULATION_DEFAULT if path is None else Path(path).resolve()
+        config = read_limits(path)
+        if source == "offline_explicit" and set(config) <= {"offline_only", "position_limits"}:
+            overrides = config.get("position_limits")
+            if not isinstance(overrides, dict) or not overrides:
+                raise ValueError("offline overrides require a nonempty position_limits object")
+            config = read_limits(SIMULATION_DEFAULT)
+            config["position_limits"].update(overrides)
+        return cls._parse(config, path, source)
+
+    @classmethod
+    def _parse(cls, config, path, source, first_move=False, require_approved_dynamics=False, reach_only=False):
+        safety = config.get("safety", config)
+        low = finite_vector(safety.get("workspace_min_base_m"), 3, "workspace_min_base_m")
+        high = finite_vector(safety.get("workspace_max_base_m"), 3, "workspace_max_base_m")
+        if any(a >= b for a, b in zip(low, high)):
+            raise ValueError("workspace minimum must be below maximum on every axis")
+        torque = capped(config.get("existing_uniform_torque_threshold_nm"), math.inf, "torque threshold")
+        force = capped(config.get("existing_uniform_force_threshold_n"), math.inf, "force threshold")
+        positions = position_limits(config, safety, first_move, reach_only)
+        if first_move:
+            timeout = capped(config.get("motion_timeout_s", FIRST_MOVE_TIMEOUT_S), FIRST_MOVE_TIMEOUT_S, "motion timeout")
         else:
-            if require_approved_dynamics:
-                raise ValueError("Reach execution requires explicit approved_dynamics in the hardware limits")
-            speed = capped(safety.get("max_speed_m_s", DEFAULT_SPEED_M_S), DEFAULT_SPEED_M_S, "max_speed_m_s")
-            accel = capped(config.get("max_acceleration_m_s2", DEFAULT_ACCEL_M_S2), DEFAULT_ACCEL_M_S2, "acceleration")
-            jerk = capped(config.get("max_jerk_m_s3", DEFAULT_JERK_M_S3), DEFAULT_JERK_M_S3, "jerk")
-            # Preserve the SDK factors used by existing configs and the first-motion diagnostic.
-            reference = (1.7, 13.0, 6500.0)
+            timeout = capped(config.get("motion_timeout_s", MANUAL_TIMEOUT_S), math.inf, "motion timeout")
+        dynamics = ResolvedDynamics.parse(config, safety, first_move, require_approved_dynamics)
         preview = capped(config.get("position_tolerance_m", PREVIEW_TOLERANCE_M),
                          PREVIEW_TOLERANCE_M, "preview tolerance")
         state_age = min(MAX_SAMPLE_AGE_NS, *(
             positive_int(safety.get(field, MAX_SAMPLE_AGE_NS), field)
             for field in ("max_state_age_ns", "watchdog_timeout_ns")
         ))
-        # Convert each Cartesian norm budget to a uniform per-axis budget.
-        factors = tuple(value / (bound * math.sqrt(3)) for value, bound in zip((speed, accel, jerk), reference))
-        if any(not 0 < factor <= 1 for factor in factors):
+        # Preserve error precedence: preview and watchdog validation precede the factor check.
+        if any(not 0 < factor <= 1 for factor in dynamics.factors):
             raise ValueError("Cartesian dynamics are outside Franky 0.9.1's relative factor range (0, 1]")
-        return cls(low, high, torque, force, step, speed, factors, timeout, state_age, preview, first_move)
+        return cls(low, high, torque, force, **positions, dynamics=dynamics, timeout=timeout,
+                   state_age_ns=state_age, preview_tolerance=preview, single_axis=first_move,
+                   configuration_source=source, configuration_path=str(path))
 
     def contains(self, point):
         return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))
 
     @property
     def task_target_speed_m_s(self):
-        return self.max_speed / math.sqrt(3)
+        return self.dynamics.velocity_m_s / math.sqrt(3)
+
+    def push_increment_m(self, period_ns):
+        return self.task_target_speed_m_s * period_ns / 1e9
+
+    def validator_limits(self):
+        """Fixed version-1 Reset wire fields, independent of internal configuration layout."""
+        return dict(workspace_min=self.workspace_min, workspace_max=self.workspace_max,
+                    torque_threshold=self.torque_threshold, force_threshold=self.force_threshold,
+                    max_step=translation_budget_m(self), max_speed=self.max_speed, dynamics_factors=self.dynamics_factors,
+                    timeout=self.timeout, state_age_ns=self.state_age_ns,
+                    preview_tolerance=self.preview_tolerance, single_axis=self.single_axis)
 
 
 def plan(actual, delta_mm, limits, commanded=None):
@@ -118,22 +237,58 @@ def plan(actual, delta_mm, limits, commanded=None):
     return target
 
 
+def ee_distances(measured, commanded, target):
+    """Three distinct EE distances on one base-frame snapshot, in receipt order."""
+    return dict(commanded_to_target_ee_m=math.dist(commanded, target),
+                measured_to_commanded_ee_m=math.dist(measured, commanded),
+                measured_to_target_ee_m=math.dist(measured, target))
+
+
+def translation_delta(target, commanded):
+    return tuple(goal - start for goal, start in zip(target, commanded))
+
+
+def translation_budget_m(limits):
+    """Shared by submission and Reset, including callers with only a step and workspace."""
+    if limits.translation_budget_m is None:
+        raise ValueError("translation_budget_m required for bounded motion")
+    return limits.translation_budget_m
+
+
+def measured_velocity_limit_m_s(limits):
+    """Norm of the observed linear velocity, without planner or Push scaling."""
+    return limits.max_speed
+
+
 def check_translation(actual, commanded, target, limits, *, delta=None, allow_zero=False, authorized_start=None):
-    # A shared origin is already covered by the segment's step budget.
-    if authorized_start is not None and (delta is not None or authorized_start != actual or authorized_start != commanded):
-        if math.dist(authorized_start, target) > limits.max_step:
+    # Equal origins can share the segment check only if its budget is at least as strict.
+    if authorized_start is not None and (
+            delta is not None or authorized_start != actual or authorized_start != commanded
+            or limits.initial_displacement_limit_m < translation_budget_m(limits)):
+        if math.dist(authorized_start, target) > limits.initial_displacement_limit_m:
             raise ValueError("target_step_limit")
     if delta is None:
-        delta = tuple(goal - start for goal, start in zip(target, commanded))
+        delta = translation_delta(target, commanded)
     # Keep both the initial gap and the requested movement within one budget.
     step = math.hypot(*delta)
     if step == 0 and not allow_zero:
         raise ValueError("specify a nonzero Robot Base translation")
-    if step + math.dist(actual, commanded) > limits.max_step:
+    if step + math.dist(actual, commanded) > translation_budget_m(limits):
         raise ValueError("initial EE gap plus requested translation exceeds the step limit")
+    check_segment_workspace(actual, commanded, target, limits, delta)
+
+
+def check_segment_workspace(actual, commanded, target, limits, delta):
     measured_target = tuple(start + change for start, change in zip(actual, delta))
     if not all(limits.contains(p) for p in (actual, commanded, target, measured_target)):
         raise ValueError("measured or commanded segment is outside the approved workspace")
+
+
+def check_reach_target(actual, commanded, target, limits):
+    """Streaming Reach requests are absolute waypoints, not bounded single moves."""
+    if math.dist(actual, commanded) > limits.tracking_error_limit_m:
+        raise ValueError("tracking_error_limit")
+    check_segment_workspace(actual, commanded, target, limits, translation_delta(target, commanded))
 
 
 def check_sample_timing(sample, previous, limits):
@@ -171,9 +326,10 @@ def check_motion_safety(sample, raw, limits, *, active=False):
     speed = sample.estimated_cartesian_velocity_base
     if speed is not None:
         linear_speed = math.hypot(*speed.linear_m_s)
-        if linear_speed > limits.max_speed:
+        speed_limit = measured_velocity_limit_m_s(limits)
+        if linear_speed > speed_limit:
             raise RuntimeError("estimated linear speed exceeded the approved limit "
-                               f"({linear_speed:.6g} > {limits.max_speed:.6g} m/s)")
+                               f"({linear_speed:.6g} > {speed_limit:.6g} m/s)")
 
 
 def stationary_issue(joint_velocities):
@@ -197,6 +353,23 @@ def check_state(sample, raw, previous, limits, *, active=False):
 def orientation_error(a, b):
     dot = sum(x * y for x, y in zip(a, b))
     return 2 * math.acos(min(1.0, abs(dot)))
+
+
+class ActiveTargetError(ValueError):
+    """The measured EE is too far from the already active target."""
+
+
+def check_motion_envelope(sample, start, target, limits, *, stream):
+    """Check the active target on the current sample, independently of admission."""
+    actual = sample.ee_position_base_m
+    error = math.dist(actual, target)
+    if error > limits.target_error_limit_m:
+        raise ActiveTargetError("measured EE exceeded the motion bounds")
+    if ((not stream and math.dist(actual, start.ee_position_base_m) > limits.motion_displacement_limit_m)
+            or orientation_error(sample.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw)
+            > ORIENTATION_TOLERANCE_RAD):
+        raise ValueError("measured EE exceeded the motion bounds")
+    return error
 
 
 def commanded_pose(raw):
@@ -226,11 +399,33 @@ def planner_at_rest(raw, measured):
             and math.hypot(*acceleration[:3]) <= 1e-6 and math.hypot(*acceleration[3:]) <= 1e-6)
 
 
+def validate_cartesian_target(raw, sample, command, limits, *, origin, updating, stream, reach_stream,
+                              requested_distance):
+    """Admission only. Check the original authorization before the commanded segment."""
+    target = command.target_ee_position_base_m
+    if not updating and not reach_stream and math.dist(origin, target) > limits.initial_displacement_limit_m:
+        raise ValueError("target_step_limit")
+    commanded, orientation = (commanded_pose(raw) if updating
+                              else planner_start(raw, sample, require_rest=not stream))
+    if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
+        raise ValueError("target must hold the current commanded EE orientation")
+    if reach_stream:
+        check_reach_target(sample.ee_position_base_m, commanded, target, limits)
+    else:
+        check_translation(sample.ee_position_base_m, commanded, target, limits, allow_zero=stream)
+    if requested_distance < MIN_OBSERVED_M and not stream:
+        raise ValueError("target is too close to the measured EE for a one-shot motion")
+
+
 def make_motion(sdk, target, orientation, limits, *, hold=False):
+    return cartesian_motion(sdk, target, orientation, limits.dynamics, hold=hold)
+
+
+def cartesian_motion(sdk, target, orientation, dynamics: ResolvedDynamics, *, hold):
     # The SDK's Relative mode uses EE axes. The CLI uses Robot Base axes.
     return sdk.CartesianMotion(
         sdk.Affine(translation=target, quaternion=orientation), sdk.ReferenceType.Absolute,
-        relative_dynamics_factor=sdk.RelativeDynamicsFactor(*limits.dynamics_factors),
+        relative_dynamics_factor=sdk.RelativeDynamicsFactor(*dynamics.factors),
         return_when_finished=not hold,
     )
 
@@ -287,6 +482,8 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2):
 
 
 def open_robot(limits, address):
+    if limits.configuration_source != "hardware_explicit":
+        raise ValueError("offline limits cannot open a hardware connection")
     # Reuse the read-only version gate before any FCI connection.
     if not check_sdk()["matches_target_python_abi_and_versions"]:
         raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")

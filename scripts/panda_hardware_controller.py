@@ -19,6 +19,7 @@ from collections import deque
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import asdict, replace
+from enum import Enum
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -29,10 +30,14 @@ from panda_deployment.control_protocol import (
     PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
     finite_vector, unit_quaternion,
 )
+from panda_deployment.reach_warnings import EventLog
+from panda_deployment.task_progress import TaskProgress
+from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary, log_motion_event
 from panda_deployment.episode_reset import RESET_ORIENTATION_TOLERANCE_RAD, VALIDATOR_TIMEOUT_S, ResetPlan, ResetState
 from panda_deployment.franky_motion import (
-    Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, STOP_WAIT_S, check_motion_safety, check_robot_interlocks,
-    check_sample_timing, check_translation, commanded_pose, landing_tolerance_m, make_motion, open_robot,
+    Limits, MIN_OBSERVED_M, POLL_S, STOP_WAIT_S, check_motion_safety, check_robot_interlocks,
+    check_motion_envelope, ee_distances, check_sample_timing, check_translation, commanded_pose, landing_tolerance_m, open_robot,
+    cartesian_motion, check_reach_target, validate_cartesian_target,
     orientation_error, planner_at_rest, planner_start, stationary_issue, stop_motion,
 )
 from panda_deployment.franky_readonly import FrankyReadOnlyBackend, read_robotiq_registers
@@ -102,8 +107,21 @@ def load_preview_adapter(path):
         raise ValueError("action preview requires the hardware ROS policy YAML with the existing EE-to-TCP offset")
     ee_from_tcp = np.eye(4)
     ee_from_tcp[:3, 3] = finite_vector(state.get("tcp_offset_ee_m"), 3, "robot_state.tcp_offset_ee_m")
+    # The remote actor does not send its goal. Only label a local, optional reference.
+    goal = config.get("goal")
+    reference = None
+    if config.get("task") == REACH_TASK and isinstance(goal, dict) and goal.get("frame") == "policy_world":
+        try:
+            reference = finite_vector(goal.get("position_m"), 3, "diagnostic goal")
+        except (ValueError, TypeError, OverflowError):
+            pass
     return ActionAdapter(config["calibration"]["T_policy_world_base"], ee_from_tcp=ee_from_tcp,
-                         policy_task=config.get("task", PUSH_TASK))
+                         policy_task=config.get("task", PUSH_TASK), diagnostic_goal_world_m=reference)
+
+
+def within_ttl(now_ns, stamp_ns, ttl_ns):
+    """Caller supplies both stamps from the same clock. Upper endpoint is exclusive."""
+    return 0 <= now_ns - stamp_ns < ttl_ns
 
 
 def poll_xyz_access(channel, arm, stop, *, reset=None, reset_digest=None, preview_reset=None, confirm_reset=None):
@@ -122,12 +140,12 @@ def poll_xyz_access(channel, arm, stop, *, reset=None, reset_digest=None, previe
             continue
         if confirm_reset is not None and address and len(fields) == 3 and fields[0] == b"confirm-reset":
             stamp = int(fields[1]) if fields[1].isdigit() else 0
-            if stamp and 0 <= time.monotonic_ns() - stamp < COMMAND_TTL_NS:
+            if stamp and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
                 confirm_reset(address, stamp, fields[2])
             continue
         if reset is not None and len(fields) == 3 and fields[0] == b"reset":
             stamp = int(fields[1]) if fields[1].isdigit() else 0
-            if stamp and 0 <= time.monotonic_ns() - stamp < COMMAND_TTL_NS:
+            if stamp and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
                 if fields[2] != reset_digest:
                     logging.getLogger("rosout.panda_hardware").warning("Episode reset refused: route digest mismatch")
                     continue
@@ -135,21 +153,41 @@ def poll_xyz_access(channel, arm, stop, *, reset=None, reset_digest=None, previe
             continue
         if arm and len(fields) in (1, 4) and all(field.isdigit() for field in fields):
             stamp, *task = map(int, fields)
-            if 0 <= time.monotonic_ns() - stamp < COMMAND_TTL_NS:
+            if within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
                 if not task or (task[0] > 0 and all(0 <= value <= 255 for value in task[1:])):
                     grant = task
     return grant
 
 
+class ExecutionMode(Enum):
+    LOCAL = "local"
+    STATE_ONLY = "state-only"
+    PREVIEW = "preview"
+    XYZ = "action-xyz"
+    TASK = "action-task"
+
+
+def execution_mode(state_only, preview, execute_xyz, execute_task):
+    if execute_task:
+        return ExecutionMode.TASK
+    if execute_xyz:
+        return ExecutionMode.XYZ
+    if preview:
+        return ExecutionMode.PREVIEW
+    return ExecutionMode.STATE_ONLY if state_only else ExecutionMode.LOCAL
+
+
 class Controller:
     """The ROS loop owns the SDK and all motion transitions."""
 
-    def __init__(self, sdk, robot, limits, publish_result, *, stop_gripper=None):
+    def __init__(self, sdk, robot, limits, publish_result, *, stop_gripper=None, mode=None):
         self.sdk = sdk
         self.robot = robot
         self.limits = limits
         self.publish_result = publish_result
         self.stop_gripper = stop_gripper
+        # Older direct callers only supply the task callback. The ROS entry sets the mode explicitly.
+        self.mode = mode or (ExecutionMode.TASK if stop_gripper is not None else ExecutionMode.LOCAL)
         self.log = logging.getLogger("rosout.panda_hardware")
         self.raw = self.sample = self.measurement = None
         self.reader = FrankyReadOnlyBackend(self._read_native)
@@ -167,10 +205,12 @@ class Controller:
         self.finishing_task = False
         self.final_idle_confirmed = False
         self.resetting = False
+        self.diagnostics = EpisodeDiagnostics()
+        self.commanded_position = None
 
     @property
     def streaming(self):
-        return self.stop_gripper is not None and not self.resetting
+        return self.mode is ExecutionMode.TASK and not self.resetting
 
     def _read_native(self):
         self.raw = self.robot.state
@@ -190,15 +230,15 @@ class Controller:
         return None
 
     def read(self):
-        previous = self.sample
-        self.sample = self.measurement = None
+        previous, previous_commanded = self.sample, self.commanded_position
+        self.sample = self.measurement = self.commanded_position = None
         reason = "backend_state_failed"
         try:
             sample = self.reader.read_state()
             reason = "invalid_or_stale_robot_state"
             check_sample_timing(sample, previous, self.limits)
             reason = "backend_state_failed"
-            _, orientation = commanded_pose(self.raw)
+            self.commanded_position, orientation = commanded_pose(self.raw)
             velocity = sample.estimated_cartesian_velocity_base if previous is not None else None
             self.measurement = RobotMeasurement(
                 sample.host_observed_unix_ns, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw,
@@ -207,7 +247,10 @@ class Controller:
                 robot_mode=sample.robot_mode, commanded_ee_quaternion_base_xyzw=orientation,
             )
             self.sample = sample
-        except Exception:
+            if self.diagnostics.open and self.diagnostics.policy == REACH_TASK:
+                self.diagnostics.observe_command(previous_commanded, previous, sample)
+        except Exception as exc:
+            self.diagnostics.fail(reason, exc)
             status = self.status
             report = not self.read_failed or status in ("armed", "moving")
             self.read_failed = True
@@ -238,7 +281,7 @@ class Controller:
             return stationary_issue(self.sample.joint_velocities_rad_s)
         return None
 
-    def arm(self):
+    def arm(self, *, policy=None, steps=None):
         if self.status != "disarmed":
             return f"controller_{self.status}"
         issue = self._admission_issue()
@@ -257,13 +300,45 @@ class Controller:
         self.arm_position = self.sample.ee_position_base_m
         self.submitted_target_ee_base_m = None
         self.status = "armed"
+        mode = "reset" if self.resetting else self.mode.value
+        self.diagnostics.begin(self.session_id, self.arm_until_ns - ARM_WINDOW_NS, mode, policy, steps,
+                               self.arm_position)
         return None
 
-    def _rejected(self, command, reason, error=None):
+    def _rejected(self, command, reason, error=None, *, category=None):
+        if self.diagnostics.open:
+            self.diagnostics.reject(reason, category)
+            if self.status == "disarmed":
+                self.diagnostics.fail("command_rejected", reason)
+                self._summary("submission", reason)
         return CommandReceipt(self.session_id, time.time_ns(),
                               None if command is None else command.session_id,
                               None if command is None else command.sequence,
                               False, self.status, reason, error)
+
+    def _command_issue(self, command, updating):
+        """Consume sequence and timestamp at their respective protocol gates."""
+        if self.finishing_task:
+            return "task_finishing"
+        if self.status != "armed" and not updating:
+            return self.fault_reason or f"controller_{self.status}"
+        if command.session_id != self.session_id:
+            return "session_mismatch"
+        if command.sequence <= self.last_command_sequence:
+            return "duplicate_or_out_of_order_command"
+        self.last_command_sequence = command.sequence
+        if command.valid_for_ns > COMMAND_TTL_NS:
+            return "command_validity_limit"
+        if not within_ttl(time.time_ns(), command.timestamp_ns, command.valid_for_ns):
+            return "expired_or_future_command"
+        if command.timestamp_ns < self.armed_at_ns:
+            return "command_predates_arm"
+        if command.timestamp_ns <= self.last_command_timestamp:
+            return "out_of_order_command_timestamp"
+        self.last_command_timestamp = command.timestamp_ns
+        if command.target_gripper_width_m is not None:
+            return "gripper_mapping_unverified"
+        return None
 
     def submit(self, wire, interrupted, *, expires_ns=None, advance=True, finish_task=False, policy_task=None):
         try:
@@ -273,27 +348,12 @@ class Controller:
         except (ValueError, RecursionError, OverflowError):
             return self._rejected(None, "invalid_command")
         stream = self.streaming
+        self.diagnostics.request(command.sequence, command.target_ee_position_base_m,
+                                 self.diagnostics.anchor if stream or self.mode == ExecutionMode.XYZ else None)
         updating = stream and self.status == "moving"
-        if self.finishing_task:
-            return self._rejected(command, "task_finishing")
-        if self.status != "armed" and not updating:
-            return self._rejected(command, self.fault_reason or f"controller_{self.status}")
-        if command.session_id != self.session_id:
-            return self._rejected(command, "session_mismatch")
-        if command.sequence <= self.last_command_sequence:
-            return self._rejected(command, "duplicate_or_out_of_order_command")
-        self.last_command_sequence = command.sequence
-        if command.valid_for_ns > COMMAND_TTL_NS:
-            return self._rejected(command, "command_validity_limit")
-        if not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns:
-            return self._rejected(command, "expired_or_future_command")
-        if command.timestamp_ns < self.armed_at_ns:
-            return self._rejected(command, "command_predates_arm")
-        if command.timestamp_ns <= self.last_command_timestamp:
-            return self._rejected(command, "out_of_order_command_timestamp")
-        self.last_command_timestamp = command.timestamp_ns
-        if command.target_gripper_width_m is not None:
-            return self._rejected(command, "gripper_mapping_unverified")
+        issue = self._command_issue(command, updating)
+        if issue is not None:
+            return self._rejected(command, issue)
 
         # A safety refusal consumes this one-shot authorization.
         if not updating:
@@ -304,48 +364,45 @@ class Controller:
                 issue = self._admission_issue()
                 if issue is not None:
                     self.log.warning("Panda command refused: %s", issue)
-                    return self._rejected(command, issue)
+                    return self._rejected(command, issue, category="hardware_fault")
         actual = self.sample.ee_position_base_m
         target = command.target_ee_position_base_m
-        error = math.dist(actual, target)
-        reach_start = not updating and stream and policy_task == REACH_TASK
+        reach_stream = stream and policy_task == REACH_TASK
+        requested_distance = math.dist(actual, target)
         try:
-            if not updating and not reach_start and math.dist(self.arm_position, target) > self.limits.max_step:
-                raise ValueError("target_step_limit")
-            commanded, orientation = (commanded_pose(self.raw) if updating
-                                      else planner_start(self.raw, self.sample, require_rest=not stream))
-            if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
-                raise ValueError("target must hold the current commanded EE orientation")
-            check_translation(actual, commanded, target, self.limits, allow_zero=stream,
-                              authorized_start=self.arm_position if reach_start else None)
-            stationary = error < MIN_OBSERVED_M
-            if stationary and not stream:
-                raise ValueError("target is too close to the measured EE for a one-shot motion")
+            validate_cartesian_target(
+                self.raw, self.sample, command, self.limits, origin=self.arm_position,
+                updating=updating, stream=stream, reach_stream=reach_stream,
+                requested_distance=requested_distance,
+            )
         except (ValueError, RuntimeError) as exc:
             reason = str(exc)
+            self.diagnostics.failed_check = reason
             # Preserve the public receipt reasons for these subsets of a failed check.
             if not self.limits.contains(target):
                 reason = "target_outside_workspace"
-            elif error > self.limits.max_step:
+            elif not reach_stream and requested_distance > self.limits.target_error_limit_m:
                 reason = "target_step_limit"
             self.log.warning("Panda command refused: %s", reason)
-            return self._rejected(command, reason, error if math.isfinite(error) else None)
+            return self._rejected(command, reason, requested_distance if math.isfinite(requested_distance) else None)
         try:
-            motion = make_motion(self.sdk, target, command.target_ee_quaternion_base_xyzw, self.limits,
-                                 hold=stream and not finish_task) if advance else None
+            motion = cartesian_motion(self.sdk, target, command.target_ee_quaternion_base_xyzw,
+                                      self.limits.dynamics, hold=stream and not finish_task) if advance else None
             if interrupted():
-                return self._rejected(command, "stop_requested", error)
+                return self._rejected(command, "stop_requested", requested_distance)
             now = time.monotonic_ns()
             if not updating and now >= self.arm_until_ns:
-                return self._rejected(command, "arm_window_expired", error)
+                return self._rejected(command, "arm_window_expired", requested_distance)
             if ((expires_ns is not None and now >= expires_ns)
-                    or not 0 <= time.time_ns() - command.timestamp_ns < command.valid_for_ns):
-                return self._rejected(command, "expired_or_future_command", error)
+                    or not within_ttl(time.time_ns(), command.timestamp_ns, command.valid_for_ns)):
+                return self._rejected(command, "expired_or_future_command", requested_distance)
             if now - self.sample.host_observed_monotonic_ns > self.limits.state_age_ns:
-                return self._rejected(command, "invalid_or_stale_robot_state", error)
+                return self._rejected(command, "invalid_or_stale_robot_state", requested_distance)
             if not updating:
                 self.start, self.joined = self.sample, True
                 self.deadline_ns = now + int(self.limits.timeout * 1e9)
+                self.diagnostics.motion_start = now
+                self.diagnostics.motion_deadline = self.deadline_ns
             if motion is not None:
                 self.joined = False
                 self.robot.move(motion, asynchronous=True)
@@ -354,37 +411,28 @@ class Controller:
                 self.finishing_task = True
                 self.final_idle_confirmed = False
                 self.deadline_ns = min(self.deadline_ns, now + int(STOP_WAIT_S * 1e9))
+                self.diagnostics.final_deadline = self.deadline_ns
                 self.log_termination("final_target", sequence=command.sequence, target_ee_base_m=target)
         except Exception as exc:
             if not self.joined and self.command is None:
                 self.command = command  # The SDK may have started before raising.
+            self.diagnostics.reject("backend_apply_failed")
+            self.diagnostics.fail("backend_apply_failed", exc, sdk=True)
             self.log_termination("sdk_submission_error", level=logging.ERROR, sdk_error=repr(exc))
             try:
                 self.stop("backend_apply_failed")
             finally:
                 self.log.exception("Franky motion submission failed")
-            return self._rejected(command, self.fault_reason, error)
+            return self._rejected(command, self.fault_reason, requested_distance)
         self.command, self.status = command, "moving"
+        self.diagnostics.accept(now, advance)
+        # Legacy wire field is M-to-T at admission. M-to-C is logged separately.
         return CommandReceipt(self.session_id, time.time_ns(), command.session_id, command.sequence,
-                              True, self.status, tracking_error_m=error)
+                              True, self.status, tracking_error_m=requested_distance)
 
     def log_termination(self, phase, *, sample=None, level=logging.INFO, **details):
         sample = sample if sample is not None else self.sample
-        measured_twist = getattr(sample, "estimated_cartesian_velocity_base", None)
-        self.log.log(level, "Franky termination %s %s", phase, {
-            "robot_mode": getattr(sample, "robot_mode", None),
-            "current_errors": getattr(sample, "current_errors", None),
-            "last_motion_errors": getattr(sample, "last_motion_errors", None),
-            "q_rad": getattr(sample, "joint_positions_rad", None),
-            "measured_dq_rad_s": getattr(sample, "joint_velocities_rad_s", None),
-            "commanded_dq_rad_s": getattr(self.raw, "dq_d", None),
-            "commanded_ddq_rad_s2": getattr(self.raw, "ddq_d", None),
-            "measured_ee_twist": (measured_twist.linear_m_s + measured_twist.angular_rad_s
-                                  if measured_twist is not None else None),
-            "commanded_ee_twist": getattr(self.raw, "O_dP_EE_c", None),
-            "commanded_ee_acceleration": getattr(self.raw, "O_ddP_EE_c", None),
-            **details,
-        })
+        log_motion_event(self.log, phase, sample, self.raw, level, details)
 
     def poll_motion(self):
         try:
@@ -392,8 +440,44 @@ class Controller:
         except Exception as exc:
             # Franky 0.9.1 joins the terminated thread before rethrowing its stored exception.
             self.joined = True
+            self.diagnostics.fail("sdk_motion_error", exc, sdk=True)
             self.log_termination("sdk_motion_error", level=logging.ERROR, sdk_error=repr(exc))
             raise
+
+    def _supervise_active(self, stream, policy_task):
+        """Check motion before polling. Only a completed one-shot needs landing evaluation."""
+        actual = self.sample.ee_position_base_m
+        check_motion_safety(self.sample, self.raw, self.limits,
+                            active=not stream or not self.joined or self.finishing_task)
+        if stream and policy_task == REACH_TASK:
+            commanded, _ = commanded_pose(self.raw)
+            tracking_error = math.dist(actual, commanded)
+            if tracking_error > self.limits.tracking_error_limit_m:
+                self.log.warning("Reach measured-to-commanded EE tracking error %.6g exceeds %.6g m",
+                                 tracking_error, self.limits.tracking_error_limit_m)
+                self.diagnostics.fail("tracking_error_limit", "measured_to_commanded_ee_m > tracking_error_limit_m")
+                self.stop("tracking_error_limit")
+                return
+        target = self.command.target_ee_position_base_m
+        active_distance = check_motion_envelope(self.sample, self.start, target, self.limits, stream=stream)
+
+        if not self.joined:
+            self.poll_motion()
+            if self.joined and stream and not self.finishing_task:
+                raise RuntimeError("Franky ended the streaming motion unexpectedly")
+            # Confirm the endpoint using a state sample read after the SDK finished.
+            if not stream:
+                return
+        elif stream and self.finishing_task:
+            self.final_idle_confirmed = self.sample.robot_mode == "Idle"
+        if stream:
+            if policy_task == REACH_TASK:
+                self.diagnostics.observe_motion(self.sample.host_observed_monotonic_ns, tracking_error,
+                                                active_distance, target, self.limits)
+            return
+        if self.sample.robot_mode != "Idle":
+            return  # The motion deadline also bounds waiting for Idle.
+        return active_distance
 
     def supervise(self, *, policy_task=None, reset_waypoint=None, reset_landing_tolerance_m=None):
         if self.status not in ("armed", "moving"):
@@ -401,12 +485,14 @@ class Controller:
         now = time.monotonic_ns()
         if self.status == "armed" and now >= self.arm_until_ns:
             self.status = "disarmed"
+            self._summary("authorization", "arm_window_expired")
             return
         if self.status == "moving" and now >= self.deadline_ns:
             fault = ("controlled_stop_not_stationary" if self.finishing_task and self.joined
                      else "motion_completion_timeout")
             phase = "idle_confirmation_timeout" if self.joined else "motion_completion_timeout"
             self.log_termination(phase, level=logging.WARNING)
+            self.diagnostics.fail(fault, phase)
             self.stop(fault)
             return
         try:
@@ -414,51 +500,32 @@ class Controller:
             stream = self.streaming
             if self.status == "armed":
                 check_robot_interlocks(self.sample, self.raw, self.limits, active=not stream)
-                if math.dist(actual, self.arm_position) > self.limits.max_step:
+                if math.dist(actual, self.arm_position) > self.limits.initial_displacement_limit_m:
+                    self.diagnostics.fail("tracking_error_limit", "authorized origin drift exceeds initial_displacement_limit_m",
+                                          category="authorization_drift")
                     self.stop("tracking_error_limit")
                 return
 
-            check_motion_safety(self.sample, self.raw, self.limits,
-                                active=not stream or not self.joined or self.finishing_task)
-            if stream and policy_task == REACH_TASK:
-                commanded, _ = commanded_pose(self.raw)
-                tracking_error = math.dist(actual, commanded)
-                if tracking_error > self.limits.max_step:
-                    self.log.warning("Reach measured-to-commanded EE tracking error %.6g exceeds %.6g m",
-                                     tracking_error, self.limits.max_step)
-                    self.stop("tracking_error_limit")
-                    return
-            start = self.start.ee_position_base_m
-            target = self.command.target_ee_position_base_m
-            error = math.dist(actual, target)
-            if (error > self.limits.max_step or (not stream and math.dist(actual, start) > self.limits.max_step)
-                    or orientation_error(self.sample.ee_quaternion_base_xyzw, self.start.ee_quaternion_base_xyzw)
-                    > ORIENTATION_TOLERANCE_RAD):
-                raise ValueError("measured EE exceeded the motion bounds")
-
-            if not self.joined:
-                self.poll_motion()
-                if self.joined and stream and not self.finishing_task:
-                    raise RuntimeError("Franky ended the streaming motion unexpectedly")
-                return  # Confirm the endpoint using a state sample read after the SDK finished.
-            if stream:
-                if self.finishing_task:
-                    self.final_idle_confirmed = self.sample.robot_mode == "Idle"
+            error = self._supervise_active(stream, policy_task)
+            if error is None:
                 return
-            if self.sample.robot_mode != "Idle":
-                return  # The motion deadline also bounds waiting for Idle.
-        except Exception:
+        except Exception as exc:
+            if self.diagnostics.failure is None:
+                self.diagnostics.fail("motion_supervision_failed", exc)
             try:
                 self.stop("motion_supervision_failed")
             finally:
                 self.log.exception("Franky motion supervision failed")
             return
+        start = self.start.ee_position_base_m
+        target = self.command.target_ee_position_base_m
         distance = math.dist(start, target)
         progress = sum((p - a) * (t - a) / distance for p, a, t in zip(actual, start, target))
         tolerance = reset_landing_tolerance_m or landing_tolerance_m(distance)
         if error <= tolerance and progress >= distance / 4:
             self.status = "disarmed"
             self._finish("completed", error=error)
+            self._summary("completion", "completed")
         else:
             if reset_waypoint is not None:
                 self.log.warning("target_not_reached reset_waypoint=%d target_ee_base_m=%s actual_ee_base_m=%s "
@@ -472,20 +539,20 @@ class Controller:
             self.publish_result(MotionResult(self.session_id, command.sequence, time.time_ns(), status, reason, error,
                                              *grip))
 
-    def stop(self, fault=None, *, error=None, task_finished=False):
-        accepted = self.status == "moving"
-        sample = self.sample
-        grip = (None, None)
-        if self.streaming:
-            try:
-                grip = self.stop_gripper()
-            except Exception:
-                grip = ("stop_unconfirmed", None)
-                self.log.exception("Robotiq task stop failed")
-        if self.fault_reason is None:
-            self.fault_reason = fault
-        if grip[0] == "stop_unconfirmed":
-            self.fault_reason = self.fault_reason or "robotiq_stop_unconfirmed"
+    def _summary(self, stage, reason, *, snapshot=None, requested=False, confirmed=None):
+        if not self.diagnostics.open:
+            return
+        if snapshot is None:
+            snapshot = (time.monotonic_ns(), time.time_ns(), self.raw, self.gripper_sample)
+        now, stamp, raw, gripper = snapshot
+        self.diagnostics.emit(self.log, now=now, timestamp=stamp, sample=self.sample, raw=raw,
+                              commanded=self.commanded_position, gripper=gripper, limits=self.limits,
+                              submitted_target=self.submitted_target_ee_base_m,
+                              stage=stage, reason=reason, status=self.status,
+                              stop_requested=requested, stop_confirmed=confirmed)
+
+    def _interrupt_motion(self, fault, task_finished):
+        """Poll before interrupting a stream. Stationarity is checked separately."""
         if self.streaming and self.command is not None and not self.joined and not task_finished:
             try:
                 self.poll_motion()
@@ -500,7 +567,37 @@ class Controller:
                 sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2,
             )
             if not self.joined or sdk_error is not None:
+                self.diagnostics.fail("controlled_stop_failed", sdk_error, sdk=sdk_error is not None)
                 self.fault_reason = self.fault_reason or "controlled_stop_failed"
+                return False
+        return None
+
+    def stop(self, fault=None, *, error=None, task_finished=False):
+        diag = self.diagnostics
+        snapshot = (time.monotonic_ns(), time.time_ns(), self.raw, self.gripper_sample) if diag.open else None
+        stage = "finalization" if self.finishing_task else self.status
+        if fault in ("task_action_rejected", "backend_apply_failed"):
+            stage = "submission"
+        confirmed = False if fault == "controlled_stop_not_stationary" else None
+        if fault and diag.failure is None:
+            diag.fail(fault, diag.rejection if fault == "task_action_rejected" else None)
+        accepted = self.status == "moving"
+        sample = self.sample
+        grip = (None, None)
+        if self.streaming:
+            try:
+                grip = self.stop_gripper()
+            except Exception as exc:
+                diag.fail("robotiq_stop_unconfirmed", exc)
+                grip = ("stop_unconfirmed", None)
+                self.log.exception("Robotiq task stop failed")
+        if self.fault_reason is None:
+            self.fault_reason = fault
+        if grip[0] == "stop_unconfirmed":
+            diag.fail("robotiq_stop_unconfirmed")
+            self.fault_reason = self.fault_reason or "robotiq_stop_unconfirmed"
+        if self._interrupt_motion(fault, task_finished) is False:
+            confirmed = False
         if task_finished:
             error = math.dist(self.sample.ee_position_base_m, self.command.target_ee_position_base_m)
         elif accepted and self.streaming and self.joined and fault != "controlled_stop_not_stationary":
@@ -513,13 +610,18 @@ class Controller:
                     check_robot_interlocks(sample, self.raw, self.limits, active=True)
                     if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
                             and stationary_issue(sample.joint_velocities_rad_s) is None):
+                        confirmed = True
                         error = math.dist(sample.ee_position_base_m, self.command.target_ee_position_base_m)
                         break
                     time.sleep(POLL_S)
                 else:
+                    confirmed = False
+                    diag.fail("controlled_stop_not_stationary")
                     self.log_termination("stop_confirmation_timeout", sample=sample, level=logging.WARNING)
                     self.fault_reason = self.fault_reason or "controlled_stop_not_stationary"
             except Exception as exc:
+                confirmed = False
+                diag.fail("controlled_stop_state_failed", exc)
                 self.fault_reason = self.fault_reason or "controlled_stop_state_failed"
                 self.log_termination("stop_state_failed", sample=sample, level=logging.ERROR, error=repr(exc))
         if accepted and self.streaming:
@@ -537,6 +639,8 @@ class Controller:
             self._finish("failed", self.fault_reason, error, grip)
         else:
             self._finish("stopped", "task_step_limit" if task_finished else "stop_requested", error, grip)
+        self._summary(stage, self.fault_reason or ("task_step_limit" if task_finished else "stop_requested"),
+                      snapshot=snapshot, requested=not task_finished, confirmed=confirmed)
 
 
 def preview_action(controller, adapter, request, measurements, last_sequence):
@@ -571,8 +675,12 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
                     if candidate.candidate_ee_target_base_m is None:
                         raise ValueError("EE-to-TCP offset is required for action preview")
                     commanded, _ = commanded_pose(controller.raw)
-                    check_translation(controller.measurement.ee_position_base_m, commanded,
-                                      candidate.candidate_ee_target_base_m, controller.limits, allow_zero=True)
+                    actual = controller.measurement.ee_position_base_m
+                    target = candidate.candidate_ee_target_base_m
+                    if reach and controller.mode != ExecutionMode.XYZ:
+                        check_reach_target(actual, commanded, target, controller.limits)
+                    else:
+                        check_translation(actual, commanded, target, controller.limits, allow_zero=True)
                 except ValueError as exc:
                     result["rejection_reason"] = str(exc)
                 else:
@@ -587,6 +695,9 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
     reply = {"request_id": request.request_id, "session_id": request.session_id, "state_sequence": request.state_sequence,
              "xyz_receipt": True, "accepted": False, "gripper_execution_disabled": not request.task,
              "tcp_validation_status": "unverified", "rejection_reason": None, "arm_submitted": False}
+    diag = getattr(controller, "diagnostics", None)
+    if diag is not None:
+        diag.request(request.state_sequence)
     reach = adapter.policy_task == REACH_TASK
     if reach:
         reply.update(observation_tcp_world_m=None, submission_tcp_world_m=None, commanded_tcp_world_m=None,
@@ -604,9 +715,13 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
         anchor = next(((stamp, measurement) for sequence, stamp, measurement in reversed(measurements)
                        if sequence == request.state_sequence), None)
         now = time.monotonic_ns()
+        if diag is not None and anchor is not None:
+            diag.anchor = anchor[0]
         ttl = XYZ_HEARTBEAT_TIMEOUT_NS if request.task else ACTION_PREVIEW_TTL_NS
-        if anchor is None or not 0 <= now - anchor[0] < ttl:
+        if anchor is None or not within_ttl(now, anchor[0], ttl):
             reply["rejection_reason"] = "expired_or_unknown_xyz_state"
+            if diag is not None:
+                diag.reject(reply["rejection_reason"])
             return reply, None
         try:
             move_xyz = any(request.action[:3])
@@ -640,6 +755,10 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                                                                     candidate.actual_tcp_base_m).tolist(),
                              target_tcp_world_m=candidate.accumulated_target_world_m)
             target = candidate.candidate_ee_target_base_m
+            if diag is not None:
+                diag.submission_tcp = candidate.actual_tcp_base_m
+                if reach:
+                    diag.record_reach(candidate, reply, commanded[0], adapter.diagnostic_goal_world_m)
             previous_target = controller.submitted_target_ee_base_m or commanded[0]
             if reach:
                 # A zero XYZ action still targets the latest measured TCP and can replace a pending target.
@@ -664,9 +783,7 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                          target_tcp_world_m=candidate.accumulated_target_world_m, arm_submitted=arm_submitted,
                          submitted_target_delta_base_m=tuple(t - p for t, p in zip(target, previous_target))
                          if arm_submitted else None,
-                         commanded_to_target_ee_m=math.dist(commanded[0], target),
-                         measured_to_commanded_ee_m=math.dist(actual, commanded[0]),
-                         measured_to_target_ee_m=math.dist(actual, target),
+                         **ee_distances(actual, commanded[0], target),
                          actual_ee_speed_m_s=math.hypot(*velocity[:3]) if velocity is not None else None)
             if receipt.accepted:
                 if not advance:
@@ -677,6 +794,14 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                 return reply, candidate
         if controller.status == "armed":
             controller.status = "disarmed"  # An eligible submission consumes the local authorization even on refusal.
+    if diag is not None and diag.open:
+        if diag.rejection is None:
+            diag.reject(reply["rejection_reason"])
+        if controller.status == "disarmed":
+            diag.fail("command_rejected", diag.rejection)
+            # Reach task handling calls stop next. Emit once with the final latched state.
+            if not (reach and request.task):
+                controller._summary("submission", diag.rejection)
     return reply, None
 
 
@@ -893,11 +1018,55 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
         controller.resetting = False
 
 
-def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
-                   state_only=True, robotiq_message_type=None, preview_adapter=None, execute_xyz=False,
-                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None):
-    check_names(ros)
-    execute_task = robotiq_output_type is not None
+def prepare_reset_preview(controller, reset_plan, interactive, read, reset_gripper_idle):
+    if interactive:
+        deadline = time.monotonic_ns() + int(STOP_WAIT_S * 1e9)
+        commanded, orientation = wait_for_reset_settling(controller, reset_plan, read, deadline, reset_gripper_idle)
+    else:
+        issue = controller._admission_issue()
+        if issue is None:
+            issue = stationary_issue(controller.sample.joint_velocities_rad_s)
+        if issue is not None:
+            raise ValueError(issue)
+        commanded, orientation = planner_start(controller.raw, controller.sample)
+    if reset_plan.dynamic is None:
+        result = reset_plan.preview(controller.sample.ee_position_base_m, commanded, orientation, controller.limits)
+        if interactive:
+            result.update(mode="fixed", route_validated=False)
+        return result, None
+    if not reset_gripper_idle():
+        raise ValueError("dynamic reset preview requires a stationary Robotiq")
+    snapshot = reset_state(controller, commanded, orientation)
+
+    def monitor():
+        read()
+        if settled_reset_pose(controller, reset_plan) is None or not reset_gripper_idle():
+            raise RuntimeError("robot moved during reset preview")
+
+    route = reset_plan.prepare_dynamic(snapshot, controller.limits, monitor)
+    _, segments, _, _ = route
+    result = reset_plan.preview_segments(segments, reset_plan.orientation)
+    result.update(mode="dynamic", start=asdict(snapshot), route_validated=True)
+    return result, (snapshot, route)
+
+
+def grip_outcome(sample, grip_sent, grip_sent_ns):
+    if not gripper_fresh(sample, time.monotonic_ns()):
+        return None, None
+    registers = sample["registers"]
+    actual = registers["gPO"]
+    if (sample["host_observed_monotonic_ns"] < grip_sent_ns or registers["gGTO"] != 1
+            or registers["gPR"] != grip_sent):
+        return None, actual
+    if registers["gOBJ"] == 2 and actual <= grip_sent:
+        return "closing_contact", actual
+    if registers["gOBJ"] == 3 and abs(actual - grip_sent) <= ROBOTIQ_POSITION_TOLERANCE:
+        return "at_target", actual
+    return ("opening_contact" if registers["gOBJ"] == 1 else None), actual
+
+
+def validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
+                        robotiq_output_type, reset_plan, reset_output_type, policy_hz):
     if preview_adapter is not None and not state_only:
         raise ValueError("action preview requires state-only mode")
     if execute_xyz and (not state_only or preview_adapter is None):
@@ -909,10 +1078,20 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         raise ValueError("episode reset requires a Policy execution mode and Robotiq input and output")
     if not 4 <= policy_hz <= 20:
         raise ValueError("policy_hz must be between 4 and 20")
+    return execution_mode(state_only, preview_adapter is not None, execute_xyz, execute_task)
+
+
+def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
+                   state_only=True, robotiq_message_type=None, preview_adapter=None, execute_xyz=False,
+                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None):
+    check_names(ros)
+    execute_task = robotiq_output_type is not None
+    mode = validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
+                               robotiq_output_type, reset_plan, reset_output_type, policy_hz)
+    print(json.dumps(configuration_summary(limits, mode.value), allow_nan=False), file=sys.stderr, flush=True)
     task_period_ns = round(1e9 / policy_hz)
     policy_task = preview_adapter.policy_task if execute_task else None
-    max_increment_m = (limits.task_target_speed_m_s * task_period_ns / 1e9
-                       if policy_task == PUSH_TASK else None)
+    max_increment_m = limits.push_increment_m(task_period_ns) if policy_task == PUSH_TASK else None
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
     reset_requested = threading.Event() if reset_plan is not None else None
@@ -923,9 +1102,10 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     resources = []
     controller = None
     xyz_channel = xyz_candidate = xyz_request = None
-    arm_sequence = last_xyz_message_ns = last_arm_command_ns = 0
+    progress = TaskProgress(task_period_ns, max(task_period_ns, GRIPPER_PERIOD_NS) + int(POLL_S * 1e9))
+    arm_sequence = 0
     task_settings = grip_pending = grip_sent = None
-    task_remaining = next_task_ns = grip_sent_ns = 0
+    grip_sent_ns = 0
 
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
@@ -961,23 +1141,63 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
         return interrupted() or preview_sub.get_num_connections() != 1
 
+    def handle_action(task_active, now):
+        nonlocal last_preview_sequence, xyz_candidate, xyz_request, grip_pending
+        try:
+            request = decode(pending.popleft())
+            if not isinstance(request, ActionPreview):
+                raise ValueError("expected an action_preview message")
+        except (ValueError, RecursionError, OverflowError) as exc:
+            if policy_task == REACH_TASK and controller.diagnostics.open:
+                controller.diagnostics.action_events["invalid_action"] += 1
+                controller.diagnostics.event("ERROR", "invalid_action")
+            ros.logwarn(f"Panda preview: {exc}")
+            return None
+        if not request.execute_xyz:
+            reply, last_preview_sequence = preview_action(
+                controller, preview_adapter, request, recent, last_preview_sequence,
+            )
+            return reply
+        if execute_xyz and not execute_task and request == xyz_request:
+            progress.last_message_ns = time.monotonic_ns()
+            return None
+        if execute_task and request.task:
+            if not task_active or not progress.remaining:
+                return None
+            skipped = request.state_sequence <= controller.last_command_sequence
+            if policy_task == REACH_TASK:
+                controller.diagnostics.skipped(now, skipped)
+            if skipped:
+                return None
+        if not execute_xyz or request.task != execute_task:
+            return None
+
+        reply, candidate = submit_xyz_action(
+            controller, xyz_adapter, request, recent, arm_sequence, xyz_interrupted,
+            max_increment_m=max_increment_m, finish_task=execute_task and progress.remaining == 1,
+        )
+        if candidate is None:
+            if execute_task and reply["rejection_reason"] != "expired_or_unknown_xyz_state":
+                controller.stop("task_action_rejected")
+                if xyz_adapter.policy_task == REACH_TASK:
+                    controller.log.warning("Reach action refused: %s", json.dumps(reply, allow_nan=False))
+        elif execute_task:
+            submitted_ns = time.monotonic_ns()
+            interval, arm_interval = progress.accept(submitted_ns, reply["arm_submitted"])
+            xyz_adapter.accept(candidate)
+            grip_pending = candidate.candidate_robotiq_rpr
+            reply.update(task_steps_remaining=progress.remaining,
+                         target_robotiq_rpr=grip_pending, policy_hz=policy_hz,
+                         action_update_hz=1e9 / interval if interval else None,
+                         arm_submission_hz=1e9 / arm_interval if arm_interval else None)
+        else:
+            xyz_candidate = candidate
+            xyz_request, progress.last_message_ns = request, time.monotonic_ns()
+        return reply
+
     def grip_health(now):
         return (gripper_fresh(controller.gripper_sample, now)
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
-
-    def grip_outcome(sample):
-        if not gripper_fresh(sample, time.monotonic_ns()):
-            return None, None
-        registers = sample["registers"]
-        actual = registers["gPO"]
-        if (sample["host_observed_monotonic_ns"] < grip_sent_ns or registers["gGTO"] != 1
-                or registers["gPR"] != grip_sent):
-            return None, actual
-        if registers["gOBJ"] == 2 and actual <= grip_sent:
-            return "closing_contact", actual
-        if registers["gOBJ"] == 3 and abs(actual - grip_sent) <= ROBOTIQ_POSITION_TOLERANCE:
-            return "at_target", actual
-        return ("opening_contact" if registers["gOBJ"] == 1 else None), actual
 
     def stop_gripper():
         nonlocal grip_pending, grip_sent
@@ -985,7 +1205,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         if grip_sent is None:
             return None, None
         position, sample = grip_sent, controller.gripper_sample
-        status, actual = grip_outcome(sample)
+        status, actual = grip_outcome(sample, grip_sent, grip_sent_ns)
         grip_sent = None
         if status in ("at_target", "closing_contact"):
             return status, actual
@@ -1027,36 +1247,9 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             if (controller.status not in ("disarmed", "stopped") or controller.fault_reason is not None
                     or arm.is_set() or task_settings is not None or interrupted()):
                 raise ValueError("reset preview requires an idle controller with no active policy authorization")
-            if interactive:
-                deadline = time.monotonic_ns() + int(STOP_WAIT_S * 1e9)
-                commanded, orientation = wait_for_reset_settling(controller, reset_plan, read, deadline, reset_gripper_idle)
-            else:
-                issue = controller._admission_issue()
-                if issue is None:
-                    issue = stationary_issue(controller.sample.joint_velocities_rad_s)
-                if issue is not None:
-                    raise ValueError(issue)
-                commanded, orientation = planner_start(controller.raw, controller.sample)
-            prepared = None
-            if reset_plan.dynamic is None:
-                result = reset_plan.preview(controller.sample.ee_position_base_m, commanded, orientation, limits)
-                if interactive:
-                    result.update(mode="fixed", route_validated=False)
-            else:
-                if not reset_gripper_idle():
-                    raise ValueError("dynamic reset preview requires a stationary Robotiq")
-                snapshot = reset_state(controller, commanded, orientation)
-
-                def monitor():
-                    read()
-                    if settled_reset_pose(controller, reset_plan) is None or not reset_gripper_idle():
-                        raise RuntimeError("robot moved during reset preview")
-
-                route = reset_plan.prepare_dynamic(snapshot, limits, monitor)
-                _, segments, _, _ = route
-                result = reset_plan.preview_segments(segments, reset_plan.orientation)
-                result.update(mode="dynamic", start=asdict(snapshot), route_validated=True)
-                prepared = (snapshot, route)
+            result, prepared = prepare_reset_preview(
+                controller, reset_plan, interactive, read, reset_gripper_idle,
+            )
             if interactive:
                 token = uuid.uuid4().hex
                 prepared_reset = (address, token.encode("ascii"), prepared)
@@ -1119,7 +1312,18 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 xyz_candidate = None
             publishers[-1].publish(encode(result))
 
-        controller = Controller(sdk, robot, limits, publish_result, stop_gripper=stop_gripper if execute_task else None)
+        controller = Controller(sdk, robot, limits, publish_result, mode=mode,
+                                stop_gripper=stop_gripper if execute_task else None)
+
+        if policy_task == REACH_TASK:
+            diag = controller.diagnostics
+            diag.period_ns = task_period_ns
+            try:
+                diag.events = EventLog(controller.log)
+                resources.append(diag.events.close)
+                diag.event("INFO", "controller_started", controller_session_id=controller.session_id)
+            except Exception:
+                diag.events = None
 
         def request_arm(_):
             if controller.status != "disarmed" or interrupted():
@@ -1189,7 +1393,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 publish_reset_state(controller.state())
                 controller.stop()  # Finish the active policy under its original session.
                 task_settings = grip_pending = grip_sent = xyz_request = xyz_candidate = None
-                task_remaining = next_task_ns = 0
+                progress.remaining = progress.next_ns = 0
                 recent.clear()
                 preview_adapter.reset()
                 xyz_adapter.reset()
@@ -1212,26 +1416,27 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         pending.clear()
                         poll_xyz_access(xyz_channel, None, stop)
                         state_pub.publish(encode(controller.state()))
-                    if address:
-                        send_reset_preview(xyz_channel, address, reply)
                 else:
                     ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
-                    if address:
-                        send_reset_preview(xyz_channel, address, {"error": controller.fault_reason})
+                    reply = {"error": controller.fault_reason}
+                if address:
+                    send_reset_preview(xyz_channel, address, reply)
                 continue
             controller.read()
             if reset_previews:
                 preview_reset(*reset_previews.popleft())
             if execute_xyz and controller.status == "moving" and (
-                    preview_sub.get_num_connections() != 1
+                    (disconnected := preview_sub.get_num_connections() != 1)
                     or (not controller.finishing_task
-                        and time.monotonic_ns() - last_xyz_message_ns >= XYZ_HEARTBEAT_TIMEOUT_NS)):
+                        and time.monotonic_ns() - progress.last_message_ns >= XYZ_HEARTBEAT_TIMEOUT_NS)):
+                controller.diagnostics.fail("xyz_action_sender_disconnected",
+                                            "sender connection count != 1" if disconnected else "accepted action timeout")
                 controller.stop("xyz_action_sender_disconnected")
             now = time.monotonic_ns()
             if task_settings is not None and controller.status in ("armed", "moving"):
                 if not grip_health(now):
                     controller.stop("robotiq_feedback_unavailable")
-                elif grip_sent is not None and grip_outcome(controller.gripper_sample)[0] == "opening_contact":
+                elif grip_sent is not None and grip_outcome(controller.gripper_sample, grip_sent, grip_sent_ns)[0] == "opening_contact":
                     controller.stop("robotiq_opening_contact")
             if (not state_only or execute_xyz) and not interrupted():
                 controller.supervise(policy_task=policy_task)
@@ -1249,12 +1454,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                             continue
                         if xyz_interrupted():
                             continue
-                        task_remaining, *task_settings = grant
+                        steps, *task_settings = grant
                         pending.clear()
-                        next_task_ns = grip_sent_ns = last_xyz_message_ns = last_arm_command_ns = 0
+                        progress.authorize(steps)
+                        grip_sent_ns = 0
                         xyz_request = None
                         xyz_adapter.reset()
-                    issue = controller.arm()
+                    issue = controller.arm(policy=preview_adapter.policy_task if execute_xyz else None,
+                                           steps=progress.remaining if execute_task else None)
                     if issue is not None:
                         ros.logwarn(f"Panda arm refused: {issue}")
                         task_settings = None
@@ -1266,7 +1473,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 elif not state_only and pending:
                     publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
                 elif task_settings is not None and controller.status == "moving":
-                    if not task_remaining and now >= next_task_ns and controller.final_idle_confirmed:
+                    if progress.completion_due(now) and controller.final_idle_confirmed:
                         controller.stop(task_finished=True)
                     elif grip_pending is not None and now - grip_sent_ns >= GRIPPER_PERIOD_NS and not xyz_interrupted():
                         if grip_pending != grip_sent:
@@ -1293,63 +1500,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     preview_adapter.reset()
                     if execute_xyz and controller.status == "disarmed":
                         xyz_adapter.reset()
-                if pending and not interrupted() and (not task_active or now >= next_task_ns):
-                    try:
-                        request = decode(pending.popleft())
-                        if not isinstance(request, ActionPreview):
-                            raise ValueError("expected an action_preview message")
-                    except (ValueError, RecursionError, OverflowError) as exc:
-                        ros.logwarn(f"Panda preview: {exc}")
-                    else:
-                        if not request.execute_xyz:
-                            reply, last_preview_sequence = preview_action(
-                                controller, preview_adapter, request, recent, last_preview_sequence,
-                            )
-                        elif execute_xyz and not execute_task and request == xyz_request:
-                            last_xyz_message_ns = time.monotonic_ns()
-                            reply = None
-                        elif (execute_task and request.task and
-                              (not task_active or not task_remaining or request.state_sequence <= controller.last_command_sequence)):
-                            reply = None
-                        elif execute_xyz and request.task == execute_task:
-                            reply, candidate = submit_xyz_action(controller, xyz_adapter, request, recent,
-                                                                 arm_sequence, xyz_interrupted,
-                                                                 max_increment_m=max_increment_m,
-                                                                 finish_task=execute_task and task_remaining == 1)
-                            if candidate is not None:
-                                if execute_task:
-                                    submitted_ns = time.monotonic_ns()
-                                    interval = submitted_ns - last_xyz_message_ns if last_xyz_message_ns else None
-                                    arm_interval = None
-                                    if reply["arm_submitted"]:
-                                        if last_arm_command_ns:
-                                            arm_interval = submitted_ns - last_arm_command_ns
-                                        last_arm_command_ns = submitted_ns
-                                    last_xyz_message_ns = submitted_ns
-                                    task_remaining -= 1
-                                    next_task_ns = submitted_ns + (task_period_ns if task_remaining else
-                                                                   max(task_period_ns, GRIPPER_PERIOD_NS) + int(POLL_S * 1e9))
-                                    xyz_adapter.accept(candidate)
-                                    grip_pending = candidate.candidate_robotiq_rpr
-                                    reply.update(task_steps_remaining=task_remaining,
-                                                 target_robotiq_rpr=grip_pending, policy_hz=policy_hz,
-                                                 action_update_hz=1e9 / interval if interval else None,
-                                                 arm_submission_hz=1e9 / arm_interval if arm_interval else None)
-                                else:
-                                    xyz_candidate = candidate
-                                    xyz_request, last_xyz_message_ns = request, time.monotonic_ns()
-                            elif execute_task and reply["rejection_reason"] != "expired_or_unknown_xyz_state":
-                                controller.stop("task_action_rejected")
-                                if xyz_adapter.policy_task == REACH_TASK:
-                                    controller.log.warning("Reach action refused: %s", json.dumps(reply, allow_nan=False))
-                        else:
-                            reply = None
-                        if reply is not None:
-                            preview_pub.publish(json.dumps(reply, allow_nan=False))
+                if pending and not interrupted() and (not task_active or now >= progress.next_ns):
+                    reply = handle_action(task_active, now)
+                    if reply is not None:
+                        preview_pub.publish(json.dumps(reply, allow_nan=False))
             state_pub.publish(encode(state))
             wait_s = POLL_S
             if task_settings is not None:
-                remaining_s = (next_task_ns - time.monotonic_ns()) / 1e9
+                remaining_s = (progress.next_ns - time.monotonic_ns()) / 1e9
                 if remaining_s > 0:
                     wait_s = max(POLL_S / 2, min(wait_s, remaining_s))
             shutdown.wait(wait_s)
@@ -1674,10 +1832,12 @@ def main(argv=None):
                     raise ValueError(f"Reach requires --policy-hz {preview_adapter.control.policy_hz}")
             if execute_xyz and preview_adapter is None:
                 raise ValueError("Policy execution requires the existing Policy YAML")
-            if execute_xyz and preview_adapter.policy_task == REACH_TASK:
-                limits = Limits.load(args.limits, require_approved_dynamics=True)
+            reach = execute_xyz and preview_adapter.policy_task == REACH_TASK
+            reach_only = (preview_adapter is not None and preview_adapter.policy_task == REACH_TASK
+                          and (execute_task or not execute_xyz) and not args.reset_config)
+            if reach or reach_only or args.reset_config:
+                limits = Limits.load(args.limits, require_approved_dynamics=reach, reach_only=reach_only)
             if args.reset_config:
-                limits = limits or Limits.load(args.limits)
                 reset_plan = ResetPlan.load(Path(args.reset_config), limits)
         robotiq_message_type = robotiq_output_type = None
         serve_feedback = (execute_task or reset_plan is not None

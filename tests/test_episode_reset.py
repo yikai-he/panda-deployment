@@ -8,6 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from position_limits import equal_positions
+
 from scripts import panda_hardware_controller as hardware
 from panda_deployment import episode_reset
 
@@ -17,7 +19,7 @@ def reset_files(tmp_path):
     start = [0.25, 0.125, 0.5]
     limits = tmp_path / "limits.json"
     limits.write_text(json.dumps({
-        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.02,
+        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.02),
         "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
     }))
     config = tmp_path / "reset.json"
@@ -100,7 +102,7 @@ RECORDED_LANDING = (0.661342, -0.0412345, 0.256942)
 def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_tolerance, landed, accepted,
                                          next_step_blocked, home_drift):
     config, data, args = reset_files
-    limits = replace(hardware.Limits.load(Path(args[3])), workspace_min=(0, -0.1, 0), max_step=0.045)
+    limits = replace(hardware.Limits.load(Path(args[3])), workspace_min=(0, -0.1, 0), **equal_positions(0.045))
     home = (RECORDED_TARGET[0], RECORDED_TARGET[1], 0.3018 if next_step_blocked else 0.265)
     data.update(entry_ee_position_base_m=RECORDED_START, return_waypoints_base_m=[RECORDED_TARGET],
                 initial_ee_position_base_m=home)
@@ -223,9 +225,9 @@ def test_dynamic_route_lifts_traverses_and_lowers_from_live_state(dynamic_files,
     assert targets[-1] == tuple(data["initial_ee_position_base_m"])
     assert segments[0]["from_measured_base_m"] == measured
     assert segments[0]["from_commanded_base_m"] == commanded
-    assert segments[0]["commanded_distance_m"] + math.dist(measured, commanded) <= limits.max_step
+    assert segments[0]["commanded_distance_m"] + math.dist(measured, commanded) <= limits.translation_budget_m
     assert len(segments) == len(motion_windows) == len(windows) - 1
-    assert all(segment["commanded_distance_m"] < limits.max_step for segment in segments)
+    assert all(segment["commanded_distance_m"] < limits.translation_budget_m for segment in segments)
     plane = data["clearance_z_base_m"]
     assert (*commanded[:2], plane) in targets and (*targets[-1][:2], plane) in targets
     for segment in segments:

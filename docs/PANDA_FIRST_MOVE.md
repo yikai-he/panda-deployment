@@ -70,7 +70,7 @@ move_args=(--limits configs/local/panda_first_move.json
 运动执行和停止路径。首次诊断入口仍只允许单轴且最多 2 mm。
 
 在 `configs/local/panda_cartesian_move.json` 填写以下现场批准值。位置及欧氏距离均用米。
-请求距离加实测与命令起点的差值必须在 `max_step_m` 内。运行中检查实测 EE、姿态、
+请求距离加实测与命令起点的差值必须在 `position_limits.translation_budget_m` 内。运行中检查实测 EE、姿态、
 速度、接触和故障。工作区约束 EE，整臂扫掠净空由现场确认。默认的合速度预算为 5 mm/s。
 同一文件中的 `approved_dynamics` 也适用于此手动入口。手动入口默认超时 60 秒，可用
 `motion_timeout_s` 指定获批的其他时限。
@@ -80,11 +80,33 @@ move_args=(--limits configs/local/panda_first_move.json
 {
   "workspace_min_base_m": [null, null, null],
   "workspace_max_base_m": [null, null, null],
-  "max_step_m": null,
+  "position_limits": {
+    "initial_displacement_limit_m": null,
+    "motion_displacement_limit_m": null,
+    "translation_budget_m": null,
+    "tracking_error_limit_m": null,
+    "target_error_limit_m": null,
+    "reset_entry_limit_m": null
+  },
   "existing_uniform_torque_threshold_nm": null,
   "existing_uniform_force_threshold_n": null
 }
 ```
+
+### 位置配置迁移
+
+旧的 `max_step_m` 配置键已移除。普通模式必须在工作空间字段的同一层提供 `position_limits`，使用嵌套配置时放在 `safety` 内。表中字段均为以米计的有限正数，示例的 null 是占位符。等值迁移时将原已批准的数值分别填入适用字段，再移除旧键。仅运行 Reach 独立预览或未启用复位的 Reach `action-task` 时，可省略 `translation_budget_m`。提供该字段也不会限制 Reach 连续目标的步长。旧键残留、缺少必填项、未知字段或无效数值都会使位置配置校验失败。不要使用离线合成数值替代现场配置。
+
+| 字段 | 适用判断 |
+|---|---|
+| initial_displacement_limit_m | 授权后的起点漂移，Reach 连续控制以外的初始目标范围 |
+| motion_displacement_limit_m | 非流式运动相对起点的实测位移 |
+| translation_budget_m | 单步等受限模式下，指令至候选的距离加实测与指令间距，复位分段按此值的一半计算 |
+| tracking_error_limit_m | Reach 流式实测 EE 到当前指令 EE 的距离 |
+| target_error_limit_m | 实测 EE 到活动目标的距离 |
+| reset_entry_limit_m | 复位入口容差上限 |
+
+首次单轴诊断可省略整个位置对象，沿用原有 2 mm 上限。显式提供对象时每项仍受该上限约束。动态复位验证器 v1 消息的 `max_step` 仅传递平移预算，保持原通信格式。
 
 从项目根目录执行。以下以已获批的基座 +Z 和 40 mm 请求为例。在提示符输入已核对的
 实测 EE 基座位置，单位为米。

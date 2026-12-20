@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import ROBOT_BASE
+from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
     Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_motion_safety, check_sample_timing, check_state,
     landing_tolerance_m, make_motion, open_robot, orientation_error, plan, planner_start, stop_motion,
@@ -67,7 +68,7 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
             check_sample_timing(sample, previous, limits)
             check_motion_safety(sample, raw, limits, active=True)
             displacement = tuple(p - start for p, start in zip(sample.ee_position_base_m, actual))
-            if math.hypot(*displacement) > limits.max_step:
+            if math.hypot(*displacement) > limits.motion_displacement_limit_m:
                 raise RuntimeError("measured EE displacement exceeded the step limit")
             if orientation_error(sample.ee_quaternion_base_xyzw,
                                  before.ee_quaternion_base_xyzw) > ORIENTATION_TOLERANCE_RAD:
@@ -112,6 +113,8 @@ def main(argv=None, *, first_move=False):
     args = parser.parse_args(argv)
     try:
         limits = Limits.load(args.limits, first_move=first_move)
+        mode = name if args.execute else name + "_preview"
+        print(json.dumps(configuration_summary(limits, mode), allow_nan=False), file=sys.stderr)
         target = plan(args.start_base_m, args.delta_mm, limits)
         if not args.execute:
             print(json.dumps({

@@ -1,0 +1,21 @@
+{
+  "offline_only": true,
+  "seeds": [17, 31, 47, 71, 101],
+  "bias_mm": [0,1,2,3,4,5,6,8,10,12,15,20],
+  "directions": {"X":[1,0,0], "-X":[-1,0,0], "Y":[0,1,0], "-Y":[0,-1,0], "Z":[0,0,1], "-Z":[0,0,-1], "XYZ":[1,1,1]},
+  "amplitudes": [0,0.01,0.02,0.05,0.10,0.12,0.20,0.30,0.50,0.75,1],
+  "direction_step_deg": 5,
+  "steps": 200, "hz": 8, "rates": [8,20],
+  "origin_m": [0.25,0.125,0.5], "raw": {"Push":0.04, "Reach":0.12},
+  "workspace_min_base_m": [0,0,0], "workspace_max_base_m": [1,1,1],
+  "position_limits": {
+    "initial_displacement_limit_m":0.02, "motion_displacement_limit_m":0.02,
+    "translation_budget_m":0.02, "tracking_error_limit_m":0.02,
+    "target_error_limit_m":0.02, "reset_entry_limit_m":0.02
+  },
+  "existing_uniform_torque_threshold_nm":1, "existing_uniform_force_threshold_n":1,
+  "motion_timeout_s":60, "approved_dynamics":{"max_speed_m_s":0.010,"max_acceleration_m_s2":0.025,"max_jerk_m_s3":0.25},
+  "planner_mm_s":9, "accel_mm_s2":20, "noise_sigma_mm":0.06, "window":5,
+  "alert_mm":2, "persistence":3, "innovation_mm":1.5, "growth_mm_s":1.0,
+  "grid_n":101
+}

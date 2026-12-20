@@ -13,7 +13,7 @@ Robot Base 下的绝对 EE 平移。完成后保留连接并回到 `disarmed`。
 由现场负责人交接独占 FCI，核对工作区、整臂扫掠净空和物理停止装置，并确认当前各轴、
 各工况的碰撞阈值可以用本机配置里的两个标量原样重设。连接会构造 `franky.Robot`，
 因此只有完成这项核对后才启动硬件节点。沿用经过批准的手动运动私有 JSON，包含工作区、
-`max_step_m`、扭矩和力阈值。本机模式使用独立的回环 Master，全部运动命令在控制电脑执行。
+[分项位置限制](PANDA_FIRST_MOVE.md#位置配置迁移)、扭矩和力阈值。本机模式使用独立的回环 Master，全部运动命令在控制电脑执行。
 这个隔离用于避免实验室其他 ROS 流量，仍须控制本机进程的访问。
 [私有配置说明](PANDA_FIRST_MOVE.md#手动笛卡尔平移)
 
@@ -228,9 +228,9 @@ read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
 如需先隔离验收传输，可将 `--preview-log "$ACTION_LOG"` 换为 `--preview-action 0.4 0 0 0`。
 预期 `delta_policy_world_m` 为 `[0.002, 0, 0]`，`candidate_robotiq_rpr` 为 `128`。核对
 `candidate_target_base_m`（TCP）、`candidate_ee_target_base_m`（EE）和 `execution_disabled: true`。
-`preview_accepted` 只表示候选结果通过本次预览的工作区及步长检查。重复状态序号、过期状态、
+`preview_accepted` 只表示候选结果通过本次预览的工作区及对应模式的准入检查。重复状态序号、过期状态、
 控制器会话变更和超限都有拒绝原因。有效期使用各端本机单调时钟，控制端最多接受 1 秒内
-采到的关联状态。首步用该状态的实测 TCP 初始化，后续通过预览的步骤累加到上一 TCP 目标。
+采到的关联状态。Reach 每步使用最新实测 TCP。累积目标模式用关联状态初始化，再以此前通过预览的 TCP 目标为基准。
 候选目标依赖未验证的坐标变换和 TCP 偏移，重启 Launch 可从当前实测 TCP 重新开始预览。
 
 在 `state-only` 下显式开启的预览只发布诊断结果，`/arm`、机械臂运动命令和 Robotiq
@@ -410,7 +410,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 
 在现有的 `configs/local/panda_cartesian_move.json` 中填写 `approved_dynamics`。如果文件
 使用了 `safety` 对象，将这一项放进 `safety`，否则放在根对象。只合并这个字段，保留原工作区、
-步长和碰撞设置。下例是计算示例，三个数都须现场批准后才可使用。
+位置监督和碰撞设置。下例是计算示例，三个数都须现场批准后才可使用。
 
 ```json
 {
@@ -431,15 +431,14 @@ Reach Policy 实机执行须提供完整三项，并由现场负责人确认具�
 
 ### Reach 目标提交
 
-Reach 以 8 Hz 用最新实测 TCP 加上每轴 100 mm 乘策略输出，并按训练目标箱裁剪。
-从 TCP 换算到固定姿态的 EE 目标后，直接提交给 Franky 异步规划。控制器检查本地运动授权、
-状态时效、工作空间及最大步长。首个目标须位于以本地授权时的实测 EE 为起点的位移预算内。
-授权、实测和指令位置重合时，由同一个运动段步长检查覆盖该预算。每个目标的步长预算同时计入指令到
-目标的距离和实测到指令的距离，并检查指令段及从实测位置出发的对应位移段。
-目标超出应用层限制时记录拒绝原因，正在运行的任务按现有受监督停止流程结束。
-运行中单独监督实测到指令的 EE 跟踪误差，超过现有 `max_step_m` 时以
-`tracking_error_limit` 停止。实测到目标的距离仍用于原有运动包络检查，实测速度和机器人状态继续受监督。
-EE 工作区和位移段检查只覆盖笛卡尔几何，整臂和工具的扫掠净空由现场验收。
+Reach 在每个 8 Hz 周期用最新实测 TCP 加上策略动作各轴分量乘 100 mm，按训练目标箱裁剪后换算为固定姿态的绝对 EE 目标。Franky 使用批准的动力学参数异步规划。
+
+Reach 的独立预览和 `action-task` 首步、更新及末步均无固定目标步长限制。控制器不再限制授权起点到候选目标的距离，也不再将指令到目标的距离与跟踪误差相加后按平移预算拒绝。诊断中的 `translation_budget_m` 和 `remaining_translation_budget_m` 为 null，`combined_translation_budget_m` 仅保留几何统计。
+
+- 授权后等待首条动作时，`initial_displacement_limit_m` 仍限制实测位置相对授权起点的漂移。
+- 准入时，实测位置 M、指令位置 C、目标 T 和从实测位置投影的终点 M + (T − C) 均须在批准的工作区内。M 与 C 的距离受 `tracking_error_limit_m` 约束。
+- 运行中继续监督跟踪误差和实测位置到活动目标的距离。后者超过 `target_error_limit_m` 仍会触发停止，即使目标刚被接纳。速度、姿态、状态时效、联锁和超时检查保留。任务步数上限 `task_step_limit` 按接纳次数计数。
+- 单次 `action-xyz`、手动运动和复位仍使用各自原有的距离保护。EE 工作区检查只覆盖笛卡尔几何，整臂和工具的扫掠净空由现场验收。
 
 ### 启动与授权
 

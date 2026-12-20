@@ -9,6 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from position_limits import equal_positions
+
 from panda_deployment import franky_motion
 
 START = (0.25, 0.125, 0.5)
@@ -129,11 +131,11 @@ def test_both_segments_must_fit_workspace_and_step_budget(cli, limits):
 def test_legacy_config_keeps_stricter_relevant_limits(cli, tmp_path, limits):
     path = tmp_path / "legacy.json"
     path.write_text(json.dumps(dict(CONFIG, safety=dict(CONFIG, max_speed_m_s=0.004,
-                                                         max_step_m=0.0015),
+                                                         position_limits=equal_positions(0.0015)),
                                     max_acceleration_m_s2=0.05, position_tolerance_m=0.0002)))
     legacy = cli.Limits.load(path, first_move=True)
     assert legacy.max_speed == 0.004
-    assert legacy.max_step == 0.0015
+    assert legacy.translation_budget_m == 0.0015
     assert legacy.preview_tolerance == 0.0002
     assert legacy.dynamics_factors[1:] == limits.dynamics_factors[1:]
 
@@ -141,7 +143,7 @@ def test_legacy_config_keeps_stricter_relevant_limits(cli, tmp_path, limits):
 @pytest.mark.parametrize("nested", [False, True])
 def test_approved_dynamics_use_cartesian_sdk_limits_without_changing_first_move(tmp_path, limits, nested):
     profile = {"max_speed_m_s": 0.02, "max_acceleration_m_s2": 0.05, "max_jerk_m_s3": 0.5}
-    config = dict(CONFIG, max_step_m=0.01)
+    config = dict(CONFIG, position_limits=equal_positions(0.01))
     if nested:
         config["safety"] = dict(config, approved_dynamics=profile)
     else:
@@ -151,7 +153,7 @@ def test_approved_dynamics_use_cartesian_sdk_limits_without_changing_first_move(
 
     hardware = franky_motion.Limits.load(path)
     assert hardware.max_speed == 0.02
-    assert hardware.max_step == 0.01
+    assert hardware.translation_budget_m == 0.01
     assert hardware.task_target_speed_m_s / 8 == pytest.approx(0.02 / (math.sqrt(3) * 8))
     assert hardware.dynamics_factors == pytest.approx(tuple(
         value / (base * math.sqrt(3)) for value, base in zip((0.02, 0.05, 0.5), (0.68, 1.6, 416.0))
@@ -160,12 +162,12 @@ def test_approved_dynamics_use_cartesian_sdk_limits_without_changing_first_move(
     original = franky_motion.Limits.load(path, first_move=True)
     assert original.dynamics_factors == limits.dynamics_factors
     assert original.max_speed == limits.max_speed
-    assert original.max_step == limits.max_step
+    assert original.translation_budget_m == limits.translation_budget_m
 
 
 def test_reach_requires_explicit_approved_dynamics_without_changing_legacy_loader(tmp_path):
     path = tmp_path / "limits.json"
-    path.write_text(json.dumps(dict(CONFIG, max_step_m=0.01)))
+    path.write_text(json.dumps(dict(CONFIG, position_limits=equal_positions(0.01))))
     assert franky_motion.Limits.load(path).max_speed == franky_motion.DEFAULT_SPEED_M_S
     with pytest.raises(ValueError, match="Reach execution requires explicit approved_dynamics"):
         franky_motion.Limits.load(path, require_approved_dynamics=True)
@@ -176,7 +178,7 @@ def test_reach_requires_explicit_approved_dynamics_without_changing_legacy_loade
 }])
 def test_invalid_approved_dynamics_are_rejected(tmp_path, profile):
     path = tmp_path / "limits.json"
-    path.write_text(json.dumps(dict(CONFIG, max_step_m=0.01, approved_dynamics=profile)))
+    path.write_text(json.dumps(dict(CONFIG, position_limits=equal_positions(0.01), approved_dynamics=profile)))
     with pytest.raises(ValueError, match="approved_dynamics|relative factor range"):
         franky_motion.Limits.load(path)
 
@@ -371,11 +373,11 @@ def test_measured_step_limit_stops_even_at_low_speed(cli, limits, sdk):
     robot.stop.assert_called_once()
 
 
-def manual_args(tmp_path, delta, max_step=0.05, **config):
+def manual_args(tmp_path, delta, budget=0.05, **config):
     path = tmp_path / "manual.json"
     values = dict(CONFIG, **config)
-    if max_step is not None:
-        values["max_step_m"] = max_step
+    if budget is not None:
+        values["position_limits"] = equal_positions(budget)
     path.write_text(json.dumps(values))
     return [
         "--limits", str(path), "--start-base-m", *map(str, START),
@@ -398,16 +400,16 @@ def test_manual_cli_previews_a_base_vector_without_connection(cli, tmp_path, mon
     connect.assert_not_called()
 
 
-@pytest.mark.parametrize("delta, max_step, workspace_max", [
+@pytest.mark.parametrize("delta, budget, workspace_max", [
     ((0, 0, 40), None, [1, 1, 1]),
     ((30, 40, 0), 0.049, [1, 1, 1]),
     ((0, 0, 40), 0.05, [1, 1, 0.53]),
     ((0, 0, 0), 0.05, [1, 1, 1]),
 ])
-def test_manual_cli_requires_approved_distance_and_workspace(cli, tmp_path, monkeypatch, delta, max_step, workspace_max):
+def test_manual_cli_requires_approved_distance_and_workspace(cli, tmp_path, monkeypatch, delta, budget, workspace_max):
     connect = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", connect)
-    assert cli.main(manual_args(tmp_path, delta, max_step, workspace_max_base_m=workspace_max)) == 1
+    assert cli.main(manual_args(tmp_path, delta, budget, workspace_max_base_m=workspace_max)) == 1
     connect.assert_not_called()
 
 

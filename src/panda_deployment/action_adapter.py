@@ -51,7 +51,8 @@ class Candidate:
 class ActionAdapter:
     """Track a diagnostic TCP setpoint; previewing a rejected action changes no state."""
 
-    def __init__(self, world_from_base, *, ee_from_tcp=None, policy_task=PUSH_TASK):
+    def __init__(self, world_from_base, *, ee_from_tcp=None, policy_task=PUSH_TASK, diagnostic_goal_world_m=None):
+        self.diagnostic_goal_world_m = diagnostic_goal_world_m
         self.policy_task = policy_task
         self.control = task_control(policy_task)
         self.world_from_base = np.array(world_from_base, dtype=np.float64, copy=True)

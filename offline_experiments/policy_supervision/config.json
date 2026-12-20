@@ -1,0 +1,4 @@
+{"seed":[0,1,2,3,4],"rows":100,"split":"test","horizon":200,"bootstrap":1000,"rng":309,
+ "push":{"artifact":"panda-deployment/artifacts/panda-push-cube-1000448","hz":20,"physics":400,"scale":0.005,"commit":"a43ae012cd56ea77074812ffc78f1474940ef7f5"},
+ "reach":{"artifact":"panda-deployment-github/artifacts/panda-reach-red-cube-1040384","hz":8,"physics":96,"scale":0.1,"commit":null},
+ "bias_mm":[0,1,2,3,5,8,10],"rates":[8,20],"batch":5}

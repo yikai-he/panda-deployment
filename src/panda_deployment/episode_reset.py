@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from .control_protocol import Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
-from .franky_motion import MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error
+from .franky_motion import (
+    MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error, translation_budget_m,
+)
 
 
 VALIDATOR_TIMEOUT_S = 10.0
@@ -91,7 +93,8 @@ class DynamicReset:
         self.check_start(state)
         actual, origin = state.measured_ee_base_m, state.commanded_ee_base_m
         gap = math.dist(actual, origin)
-        if gap >= limits.max_step:
+        budget = translation_budget_m(limits)
+        if gap >= budget:
             raise ValueError("initial EE gap leaves no Cartesian reset step budget")
         # Reserve half each budget for tracking and numerical margin. The live
         # guard still applies the full existing gap-plus-translation check.
@@ -99,13 +102,13 @@ class DynamicReset:
         for end in ((*origin[:2], self.clearance_z), (*home[:2], self.clearance_z), home):
             distance = math.dist(origin, end)
             if not targets and gap and distance:
-                first_step = (limits.max_step - gap) / 2
+                first_step = (budget - gap) / 2
                 if distance > first_step:
                     if first_step < MIN_OBSERVED_M:
                         raise ValueError("initial EE gap leaves no usable Cartesian reset step")
                     origin = tuple(a + (b - a) * first_step / distance for a, b in zip(origin, end))
                     targets.append(origin)
-            count = math.ceil(math.dist(origin, end) / (limits.max_step / 2))
+            count = math.ceil(math.dist(origin, end) / limits.reset_segment_limit_m)
             for index in range(1, count):
                 targets.append(tuple(a + (b - a) * index / count for a, b in zip(origin, end)))
             if count:
@@ -215,7 +218,7 @@ class ResetPlan:
                        landing_tolerance_m=landing_tolerance)
         entry = finite_vector(data["entry_ee_position_base_m"], 3, "reset entry EE position")
         tolerance = finite_number(data["entry_tolerance_m"], "reset entry tolerance")
-        if not 0 < tolerance <= limits.max_step:
+        if not 0 < tolerance <= limits.reset_entry_limit_m:
             raise ValueError("reset entry tolerance must be positive and within the approved step limit")
         waypoints = data["return_waypoints_base_m"]
         if not isinstance(waypoints, list):
@@ -245,7 +248,7 @@ class ResetPlan:
             "home_ee_position_base_m": self.targets[-1], "gripper_after_return": self.gripper_settings,
             "start_region_base_m": asdict(self.dynamic.start),
             "clearance_region_base_m": asdict(self.dynamic.clearance), "clearance_z_base_m": self.dynamic.clearance_z,
-            "limits": asdict(limits), "orientation_tolerance_rad": ORIENTATION_TOLERANCE_RAD,
+            "limits": limits.validator_limits(), "orientation_tolerance_rad": ORIENTATION_TOLERANCE_RAD,
             "commanded_orientation_tolerance_rad": RESET_ORIENTATION_TOLERANCE_RAD,
         }
         windows, motion_windows = validate_route(self.dynamic.validator, request, monitor)

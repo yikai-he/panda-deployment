@@ -1,0 +1,29 @@
+{
+  "offline_only": true,
+  "workspace_min_base_m": [
+    0,
+    0,
+    0
+  ],
+  "workspace_max_base_m": [
+    1,
+    1,
+    1
+  ],
+  "position_limits": {
+    "initial_displacement_limit_m": 0.02,
+    "motion_displacement_limit_m": 0.02,
+    "translation_budget_m": 0.02,
+    "tracking_error_limit_m": 0.02,
+    "target_error_limit_m": 0.02,
+    "reset_entry_limit_m": 0.02
+  },
+  "existing_uniform_torque_threshold_nm": 1,
+  "existing_uniform_force_threshold_n": 1,
+  "motion_timeout_s": 60,
+  "approved_dynamics": {
+    "max_speed_m_s": 0.01,
+    "max_acceleration_m_s2": 0.025,
+    "max_jerk_m_s3": 0.25
+  }
+}

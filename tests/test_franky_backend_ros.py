@@ -16,6 +16,8 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from position_limits import equal_positions
+
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt,
     MotionResult, RobotCommand, RobotState, decode, encode,
@@ -196,7 +198,7 @@ def setup(tmp_path, monkeypatch, request):
         monkeypatch.setattr(hardware, "ARM_WINDOW_NS", param)
     path = tmp_path / "synthetic.json"
     config = {
-        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.02,
+        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.02),
         "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
     }
     reach_task = param == "reach-task"
@@ -518,7 +520,7 @@ def publish_action_request(ros, request):
 def test_preview_only_accepts_matching_policy_task_before_scaling(setup, selected):
     ros, robot, initial = setup
     reach = selected == REACH_TASK
-    action = [0, 0.1 if reach else 0.5, 0, 0]
+    action = [0, 1.0 if reach else 0.5, 0, 0]
     request = ActionPreview(initial.session_id, initial.sequence, uuid.uuid4().hex, action)
     other = PUSH_TASK if selected == REACH_TASK else REACH_TASK
     for label in ((None, other) if selected == REACH_TASK else (other,)):
@@ -530,8 +532,8 @@ def test_preview_only_accepts_matching_policy_task_before_scaling(setup, selecte
     assert preview["candidate_robotiq_rpr"] == 128
     if reach:
         assert preview["policy_hz"] == 8 and not preview["target_rate_limited"]
-        assert preview["delta_policy_world_m"] == pytest.approx([0, 0.01, 0])
-        assert preview["candidate_ee_target_base_m"][0] == pytest.approx(0.26)
+        assert preview["delta_policy_world_m"] == pytest.approx([0, 0.1, 0])
+        assert preview["candidate_ee_target_base_m"][0] == pytest.approx(0.35)
     else:
         assert preview["delta_policy_world_m"] == pytest.approx([0, 0.0025, 0])
     assert not robot.moves and not ros.services
@@ -744,15 +746,18 @@ def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reas
 
 @pytest.mark.parametrize(("measured_x", "command_offset", "target_x", "reason"), [
     (0.25, 0.0, 0.28125, None),
-    (0.25, 0.0, math.nextafter(0.28125, 1.0), "target_step_limit"),
-    (0.26, 0.0, 0.29, "target_step_limit"),
-    (0.25, -0.005, 0.279, "initial EE gap plus requested translation exceeds the step limit"),
+    (0.25, 0.0, float(np.nextafter(0.28125, 1.0)), None),
+    (0.26, 0.0, 0.29, None),
+    (0.25, -0.005, 0.279, None),
+    (0.25, 0.0, 0.35, None),
+    (0.25, 0.0, 1.01, "target_outside_workspace"),
+    (0.25, -0.02, .99, "measured or commanded segment is outside the approved workspace"),
 ])
-def test_reach_first_target_preserves_authorization_and_segment_budgets(
+def test_reach_first_target_checks_workspace_without_distance_budget(
         tmp_path, measured_x, command_offset, target_x, reason):
     config = tmp_path / "synthetic_limits.json"
     config.write_text(json.dumps({
-        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.03125,
+        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.03125),
         "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
         "approved_dynamics": {"max_speed_m_s": 0.010, "max_acceleration_m_s2": 0.025, "max_jerk_m_s3": 0.25},
     }))
@@ -784,7 +789,7 @@ def test_reach_first_target_preserves_authorization_and_segment_budgets(
     ("reach-task", "reach_local_stop"), ("reach-task", "reach_stale"),
     ("reach-task", "reach_contact"), ("reach-task", "reach_speed"), ("reach-task", "reach_tracking_gap"),
     ("reach-task", "reach_projected_segment"),
-    ("reach-task", "target_step_limit"), ("reach-task", "target_outside_workspace"),
+    ("reach-task", "reach_far_target"), ("reach-task", "target_outside_workspace"),
     ("reach-task", "final_hold"), ("reach-task", "final_reflex"),
 ], indirect=["setup"])
 def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch, caplog):
@@ -838,7 +843,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
         armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
                                       and state.measurement.joint_velocities_rad_s[2] == 0.006))
-        reach = end.startswith("reach_") or end in ("target_step_limit", "target_outside_workspace",
+        reach = end.startswith("reach_") or end in ("reach_far_target", "target_outside_workspace",
                                                      "final_hold", "final_reflex")
         first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 0.08 if reach else 1, 0, 0],
                               execute_xyz=True, task=True, policy_task=REACH_TASK if reach else None)
@@ -870,7 +875,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
                                       and state.measurement.robot_mode == "Move"))
         next_action = {
             "final_hold": [0, 0.08, 0, 1],
-            "target_step_limit": [0, -0.25, 0, 1],
+            "reach_far_target": [0, -0.25, 0, 1],
             "target_outside_workspace": [0, 0.15, 0, 1],
             "reach_projected_segment": [0, 0.09, 0, 1],
         }.get(end, [0.04, -0.05, 0, 1] if reach else [0, 1, 0, 1])
@@ -886,7 +891,14 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
             assert "cartesian_motion_generator_joint_acceleration_discontinuity" in caplog.text
             wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
             return
-        if end in ("target_step_limit", "target_outside_workspace", "reach_projected_segment"):
+        if end == "reach_far_target":
+            assert receipt["accepted"] and receipt["arm_submitted"]
+            assert receipt["target_ee_position_base_m"][0] == pytest.approx(.225)
+            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
+            assert result.status == "failed" and result.reason == "motion_supervision_failed"
+            assert len(robot.moves) == 2 and robot.stops == 1
+            return
+        if end in ("target_outside_workspace", "reach_projected_segment"):
             reason = ("measured or commanded segment is outside the approved workspace"
                       if end == "reach_projected_segment" else end)
             assert not receipt["accepted"] and not receipt["arm_submitted"] and receipt["rejection_reason"] == reason
@@ -1476,7 +1488,7 @@ def test_reach_execution_requires_explicit_dynamics_before_opening_robot(tmp_pat
     preview = Path(hardware.__file__).resolve().parents[1] / "configs/policy_reach_cube_ros_smoke.yaml"
     limits = tmp_path / "legacy.json"
     limits.write_text(json.dumps({
-        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "max_step_m": 0.02,
+        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.02),
         "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
     }))
     connect = Mock()

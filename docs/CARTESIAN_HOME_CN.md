@@ -17,7 +17,7 @@
 
 默认范围为 Home 各轴 ±20 mm。候选位置容差 1 mm 和姿态容差 0.002 rad 覆盖本次静止样本的最大误差 0.6543 mm 和 0.0015718 rad。候选实测角速度上限 0.016 rad/s 取自姿态容差除以 125 ms，仅为工程假设，未验证动态噪声、制动或旋转复位可行性。角速度检查用于启动和独立复位，不改变 Franky 规划参数。
 
-执行内置复位前需现场核验上述数值、工具及路线，使用 `--home-review` 提供该审核记录标识。离线预览无需审核记录。程序只检查非空，不能核实审核内容。不要沿用关节复位记录。
+独立复位已移除 `--home-review` 和二次输入。旧 JSON 中的 `route_review` 字段仅为兼容而忽略。内置 MA20 无需额外 JSON。
 
 ## 兼容已有独立配置
 
@@ -25,11 +25,10 @@
 
 | 字段 | 含义 |
 |---|---|
-| route_review | 该直接运动的现场审核记录标识。审核需覆盖允许的起点和关节构型、旋转时整臂与工具扫掠、实际负载、线缆、桌面、障碍物及停止余量 |
 | workspace_min_base_m / workspace_max_base_m | 复位专用 Robot Base 坐标边界，按 XYZ 填写，单位 m。Home 必须严格位于内部 |
 | max_angular_speed_rad_s | 实测 EE 角速度模长上限，单位 rad/s |
 | home_tolerance_m | 实测和指令位置到位容差，不大于现场跟踪误差上限 |
-| home_tolerance_rad | 实测和指令姿态到位容差，最大 1°。也用于确认前后姿态及各关节角变化复核 |
+| home_tolerance_rad | 实测和指令姿态到位容差，最大 1°。也用于检查起点采样期间姿态及各关节角的变化 |
 
 ```bash
 ARGS=(--cartesian-home --config configs/local/cartesian_home.json --limits configs/local/panda_cartesian_move.json)
@@ -40,8 +39,8 @@ ARGS=(--cartesian-home --config configs/local/cartesian_home.json --limits confi
 
 ## 现场执行条件
 
-该功能只适用于已审核的单次直接运动。它不具备绕障规划、扫掠碰撞验证或自动核实审核记录的能力。route_checked 始终为 false。若直接运动途经障碍物，或起点、工具、负载、夹爪状态和已审核条件不符，请勿运行。此前的关节 Home 路线记录不适用。
+这是一次近 Home 的直接返回。启动前停止其他 FCI 客户端，确保人员远离运动区域、工具负载和碰撞设置正确、整臂和线缆有足够净空、现场停止装置可用。Franky 在线生成轨迹，程序没有整臂避障或路径预验证功能，`route_checked` 始终为 false。
 
-确认 FCI 独占、现场停止装置可用、人员远离运动区域、工具负载和碰撞设置正确后，执行模式需要本地 PANDA_ROBOT_ADDRESS、交互式终端以及 --execute 和 --confirm-fci-and-collision-settings。连接时会应用碰撞设置。核对实时预览中的起点、姿态、关节角和转动量，直接回车取消。输入 cartesian-home 表示授权一次运动，程序会先复查起点。
+在本地交互终端设置 PANDA_ROBOT_ADDRESS。仅在确定要运动时同时使用 `--execute-direct` 和 `--confirm-fci-and-collision-settings`。旧 `--execute` 会被拒绝。连接时会应用碰撞设置。输出 `start_state` 后不等待输入，自动复查静止起点。实测与指令姿态各自相对 Home 的偏差必须在 1° 以内，避免直接发起大角度转动。
 
 一次绝对 CartesianMotion 异步提交，脚本持续监督直至 SDK 结束且两次新鲜静止样本均到位。已到位时跳过。若出现指令与实测姿态不一致，不会使用其他状态字段代替指令姿态。若出现反射、异常运动或 STOP UNCONFIRMED，按现场停止流程处置，不要自动重试。Python 轮询不能替代硬件保护或保证硬实时停止。

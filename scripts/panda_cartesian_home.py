@@ -15,18 +15,18 @@ from panda_deployment.franky_sdk import check_sdk
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, prog="panda_reset --cartesian-home")
-    parser.add_argument("--home-review", help="site review reference for built-in MA20")
-    parser.add_argument("--config", type=Path, help="reviewed Cartesian Home workspace JSON")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
+    parser.add_argument("--config", type=Path, help="optional Cartesian Home workspace JSON")
     parser.add_argument("--limits", type=Path, help="site hardware limits JSON")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
-    mode.add_argument("--execute", action="store_true", help="connect to FCI and require live confirmation")
+    mode.add_argument("--execute-direct", dest="execute", action="store_true",
+                      help="move once after automatic checks, without another prompt")
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved collision thresholds and tool setup verified")
     args = parser.parse_args(argv)
-    if (args.config or args.execute or args.home_review) and not args.limits:
+    if (args.config or args.execute) and not args.limits:
         parser.error("provide --limits")
     if args.check_sdk and not args.limits:
         parser.error("--check-sdk requires --limits")
@@ -41,8 +41,8 @@ def main(argv=None):
                        measured_ee_speed_limit_m_s=limits.max_speed, timeout_s=limits.timeout,
                        tracking_error_limit_m=limits.tracking_error_limit_m,
                        torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold)
-    if args.config or args.home_review or (args.limits and not args.check_sdk):
-        route = CartesianRoute.resolve(limits, args.config, args.home_review, preview=not args.execute)
+    if args.config or (args.limits and not args.check_sdk):
+        route = CartesianRoute.resolve(limits, args.config)
         preview["route"] = asdict(route)
     if args.execute or args.check_sdk:
         if not check_sdk()["matches_target_python_abi_and_versions"]:
@@ -64,10 +64,6 @@ def main(argv=None):
     if (Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock").exists():
         raise RuntimeError("controller socket exists; verify exclusive ownership before connecting")
 
-    def confirm():
-        return input("Verify the live start, full arm/tool sweep, secured gripper and site stop. "
-                     "Type cartesian-home to move: ").strip() == "cartesian-home"
-
     def emit(event, **details):
         print(json.dumps(dict(event=event, **details), allow_nan=False), flush=True)
 
@@ -76,7 +72,7 @@ def main(argv=None):
 
     signal.signal(signal.SIGTERM, interrupt)
     sdk, robot = open_robot(limits, address)
-    run_home(sdk, robot, limits, route, confirm, emit)
+    run_home(sdk, robot, limits, route, emit)
     return 0
 
 

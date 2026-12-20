@@ -37,21 +37,16 @@ MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, h
 
 @dataclass(frozen=True)
 class CartesianRoute(HomePoseLimits):
-    route_review: str
     workspace_min_base_m: tuple
     workspace_max_base_m: tuple
 
     @classmethod
-    def resolve(cls, limits, path=None, review=None, *, preview=False):
+    def resolve(cls, limits, path=None):
         """Use a fixed MA20 profile unless an explicit legacy route was selected."""
         if path:
-            if review:
-                raise ValueError("choose either an explicit Home config or the built-in MA20 review")
-            return cls.load(path, limits, preview=preview)
-        route = cls(route_review=(review or "").strip(), workspace_min_base_m=(.415, -.058, .129),
+            return cls.load(path, limits)
+        route = cls(workspace_min_base_m=(.415, -.058, .129),
                     workspace_max_base_m=(.455, -.018, .169), **asdict(MA_START))
-        if not preview and not route.route_review:
-            raise ValueError("built-in MA20 requires --home-review with the site review reference")
         if route.home_tolerance_m > limits.tracking_error_limit_m:
             raise ValueError("MA20 Home tolerance exceeds tracking error limit")
         if not all(limits.contains(point) for point in (route.workspace_min_base_m, route.workspace_max_base_m)):
@@ -59,26 +54,23 @@ class CartesianRoute(HomePoseLimits):
         return route
 
     @classmethod
-    def load(cls, path, limits, *, preview=False):
+    def load(cls, path, limits):
         data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.pop("route_review", None)  # Legacy metadata has no effect on motion.
         if not isinstance(data, dict) or set(data) != {field.name for field in fields(cls)}:
             raise ValueError("expected exactly the fields of cartesian_home.example.json")
-        ref = data["route_review"]
-        if preview and ref is None:
-            ref = ""
-        if not isinstance(ref, str) or (not preview and not ref.strip()):
-            raise ValueError("Cartesian Home requires a site route review")
         lo = finite_vector(data["workspace_min_base_m"], 3, "workspace_min_base_m")
         hi = finite_vector(data["workspace_max_base_m"], 3, "workspace_max_base_m")
         if not all(a < x < b for a, x, b in zip(lo, HOME, hi)):
-            raise ValueError("old MA Home must be inside the reviewed Cartesian workspace")
+            raise ValueError("old MA Home must be inside the Cartesian workspace")
         speed = finite_number(data["max_angular_speed_rad_s"], "max_angular_speed_rad_s")
         pos = finite_number(data["home_tolerance_m"], "home_tolerance_m")
         angle = finite_number(data["home_tolerance_rad"], "home_tolerance_rad")
         if not (speed > 0 and 0 < pos <= limits.tracking_error_limit_m
                 and 0 < angle <= ORIENTATION_TOLERANCE_RAD):
             raise ValueError("invalid angular speed or Home tolerances")
-        return cls(speed, pos, angle, ref, lo, hi)
+        return cls(speed, pos, angle, lo, hi)
 
     def home_limits(self, limits):
         return replace(limits, workspace_min=self.workspace_min_base_m, workspace_max=self.workspace_max_base_m)
@@ -111,9 +103,7 @@ def check_pose(sample, raw, limits, pose_limits: HomePoseLimits):
     return command, orientation
 
 
-def run_home(sdk, robot, limits, route, confirm, emit):
-    if not route.route_review.strip():
-        raise ValueError("Cartesian Home requires a site route review")
+def run_home(sdk, robot, limits, route, emit):
     limits = route.home_limits(limits)
     raw = None
 
@@ -132,8 +122,10 @@ def run_home(sdk, robot, limits, route, confirm, emit):
             raise RuntimeError("Cartesian planner is not at rest")
         return sample, command, orientation
 
-    def stationary_pair():
-        first, _, _ = snapshot()
+    def stationary_pair(previous=None):
+        if previous is not None:
+            time.sleep(POLL_S)
+        first, _, _ = snapshot(previous)
         time.sleep(POLL_S)
         return snapshot(first)
 
@@ -141,23 +133,23 @@ def run_home(sdk, robot, limits, route, confirm, emit):
     if not robot.poll_motion():
         raise RuntimeError("another motion is active")
     start, cmd, quat = stationary_pair()
-    emit("preview", ee_base_m=start.ee_position_base_m, measured_xyzw=start.ee_quaternion_base_xyzw,
+    emit("start_state", ee_base_m=start.ee_position_base_m, measured_xyzw=start.ee_quaternion_base_xyzw,
          commanded_base_m=cmd, commanded_xyzw=quat, q_rad=start.joint_positions_rad,
          distance_m=math.dist(start.ee_position_base_m, HOME),
          rotation_deg=math.degrees(orientation_error(start.ee_quaternion_base_xyzw, XYZW)))
     if route.at_home(start, cmd, quat):
         emit("already_home")
         return
-    if not confirm():
-        emit("cancelled")
-        return
-    before, current, rotation = stationary_pair()
+    before, current, rotation = stationary_pair(start)
+    # Direct local return must not initiate a large wrist reorientation.
+    if max(orientation_error(q, XYZW) for q in (before.ee_quaternion_base_xyzw, rotation)) > ORIENTATION_TOLERANCE_RAD:
+        raise RuntimeError("direct Cartesian Home requires start orientation within 1 degree of Home")
     if (math.dist(before.ee_position_base_m, start.ee_position_base_m) > limits.preview_tolerance
             or math.dist(current, cmd) > limits.preview_tolerance
             or orientation_error(before.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw) > route.home_tolerance_rad
             or orientation_error(rotation, quat) > route.home_tolerance_rad
             or max(abs(a-b) for a, b in zip(before.joint_positions_rad, start.joint_positions_rad)) > route.home_tolerance_rad):
-        raise RuntimeError("robot moved after preview")
+        raise RuntimeError("robot moved during start checks")
     if not robot.poll_motion():
         raise RuntimeError("motion active before submission")
     check_sample_timing(before, None, limits)

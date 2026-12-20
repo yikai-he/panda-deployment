@@ -26,7 +26,7 @@ def rig(tmp_path, monkeypatch):
     site.write_text(json.dumps(model))
     limits = Limits.load(site, require_approved_dynamics=True)
     config = tmp_path / "home.json"
-    data = dict(route_review="synthetic", workspace_min_base_m=[.2, -.5, .1],
+    data = dict(workspace_min_base_m=[.2, -.5, .1],
                 workspace_max_base_m=[.8, .5, .5], max_angular_speed_rad_s=1.,
                 home_tolerance_m=.00005, home_tolerance_rad=.001)
     config.write_text(json.dumps(data))
@@ -39,10 +39,10 @@ def rig(tmp_path, monkeypatch):
     robot.join_motion.return_value = True
     events = []
 
-    def run(states, approve=True):
+    def run(states):
         frames = iter(states)
         type(robot).state = property(lambda _: next(frames))
-        home.run_home(sdk, robot, limits, route, lambda: approve, lambda e, **kw: events.append(e))
+        home.run_home(sdk, robot, limits, route, lambda e, **kw: events.append(e))
 
     return SimpleNamespace(**locals())
 
@@ -69,12 +69,12 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
     monkeypatch.setattr(cli, "open_robot", backend)
     args = ["--config", str(rig.config), "--limits", str(rig.site)]
     assert cli.main(args) == 0
-    assert json.loads(capsys.readouterr().out)["route"]["route_review"] == "synthetic"
+    assert "route_review" not in json.loads(capsys.readouterr().out)["route"]
     with pytest.raises(SystemExit):
-        cli.main(args + ["--execute"])
+        cli.main(args + ["--execute-direct"])
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
     with pytest.raises(SystemExit):
-        cli.main(args + ["--execute", "--confirm-fci-and-collision-settings"])
+        cli.main(args + ["--execute-direct", "--confirm-fci-and-collision-settings"])
     monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
     monkeypatch.setitem(cli.sys.modules, "franky", rig.sdk)
     rig.sdk.RobotState = SimpleNamespace()
@@ -86,7 +86,7 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
     backend.assert_not_called()
 
 
-@pytest.mark.parametrize("changes", [dict(route_review=" "), dict(workspace_min_base_m=[.2, -.5, .2]),
+@pytest.mark.parametrize("changes", [dict(workspace_min_base_m=[.2, -.5, .2]),
     dict(max_angular_speed_rad_s=0), dict(home_tolerance_m=float("nan")), dict(home_tolerance_rad=True),
     dict(target=[0,0,0]), dict(offline_only=True)])
 def test_bad_configuration(rig, changes):
@@ -98,7 +98,7 @@ def test_bad_configuration(rig, changes):
 @pytest.mark.parametrize("dx,angle", [(0,.01), (.00015,0), (.00015,.01)])
 def test_absolute_pose(rig, dx, angle):
     rig.run([frame(i, angle, dx) for i in range(4)] + [frame(i,0) for i in range(4,7)])
-    assert rig.events == ["preview", "completed"]
+    assert rig.events == ["start_state", "completed"]
     assert not rig.limits.contains(home.HOME)
     rig.sdk.Affine.assert_called_once_with(translation=(.435,-.038,.149), quaternion=(0,0,0,1))
     rig.sdk.CartesianMotion.assert_called_once_with(rig.sdk.Affine.return_value, "absolute",
@@ -110,10 +110,15 @@ def test_absolute_pose(rig, dx, angle):
     rig.robot.recover_from_errors.assert_not_called()
 
 
-@pytest.mark.parametrize("angle,event", [(0,"already_home"), (.1,"cancelled")])
-def test_skip(rig, angle, event):
-    rig.run([frame(i,angle) for i in range(2)], False)
-    assert rig.events[-1] == event
+def test_skip(rig):
+    rig.run([frame(i,0) for i in range(2)])
+    assert rig.events[-1] == "already_home"
+    rig.robot.move.assert_not_called()
+
+
+def test_no_large_rotation_on_direct_return(rig):
+    with pytest.raises(RuntimeError, match="orientation"):
+        rig.run([frame(i,.1) for i in range(4)])
     rig.robot.move.assert_not_called()
 
 
@@ -126,9 +131,9 @@ def test_bad_start(rig, bad):
     rig.robot.move.assert_not_called()
 
 
-def test_after_preview(rig):
+def test_start_change(rig):
     with pytest.raises(RuntimeError, match="moved"):
-        rig.run(before()[:2] + [frame(i, .02) for i in (2,3)])
+        rig.run(before()[:2] + [frame(i, .015) for i in (2,3)])
     rig.robot.move.assert_not_called()
 
 
@@ -167,9 +172,9 @@ def test_ma20_without_json(rig, capsys):
     rig.site.write_text(json.dumps(model))
     assert cli.main(["--limits", str(rig.site)]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["execution_disabled"] and not data["route"]["route_review"]
+    assert data["execution_disabled"] and "route_review" not in data["route"]
     limits = Limits.load(rig.site, require_approved_dynamics=True)
-    route = home.CartesianRoute.resolve(limits, review="synthetic")
+    route = home.CartesianRoute.resolve(limits)
     assert route.max_angular_speed_rad_s == .016
     sample = SimpleNamespace(ee_position_base_m=(.43460139, -.03787025, .14851935),
                              ee_quaternion_base_xyzw=(math.sin(.0015718/2), 0, 0, math.cos(.0015718/2)))
@@ -177,27 +182,50 @@ def test_ma20_without_json(rig, capsys):
     assert not route.at_home(sample, (.437, -.038, .149), home.XYZW)
     assert not route.at_home(sample, home.HOME, (math.sin(.002), 0, 0, math.cos(.002)))
     with pytest.raises(ValueError, match="tracking"):
-        home.CartesianRoute.resolve(replace(limits, tracking_error_limit_m=.0005), review="synthetic")
+        home.CartesianRoute.resolve(replace(limits, tracking_error_limit_m=.0005))
     with pytest.raises(ValueError, match="workspace"):
-        home.CartesianRoute.resolve(rig.limits, review="synthetic")
-    with pytest.raises(ValueError, match="either"):
-        home.CartesianRoute.resolve(limits, rig.config, "synthetic")
+        home.CartesianRoute.resolve(rig.limits)
 
 
-def test_ma20_missing_review_blocks_before_sdk(rig, monkeypatch):
+@pytest.mark.parametrize("samples", [1, 25])
+def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samples):
+    model = json.loads(rig.site.read_text())
+    model.update(workspace_min_base_m=[.415, -.058, .129], workspace_max_base_m=[.455, -.018, .169])
+    rig.site.write_text(json.dumps(model))
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
-    sdk = Mock()
-    monkeypatch.setattr(cli, "check_sdk", sdk)
-    with pytest.raises(ValueError, match="home-review"):
-        cli.main(["--limits", str(rig.site), "--execute", "--confirm-fci-and-collision-settings"])
-    sdk.assert_not_called()
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("unexpected prompt"))
+    monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
+    monkeypatch.setitem(cli.sys.modules, "franky", rig.sdk)
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(cli.signal, "signal", Mock())
+    rig.sdk.RobotState = frame(0)
+    start = (.43529446, -.03775815, .14729869)
+    states = [frame(i, 0) for i in range(4 + samples + 2)]
+    for i, state in enumerate(states):
+        u = min(1., max(0., (i - 3) / samples))
+        fraction = (1 - math.cos(math.pi * u)) / 2
+        state.O_T_EE[12:15] = [a + (b-a)*fraction for a, b in zip(start, home.HOME)]
+        if 0 < u < 1:
+            state.robot_mode.name = "Move"
+    rig.robot.poll_motion.side_effect = [True, True] + [False]*(samples-1) + [True, True]
+    frames = iter(states)
+    type(rig.robot).state = property(lambda _: next(frames))
+    backend = Mock(return_value=(rig.sdk, rig.robot))
+    monkeypatch.setattr(cli, "open_robot", backend)
+    args = ["--limits", str(rig.site), "--confirm-fci-and-collision-settings"]
+    with pytest.raises(SystemExit):
+        cli.main(args + ["--execute"])
+    backend.assert_not_called()
+    if samples == 1:
+        with pytest.raises(RuntimeError, match="estimated linear speed exceeded"):
+            cli.main(args + ["--execute-direct"])
+    else:
+        assert cli.main(args + ["--execute-direct"]) == 0
+    rig.robot.move.assert_called_once_with("home", asynchronous=True)
 
 
-def test_preview_only_route_cannot_move(rig):
-    rig.config.write_text(json.dumps(dict(rig.data, route_review=None)))
-    route = home.CartesianRoute.resolve(rig.limits, rig.config, preview=True)
-    with pytest.raises(ValueError, match="review"):
-        home.CartesianRoute.resolve(rig.limits, rig.config)
-    with pytest.raises(ValueError, match="review"):
-        home.run_home(rig.sdk, Mock(), rig.limits, route, Mock(), Mock())
-    rig.sdk.CartesianMotion.assert_not_called()
+def test_legacy_review_metadata_is_optional(rig):
+    for value in (None, "old"):
+        rig.config.write_text(json.dumps(dict(rig.data, route_review=value)))
+        assert home.CartesianRoute.resolve(rig.limits, rig.config) == rig.route

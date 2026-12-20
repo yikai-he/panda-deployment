@@ -23,7 +23,7 @@ PYTHONPATH=../maniskill-parallel-rl/src python scripts/export_cube_policy.py \
 ## 2. Home 与速度配置
 
 - 沿用 MA 的 EE 位置 (435, −38, 149) mm 和单位四元数。固定虚拟 TCP 相对该 EE 偏移 (0, 0, −79.2245) mm，对应 Base (435, −38, 69.7755) mm。几何来自模型，工具安装、负载、外参和现场净空仍需复核。
-- [控制器](../scripts/panda_hardware_controller.py)在新任务执行前检查任务工作区是否包含 Home。当前版本使用内置起点位姿容差与角速度检查，任务工作区取任务 limits。复位路线审核只适用于独立复位。不会自动回位或合并工作区。
+- [控制器](../scripts/panda_hardware_controller.py)在新任务执行前检查任务工作区是否包含 Home。当前版本使用内置起点位姿容差与角速度检查，任务工作区取任务 limits。独立复位使用单独的执行入口。不会自动回位或合并工作区。
 - 新任务要求 action-task 及 Robotiq 反馈。授权与首次提交时复核 F_T_EE、实测和指令位姿、静止条件及夹爪打开状态。流式更新不重复要求回到 Home，不重置速度和加速度。
 - [配置模板](../configs/panda_cartesian_move.example.json)中 approved_dynamics 下的 max_speed_m_s、max_acceleration_m_s2、max_jerk_m_s3 用于规划。新字段 measured_ee_speed_limit_m_s 与 approved_dynamics 同级，独立限制实测 EE 线速度合量。新任务需显式填写。旧文件缺省时维持原实测上限；显式 null、非有限或非正值拒绝。首动模式仍保留原限幅。若不同任务共用一个 limits 文件，新字段也会作用于读取它的其他运动，请分开管理现场文件。
 - 自动迁移不会解决工作区冲突。未填现场审核值的模板不能直接执行。

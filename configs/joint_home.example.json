@@ -1,0 +1,7 @@
+{
+  "route_review": null,
+  "min_q_rad": [null, null, null, null, null, null, null],
+  "max_q_rad": [null, null, null, null, null, null, null],
+  "max_tracking_error_rad": null,
+  "home_tolerance_rad": null
+}

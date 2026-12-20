@@ -1,6 +1,6 @@
 # Reach 现场配置与复位预检
 
-现有 `panda_reset` 使用 Robot Base 下的 EE 笛卡尔路线，支持 fixed 和 dynamic。它不能执行七关节 Home，也不能保证关节构型一致。只验证七关节 Home 时请停在离线检查。
+不带参数的 `panda_reset` 仍使用旧版 EE 笛卡尔路线（fixed 或 dynamic）。固定七关节 Home 使用 `panda_reset --joint-home`，详见[关节复位指南](JOINT_HOME_CN.md)。
 
 ## 两台电脑
 

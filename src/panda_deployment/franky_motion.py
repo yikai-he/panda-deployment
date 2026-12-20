@@ -84,6 +84,9 @@ class ResolvedDynamics:
         norms = (self.velocity_m_s, self.acceleration_m_s2, self.jerk_m_s3)
         return tuple(value / (bound * math.sqrt(3)) for value, bound in zip(norms, self.reference))
 
+    def franky_factor(self, sdk):
+        return sdk.RelativeDynamicsFactor(*self.factors)
+
     @property
     def planner_axis_limits(self):
         """Theoretical v/a/j with unit global factor, including on the legacy path."""
@@ -425,18 +428,19 @@ def cartesian_motion(sdk, target, orientation, dynamics: ResolvedDynamics, *, ho
     # The SDK's Relative mode uses EE axes. The CLI uses Robot Base axes.
     return sdk.CartesianMotion(
         sdk.Affine(translation=target, quaternion=orientation), sdk.ReferenceType.Absolute,
-        relative_dynamics_factor=sdk.RelativeDynamicsFactor(*dynamics.factors),
+        relative_dynamics_factor=dynamics.franky_factor(sdk),
         return_when_finished=not hold,
     )
 
 
-def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2):
+def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False):
     """Return whether the control thread exited and any unexpected SDK error."""
     failure = None
     if smooth:
         submitted = False
         try:
-            robot.move(sdk.CartesianPoseStopMotion(), asynchronous=True)
+            stop = sdk.JointPositionStopMotion() if joint else sdk.CartesianPoseStopMotion()
+            robot.move(stop, asynchronous=True)
             submitted = True
             if robot.join_motion(timeout=STOP_WAIT_S):
                 return True, None
@@ -477,7 +481,7 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2):
             pass
         if joined:
             return True, failure or stop_error or (None if preempted else join_error)
-    print("Panda Cartesian motion: stop was not confirmed; use the site stop procedure", file=sys.stderr)
+    print("Panda motion: stop was not confirmed; use the site stop procedure", file=sys.stderr)
     return False, failure
 
 

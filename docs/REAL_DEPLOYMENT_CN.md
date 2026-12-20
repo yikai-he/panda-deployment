@@ -96,6 +96,7 @@ rostopic hz /panda_hardware/state
 
 1. 在 state-only 终端 Ctrl+C，等待退出。确认所有其他动作发送端已停止，再按[独立运动测试](MOTION_TEST_CN.md)切换到 action-task。无需 4090。
 2. 先两步零平移，再单独授权八步 Base X。每次授权前确认步数、当前起点、夹爪和现场净空。正常末步检查 `stopped / task_step_limit`、`stop_confirmed=true`、`disarmed` 和 Idle。零平移也可能产生修正和夹爪命令。
+   需要观察持续运动和换向时，按[长序列速度测试](MOTION_TEST_CN.md#长序列速度测试)先检查 64 步，再评估 200 步。两档沿用 lab-v3 的动作尺度与现场控制器限制，尚未实机验收。
 3. 若要复位，退出测试与控制器，保留 Master 和夹爪驱动即可。执行[独立 Cartesian Home](CARTESIAN_HOME_CN.md)。复位程序退出后重新启动所需控制器，检查新会话和起点。控制器不会在回合间自动复位。
 
 | 现场实验 | 动作接纳 | 采样峰速 | 接纳时最大跟踪误差 | 停止至 Idle 反馈 |

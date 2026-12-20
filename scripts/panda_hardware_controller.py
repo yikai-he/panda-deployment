@@ -1853,7 +1853,7 @@ def main(argv=None):
     access = modes.add_parser("xyz-access", help="authorize or stop Policy execution locally")
     operation = access.add_mutually_exclusive_group(required=True)
     operation.add_argument("--authorize-xyz", action="store_true", help="confirm site approval for this XYZ trial")
-    operation.add_argument("--authorize-motion-test", type=int, choices=(2, 8),
+    operation.add_argument("--authorize-motion-test", type=int, choices=(2, 8, 64, 200),
                            help=f"authorize one motion test with Robotiq rSP={MOTION_TEST_RSP}, rFR={MOTION_TEST_RFR}")
     operation.add_argument("--authorize-task", type=int, nargs=3, metavar=("STEPS", "SPEED", "FORCE"),
                            help="authorize one bounded 4D task with approved Robotiq byte settings")

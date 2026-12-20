@@ -68,6 +68,55 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-motion-test 8
 ```
 
-两种测试都要核对终端一的 `stop_confirmed=true`、`final_controller_state=disarmed` 和后续实测 Idle。手动停止后的 `stopped` 需要核实现场状态再重启。独立 Home 必须先退出控制器。
+所有测试都要核对终端一的 `stop_confirmed=true`、`final_controller_state=disarmed` 和后续实测 Idle。手动停止后的 `stopped` 需要核实现场状态再重启。独立 Home 必须先退出控制器。
 
 测试日志位于工作目录的 `motion-test-*.jsonl`。state 为实测 EE、速度和关节状态，request 为动作，receipt 为提交时测量与指令 TCP、目标和误差，result 为运动结果。正常结束应为 stopped / task_step_limit。采样峰速与接纳时的跟踪误差只能用于初步诊断，不能覆盖 SDK 阻塞期间的峰值，也无法据此确认满幅动作兼容性。
+
+## 长序列速度测试
+
+用于观察 lab-v3 在持续请求、反向和回程时的速度。控制器沿用正式的动作转换、Franky 规划、运动监督与末步结束流程。使用相同的任务 YAML 坐标约定和同一份现场 limits，核对控制器启动输出中的配置路径、工作区、动力学和实测速度上限。测试端不另设速度，也无法从话题验证控制器加载的文件。旧版 Reach 的 100 mm 模型不适用。
+
+取首个授权动作对应的实测虚拟 TCP 为原点，参考点只改变 Base X，Y/Z 偏差也会产生纠偏动作。每步将参考点与当前 TCP 的差向量旋转到 Policy World，除以每轴 20 mm 并逐轴限制在 [-1, 1]，夹爪动作固定为 -1。控制器以提交时的实测 TCP 为基准更新目标。实际步频受状态刷新和回执延迟影响。
+
+| 步数 | 8 Hz 理想时长 | Base X 参考偏移 mm × 持续步数 |
+|---|---|---|
+| 64 | 8 s | 0×2 → +10×15 → −10×30 → 0×17 |
+| 200 | 25 s | 0×2 → +10×19 → −10×40 → +10×40 → −10×40 → +10×40 → 0×19 |
+
+两端相距 20 mm，换向时能否达到满幅取决于实际进度。参考点范围不能保证实际运动范围。回程只追踪起点，结束后仍要检查 Home。此测试不覆盖真实 SAC 的动作分布、三轴同时满幅、相机延迟或其他工作区。
+
+### 离线预览
+
+```bash
+LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
+/usr/bin/python3 -B scripts/check_reach_motion.py --limits "$LIMITS" --steps 64
+/usr/bin/python3 -B scripts/panda_motion_test.py --speed-test 64
+```
+
+### 分次执行
+
+完成上文短测与停止确认，复核整个往返范围和制动余量，确认控制器 disarmed、起点符合要求且只有本测试发送动作。保持停止终端可用。按上文启动同一 action-task 控制器，终端二运行
+
+```bash
+/usr/bin/python3 -B scripts/panda_motion_test.py --speed-test 64 --execute
+```
+
+看到等待 64 步授权后，在终端三单独授权
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-motion-test 64
+```
+
+核实正常末步、停稳和日志后，如需完整回合，再将检查、预览、发送、授权中的 64 都换成 200，重新核对现场条件。出现异常先停止并核实，勿自动重试。授权只约束步数与夹爪参数，无法识别动作序列。
+
+### 读速度日志
+
+长测正常结束后自动统计。也可在仓库根目录离线读取指定的测试日志。
+
+```bash
+/usr/bin/python3 -B scripts/panda_motion_test.py --analyze motion-test-具体编号.jsonl
+```
+
+- EE 速度为首条请求后记录的平移速度模长，含末步收尾。P95 和峰值反映采样速度。检查回执频率及最大间隔，避免把发送延迟误判为规划慢。
+- N 条接纳回执提供 N−1 个区间。每段比较前一条请求长度和相邻两条回执间的指令 TCP、实测 TCP 位移。指令位移来自控制器状态，未重建完整轨迹。
+- 分段 X 速度按实测 TCP 净位移除以本机回执时间差估算，正负表示方向。最后一步之后无下一条回执，故不计入分段统计。中止日志仅代表已记录部分。

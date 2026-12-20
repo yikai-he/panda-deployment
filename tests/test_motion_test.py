@@ -20,6 +20,8 @@ def test_preview_and_local_stop(tmp_path, monkeypatch):
     factory.return_value.__enter__.return_value = channel
     monkeypatch.setattr(socket, "socket", factory)
     assert tool.main([]) == 0
+    for steps in ("64", "200"):
+        assert tool.main(["--speed-test", steps]) == 0
     factory.assert_not_called()
     assert tool.main(["--stop"]) == 0
     channel.sendto.assert_called_once_with(b"stop", str(path))
@@ -35,11 +37,11 @@ def test_pattern(axis, first):
     assert seq[6:] == tool.pattern(axis, True) == [[0,0,0,-1]]*2
 
 
-@pytest.mark.parametrize("case", ["normal","zero","enter","disconnect","rejected","wrong_steps","no_reply","fault"])
+@pytest.mark.parametrize("case", ["normal","zero","64","200","enter","disconnect","rejected","wrong_steps","no_reply","fault"])
 def test_stream(monkeypatch, case):
     clock, ros, log = Clock(), FakeRos(), io.StringIO()
     monkeypatch.setattr(tool, "time", clock)
-    actions = tool.pattern("x", case == "zero")
+    actions = tool.SpeedTest(int(case)) if case.isdigit() else tool.pattern("x", case == "zero")
     sid = "a"*32
     seq = 0
     sent = []
@@ -62,7 +64,11 @@ def test_stream(monkeypatch, case):
         ros.Publisher(topic,str,1)
     def receive(msg):
         req = tool.decode(msg.data)
-        assert req.action == tuple(actions[len(sent)]) and req.policy_task == tool.LAB_REACH_TASK
+        assert req.policy_task == tool.LAB_REACH_TASK
+        if case.isdigit():
+            assert req.action == pytest.approx((0, actions.offsets[len(sent)]/20, 0, -1))
+        else:
+            assert req.action == tuple(actions[len(sent)])
         sent.append((clock.ns,req.state_sequence))
         if case == "disconnect":
             ros.publishers.remove(tool.HARDWARE_STATE_TOPIC)
@@ -78,7 +84,7 @@ def test_stream(monkeypatch, case):
     ros.Subscriber(tool.ACTION_PREVIEW_TOPIC,str,receive,1)
     def run():
         return tool.stream(ros,str,actions,log,lambda: case=="enter" and bool(sent))
-    if case in ("normal","zero"):
+    if case in ("normal","zero","64","200"):
         assert run() == 0
         assert len(sent)==len(actions)
         assert all(b-a >= 125_000_000 for (a,_),(b,_) in zip(sent,sent[1:]))
@@ -91,7 +97,7 @@ def test_stream(monkeypatch, case):
         assert stop.call_count == int(case != "fault")
 
 
-@pytest.mark.parametrize("steps", [2, 8])
+@pytest.mark.parametrize("steps", [2, 8, 64, 200])
 def test_motion_test_authorization_fixed_registers(monkeypatch, steps):
     from scripts import panda_hardware_controller as hc
 
@@ -119,3 +125,39 @@ def test_motion_test_authorization_rejects_invalid_args(monkeypatch, args):
         hc.main(["xyz-access", "--authorize-motion-test", *args])
     assert exc.value.code == 2
     channel.socket.assert_not_called()
+
+
+@pytest.mark.parametrize("steps", [64, 200])
+def test_feedback_via_deployed_adapter(steps):
+    profile = tool.SpeedTest(steps)
+    assert len(profile) == steps
+    def measured(x, y=-.038, z=.149):
+        return RobotMeasurement(10**18, [x, y, z], [0,0,0,1], [0]*7, [0]*7, [0]*6, .08, robot_mode="Idle")
+    assert profile.action(0, measured(.435)) == [0,0,0,-1]
+    assert profile.action(2, measured(.440)) == pytest.approx([0,.25,0,-1])
+    i = profile.offsets.index(-10)
+    m = measured(.445, -.037, .148)
+    action = profile.action(i, m)
+    assert action == pytest.approx([.05,-1,.05,-1])
+    candidate = profile.adapter.preview(action, measurement=m, commanded_orientation=(0,0,0,1))
+    assert candidate.candidate_ee_target_base_m == pytest.approx((.425,-.038,.149))
+    assert not candidate.training_target_clipped
+    assert profile.action(i, measured(.447))[1] == -1
+    assert profile.action(steps-1, measured(.430)) == pytest.approx([0,.25,0,-1])
+
+
+def test_analyze(tmp_path, capsys):
+    path = tmp_path / "test.jsonl"
+    def receipt(x):
+        return dict(accepted=True, requested_xyz_m=[0,.020,0], commanded_tcp_world_m=[0,x,0],
+                    submission_tcp_world_m=[0,x/2,0], measured_to_commanded_ee_m=.0005)
+    events = [("reference", dict(base_x_offset_mm=10)), ("reference", dict(base_x_offset_mm=0)),
+              ("state", dict(cartesian_velocity_base=[.1,0,0])), ("request", {}), ("receipt", receipt(0)),
+              ("state", dict(cartesian_velocity_base=[.003,.004,0,1,1,1])), ("request", {}),
+              ("receipt", receipt(.001)), ("result", dict(status="stopped", reason="task_step_limit"))]
+    path.write_text("".join(json.dumps(dict(time_ns=i*50_000_000, event=e, data=d))+"\n"
+                            for i,(e,d) in enumerate(events)))
+    assert tool.main(["--analyze", str(path)]) == 0
+    out = capsys.readouterr().out
+    for expected in ("峰值 5.000", "6.67 Hz", "请求 20.000", "指令位移 1.000", "实测位移 0.500", "平均 X 速度 +3.33", "task_step_limit"):
+        assert expected in out

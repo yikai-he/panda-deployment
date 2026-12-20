@@ -13,7 +13,8 @@ import sys
 import time
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     LAB_REACH_TASK, ActionPreview, MotionResult, RobotState, decode, encode,
@@ -37,7 +38,106 @@ def pattern(axis, zero):
     return [[*(sign * x for x in direction), -1] for sign in signs]
 
 
+# (Base X offset from first measured TCP in mm, number of decisions).
+PROFILES = {
+    64: ((0, 2), (10, 15), (-10, 30), (0, 17)),
+    200: ((0, 2), (10, 19), (-10, 40), (10, 40), (-10, 40), (10, 40), (0, 19)),
+}
+
+
+class SpeedTest:
+    def __init__(self, steps):
+        from scripts.panda_hardware_controller import load_preview_adapter
+        from panda_deployment.policy import task_control
+
+        self.adapter = load_preview_adapter(ROOT / "configs/policy_reach_lab_v3.example.yaml")
+        if self.adapter.policy_task != LAB_REACH_TASK:
+            raise ValueError("速度测试仅支持 lab-v3 Reach")
+        self.scale = task_control(LAB_REACH_TASK).xyz_scale_m
+        self.offsets = [x for x, count in PROFILES[steps] for _ in range(count)]
+        self.origin = None
+
+    def __len__(self):
+        return len(self.offsets)
+
+    def action(self, index, measurement):
+        import numpy as np
+
+        tcp = self.adapter.tcp_position_base(measurement.ee_position_base_m,
+                                             measurement.ee_quaternion_base_xyzw)
+        if self.origin is None:
+            self.origin = np.array(tcp)
+        goal = self.origin + [self.offsets[index] / 1000, 0, 0]
+        delta = self.adapter.world_from_base[:3, :3] @ (goal - tcp)
+        return [*np.clip(delta / self.scale, -1, 1).tolist(), -1]
+
+
+def analyze(path):
+    """Report observed samples only, including the end of the last motion."""
+    import numpy as np
+
+    receipts, states = [], []
+    references = []
+    requests = 0
+    result = {}
+    with path.open(encoding="utf-8") as log:
+        for line in log:
+            row = json.loads(line)
+            event, data = row["event"], row["data"]
+            if event == "reference":
+                references.append(data["base_x_offset_mm"])
+            elif event == "request":
+                requests += 1
+            elif event == "state" and requests:
+                states.append(data)
+            elif event == "receipt" and data.get("accepted"):
+                receipts.append((row.get("monotonic_ns", row["time_ns"]), data))
+            elif event == "result":
+                result = data
+    print("接纳/请求", len(receipts), "/", requests, "结束", result.get("status", "缺少结果"),
+          result.get("reason", ""))
+    speeds = [1000 * math.hypot(*s["cartesian_velocity_base"][:3])
+              for s in states if s.get("cartesian_velocity_base") is not None]
+    if speeds:
+        print(f"EE 采样速度 mm/s  均值 {np.mean(speeds):.3f}  P95 {np.percentile(speeds,95):.3f}"
+              f"  峰值 {max(speeds):.3f}  样本 {len(speeds)}")
+    if len(receipts) < 2:
+        print("接纳不足两步，无法比较相邻回执")
+        return
+    times, rows = zip(*receipts)
+    intervals = np.diff(times) / 1e9
+    if np.all(intervals > 0):
+        print(f"回执频率 {1/intervals.mean():.2f} Hz，最大间隔 {intervals.max()*1000:.1f} ms")
+
+    def points(key):
+        return np.asarray([r[key] for r in rows], dtype=float) * 1000
+
+    def lengths(vectors):
+        return np.linalg.norm(vectors, axis=1)
+
+    requested = lengths(points("requested_xyz_m"))
+    commanded = lengths(np.diff(points("commanded_tcp_world_m"), axis=0))
+    tcp = points("submission_tcp_world_m")
+    measured = lengths(np.diff(tcp, axis=0))
+    print(f"相邻回执 {len(intervals)} 段 TCP 平均长度 mm  请求 {requested[:-1].mean():.3f}"
+          f"  指令位移 {commanded.mean():.3f}  实测位移 {measured.mean():.3f}")
+    print(f"最大请求长度 {requested.max():.3f} mm，接纳时最大 EE 跟踪误差"
+          f" {max(r['measured_to_commanded_ee_m'] for r in rows)*1000:.3f} mm")
+    if len(references) >= len(rows) and np.all(intervals > 0):
+        # Lab-v3 world Y is Base X plus a constant.
+        start = 0
+        for end in range(1, len(rows)):
+            if references[end] != references[start] or end == len(rows)-1:
+                dx = tcp[end, 1] - tcp[start, 1]
+                duration = (times[end]-times[start]) / 1e9
+                print(f"第 {start+1}–{end} 步  参考 X {references[start]:+g} mm"
+                      f"  TCP 净位移 X {dx:+.2f} mm  平均 X 速度 {dx/duration:+.2f} mm/s")
+                start = end
+
+
 def stream(ros, string, actions, log, cancel):
+    from panda_deployment.policy import task_control
+    period = task_control(LAB_REACH_TASK).period_ns / 1e9
     states, replies, results = deque(maxlen=1), deque(maxlen=8), deque(maxlen=8)
     endpoints = []
     waiting = False
@@ -50,7 +150,8 @@ def stream(ros, string, actions, log, cancel):
     deadline = time.monotonic() + 5
 
     def record(kind, data):
-        print(json.dumps(dict(time_ns=time.time_ns(), event=kind, data=data), allow_nan=False),
+        print(json.dumps(dict(time_ns=time.time_ns(), monotonic_ns=time.monotonic_ns(),
+                              event=kind, data=data), allow_nan=False),
               file=log, flush=True)
 
     try:
@@ -134,14 +235,19 @@ def stream(ros, string, actions, log, cancel):
                 expected = "moving" if sent else "armed"
                 if (pending is None and accepted < len(actions) and now >= next_send
                         and state.controller_status == expected and state.sequence > max(sent, default=0)):
+                    if isinstance(actions, SpeedTest):
+                        action = actions.action(accepted, state.measurement)
+                        record("reference", dict(step=accepted+1, base_x_offset_mm=actions.offsets[accepted]))
+                    else:
+                        action = actions[accepted]
                     pending = ActionPreview(session, state.sequence, uuid.uuid4().hex,
-                                            actions[accepted], True, True, LAB_REACH_TASK)
+                                            action, True, True, LAB_REACH_TASK)
                     sent.add(state.sequence)
                     record("request", vars(pending))
                     if cancel():
                         raise KeyboardInterrupt
                     pub.publish(encode(pending))
-                    next_send = time.monotonic() + .125
+                    next_send = time.monotonic() + period
                     deadline = next_send + .325
             time.sleep(.003)
         raise RuntimeError("ROS 已关闭")
@@ -175,16 +281,31 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stop", action="store_true", help="立即向本机控制器发送停止请求")
     mode.add_argument("--execute", action="store_true", help="等待独立的本地授权后发送测试动作")
-    parser.add_argument("--axis", choices=("x","y","z"), default="x", help="Robot Base 轴")
+    mode.add_argument("--analyze", type=Path, help="离线统计已有 JSONL 日志")
+    parser.add_argument("--speed-test", type=int, choices=tuple(PROFILES), help="Base X 闭环往返步数")
+    parser.add_argument("--axis", choices=("x","y","z"), help="Robot Base 轴")
     parser.add_argument("--zero", action="store_true", help="仅两个零平移动作，夹爪仍请求张开")
     args = parser.parse_args(argv)
     try:
         if args.stop:
             request_stop()
             return 0
-        actions = pattern(args.axis, args.zero)
-        print(f"lab-v3 Reach，8 Hz，Base {args.axis.upper()}，{len(actions)} 步，夹爪请求张开")
-        print("逐步相对实测位置的请求 (mm)", [0,0] if args.zero else [2,2,2,-2,-2,-2,0,0])
+        if args.analyze is not None:
+            analyze(args.analyze)
+            return 0
+        from panda_deployment.policy import task_control
+        control = task_control(LAB_REACH_TASK)
+        axis = args.axis or "x"
+        if args.speed_test and (args.zero or args.axis):
+            parser.error("--speed-test 独立使用，不与 --axis 或 --zero 混用")
+        actions = SpeedTest(args.speed_test) if args.speed_test else pattern(axis, args.zero)
+        print(f"lab-v3 Reach，{control.policy_hz} Hz，每轴满幅 {control.xyz_scale_m*1000:g} mm，"
+              f"Base {axis.upper()}，{len(actions)} 步，理想 {len(actions)/control.policy_hz:g} s，夹爪请求张开")
+        if args.speed_test:
+            print("相对首次实测 TCP 的 Base X 参考 (mm, 步数)", PROFILES[args.speed_test])
+            print("每步按实时 TCP 计算动作，Y/Z 纠偏。运动限制由运行中的控制器加载。")
+        else:
+            print("逐步相对实测位置的请求 (mm)", [0,0] if args.zero else [2,2,2,-2,-2,-2,0,0])
         if not args.execute:
             print("仅预览，未连接设备。正反向请求不保证回到原点。")
             return 0
@@ -202,10 +323,13 @@ def main(argv=None):
         path = Path(f"motion-test-{time.time_ns()}.jsonl")
         print("日志", path.resolve())
         with path.open("x", encoding="utf-8") as log:
-            return stream(rospy, String, actions, log, lambda: bool(select.select([sys.stdin], [], [], 0)[0]))
+            code = stream(rospy, String, actions, log, lambda: bool(select.select([sys.stdin], [], [], 0)[0]))
+        if args.speed_test and code == 0:
+            analyze(path)
+        return code
     except KeyboardInterrupt:
         return 130
-    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         print("操作未完成，请核实现场状态。", exc, file=sys.stderr)
         return 2
 

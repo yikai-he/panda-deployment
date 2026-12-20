@@ -1,5 +1,7 @@
 # 实验室日常启动
 
+本页覆盖 4090 侧。OptiPlex、控制权交接与回合间复位见[实机部署总流程](REAL_DEPLOYMENT_CN.md)。使用 L515 时显式传 `--camera l515`，从 lab.env 选择匹配的私有任务配置。
+
 适用于实验室 GPU 主机上已安装 ROS1 Noetic 和 `metaworld`、已有模型与验收配置的
 `panda-deployment` 工作副本。ROS、手动状态和纯感知模式均为
 `inference_only`。ROS Reader 默认订阅 `/robot_cur_pose`。双机读取自有 Controller 时设置

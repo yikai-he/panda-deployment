@@ -1,5 +1,7 @@
 # Panda Deployment
 
+**实机入口**　[中文部署总流程](docs/REAL_DEPLOYMENT_CN.md) · [Cartesian Home 复位与实测记录](docs/CARTESIAN_HOME_CN.md) · [OptiPlex 独立运动测试](docs/MOTION_TEST_CN.md)
+
 Standalone RGB-D perception and diagnostic policy inference for Franka Panda.
 Recorded sequences and USB RealSense D455 or L515 can supply poses for one
 red cube. The optional policy stage builds the verified 39D Panda observation

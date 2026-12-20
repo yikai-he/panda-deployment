@@ -1,8 +1,10 @@
-# Panda ROS1 单次实机运动
+# Panda ROS1 实机控制与接口
+
+当前实验室流程见[实机部署总流程](REAL_DEPLOYMENT_CN.md)。近 Home 测试使用[独立运动测试](MOTION_TEST_CN.md)，回位使用[独立 Cartesian Home](CARTESIAN_HOME_CN.md)。
 
 控制电脑通过一个 Launch 运行一个 Python 控制进程，持有一个
 `franky.Robot`，由同一个循环读取状态、接纳指令、监督运动和处理停止。
-ROS 回调只提交事件或最新指令。节点启动为 `disarmed`，每次显式使能最多接纳一条
+ROS 回调只提交事件或最新指令。节点启动为 `disarmed`。本机单次运动模式每次显式使能最多接纳一条
 Robot Base 下的绝对 EE 平移。完成后保留连接并回到 `disarmed`。停止和故障需要现场
 检查后重启节点。
 [Franky 版本与构造行为](FRANKY_READONLY.md)
@@ -89,6 +91,8 @@ rosservice call /panda_hardware/stop '{}'
 停止；通信或原生 SDK 阻塞时使用现场物理停止装置。退出后交回 FCI 控制权。
 
 ## 双机只读状态验收
+
+这里的只读指 ROS 不接收动作。控制器仍连接 FCI 并传入碰撞参数。下例用独立 Master 的 11331 端口。复用现场 Robotiq Master 时两端统一用现场端口，见[现场示例](REAL_DEPLOYMENT_CN.md)。
 
 使用只允许 OptiPlex 和 4090 互通的实验室授权网段或受控 VPN，并限制两台机器的 ROS
 访问。标准 ROS1 不提供节点身份鉴别，Master 发现端口和节点间直连的 TCP 端口都要在
@@ -205,12 +209,12 @@ roslaunch panda_deployment panda_hardware_controller.launch \
   robotiq_feedback:=true action_preview_config:="$(realpath -- "$PREVIEW_YAML")"
 ```
 
-**4090** 继续使用现有 ROS Reader 和实时推理。分别在两个终端启动，再记下推理打印的
+**4090** 下面以 L515 和 lab-v3 私有 YAML 为例，其他任务需同步替换两端配置。分别在两个终端启动 Reader 和推理，再记下推理打印的
 `Results:` 目录。
 
 ```bash
 bash scripts/start_ros_reader.sh
-bash scripts/start_live_policy.sh --mode ros
+bash scripts/start_live_policy.sh --camera l515 --mode ros --policy-config "$PWD/configs/local/policy_reach_lab_v3.yaml"
 ```
 
 推理仍在运行时，在另一个系统 Noetic 终端运行下面的命令，输入该目录下的完整日志路径。
@@ -225,7 +229,7 @@ read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
 /usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" --preview-log "$ACTION_LOG"
 ```
 
-如需先隔离验收传输，可将 `--preview-log "$ACTION_LOG"` 换为 `--preview-action 0.4 0 0 0`。
+仅在旧 Push 配置下，如需先隔离验收传输，可将 `--preview-log "$ACTION_LOG"` 换为 `--preview-action 0.4 0 0 0`。
 预期 `delta_policy_world_m` 为 `[0.002, 0, 0]`，`candidate_robotiq_rpr` 为 `128`。核对
 `candidate_target_base_m`（TCP）、`candidate_ee_target_base_m`（EE）和 `execution_disabled: true`。
 `preview_accepted` 只表示候选结果通过本次预览的工作区及对应模式的准入检查。重复状态序号、过期状态、
@@ -235,9 +239,11 @@ read -r -e -p '当前运行的 live_results.jsonl: ' ACTION_LOG
 
 在 `state-only` 下显式开启的预览只发布诊断结果，`/arm`、机械臂运动命令和 Robotiq
 输出均未接入。现场完成方向和标定确认后，实机验收沿用上文独立回环 Master **本机模式**的
-显式运动授权和停止流程，或使用下方的单步 Policy XYZ 模式。预览结果没有运动授权。
+显式运动授权和停止流程，或按对应任务选择下方流程。lab-v3 仅允许使用 action-task，不能使用 action-xyz。预览结果没有运动授权。
 
 ## Episode reset
+
+本节仅适用于旧版交互式复位，依赖运行中的控制器和 reset_config。lab-v3 的[独立复位](CARTESIAN_HOME_CN.md)要求先退出控制器，不加载 reset_config。两套流程不能同时使用。
 
 Run the command on the control computer under the same local account as the hardware controller.
 Load the lab's reset JSON once at startup with the existing `reset_config` launch argument. The
@@ -472,19 +478,27 @@ Reach 的独立预览和 `action-task` 首步、更新及末步均无固定目�
 
 ### 启动与授权
 
+使用对应任务的私有 limits 和 PREVIEW_YAML。lab-v3 须显式填写 measured_ee_speed_limit_m_s 并满足 MA Home 起点要求。4090 使用 L515 时显式传 `--camera l515` 及匹配的 `--policy-config`，连续推理不设帧数上限。
+
 **OptiPlex** 退出原有 Launch，在同一个项目和 ROS 环境运行：
 
 ```bash
+read -r -e -p '完整任务专用 limits JSON ' TASK_LIMITS
+read -r -e -p '与推理端匹配的 Policy YAML ' PREVIEW_YAML
 roslaunch panda_deployment panda_hardware_controller.launch \
-  limits:="$PWD/configs/local/panda_cartesian_move.json" \
+  limits:="$(realpath -e -- "${TASK_LIMITS:?缺少任务配置}")" \
   confirm_fci_and_collision_settings:=true ros_mode:=action-task policy_hz:=8 \
-  action_preview_config:="$(realpath -- "$PREVIEW_YAML")"
+  action_preview_config:="$(realpath -e -- "${PREVIEW_YAML:?缺少任务 YAML}")"
 ```
 
-**4090** 保持原有 Reader 和 `start_live_policy.sh --mode ros` 实时推理运行。沿用同一 ROS
-环境及当前 `ACTION_LOG`，启动一个任务发送端：
+**4090** 确认 Reader 和实时推理已收到新控制器会话的有效状态。沿用同一 ROS 环境，在独立终端选择当前运行的日志并启动唯一任务发送端。
 
 ```bash
+source configs/local/lab.env
+source "$ROS_SETUP"
+export ROS_MASTER_URI ROS_IP
+unset ROS_HOSTNAME ROS_IPV6
+read -r -e -p '当前运行的 live_results.jsonl ' ACTION_LOG
 /usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" \
   --execute-task-log "$ACTION_LOG"
 ```

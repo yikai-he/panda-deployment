@@ -1,0 +1,149 @@
+# Panda 实机部署与回合操作
+
+适用版本从 `7699ca3` 起，现场组合为 Panda、Robotiq 2F-85、OptiPlex 7040 和 4090。下文使用 Bash。网络地址、标定、模型、现场限值和原始日志保留在本地。
+
+| 今天要做什么 | 入口 | 需要的进程 |
+|---|---|---|
+| 只回到旧 MA 初始位姿 | [独立 Cartesian Home](CARTESIAN_HOME_CN.md) | 仅 OptiPlex 独占 FCI，退出控制器。无需 ROS、相机、模型 |
+| 验证机械臂和夹爪反馈 | 第 1 至 3 节 | OptiPlex 上的 Master、夹爪驱动、state-only 控制器 |
+| 不用 Policy 测试运动 | 第 4 节和[运动测试](MOTION_TEST_CN.md) | OptiPlex 上的 action-task 控制器和单个测试发送端 |
+| 双机感知、推理与动作预览 | 第 5 节 | OptiPlex 发布状态，4090 运行 Reader 和 L515 |
+| 验证真实 Reach SAC 闭环 | 第 6 节 | 两机使用匹配的任务配置，单独授权 |
+
+**现场进度**　状态发布、两步零平移、八步 Base X 往返和一次近距离 Cartesian Home 已实测。完整 lab-v3 SAC 闭环、远距离复位和运动中紧急制动仍未验收。旧 MA Home 使用绝对 EE 位姿，不保证重复到相同的七关节构型。
+
+## 1. 分工与现场配置
+
+停止运动和发送端后再更新仓库。两台电脑分别运行 `git status -sb` 和 `git rev-parse --short HEAD`，核对版本。需要同步时使用 `git pull --ff-only origin main`，保留现场改动。不要把 configs/local、私有模型或实验日志加入 Git。
+
+| 主机 | 现场文件 | 用途 |
+|---|---|---|
+| OptiPlex | `configs/local/ma20_review/limits.review.json` | 本次近 Home 测试和短程返回使用的私有文件，文件名不代表审批状态 |
+| OptiPlex | [运动参数模板](../configs/panda_cartesian_move.example.json) | 新机器按现场核定值另建私有文件。完整任务单独核对工作区、动力学、速度监督、碰撞设置和超时 |
+| 4090 | [lab.env 模板](../configs/lab_reach_l515.env.example) → `configs/local/lab.env` | 公共路径、相机序列号、ROS、Conda、FoundationPose |
+| 4090 | `configs/local/perception_l515.yaml` 和各任务独立 YAML | 权重、CAD、相机坐标、TCP、目标和模型。沿用已有 lab.env，切换任务时显式选 YAML |
+
+MA20 是以 Base 下的 EE 为中心、各轴 ±20 mm 的局部范围。**不要把它当成完整 Reach 工作区**。现场原任务文件曾使用 Z 下限 200 mm，会排除 Z 为 149 mm 的 Home。遇到阻塞应核对使用的文件和实际范围，不要复制旧关节复位边界或降低保护阈值来通过检查。
+
+开机前核对实际夹爪、转接件、质量、质心、惯量、工具坐标和 Desk 参数。现场曾用 Panda Hand 配置搭配 2F-85，历史运行记录无法证明两者等效。确认人员与障碍物远离整臂和工具扫掠区，检查线缆、停止余量和物理急停。遇险立即按现场急停流程处置，不等待 ROS 或终端响应。参见 [Franka 停止装置](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=84)和[末端配置](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=123)。
+
+## 2. OptiPlex 环境与夹爪
+
+每个 ROS 终端都需加载环境。下例使用现场的 11311 端口，4090 连接同一 Master。使用获准的实验室网络。新终端不会继承另一个终端的 export。
+
+```bash
+cd ~/yikai/panda-deployment
+source /opt/ros/noetic/setup.bash
+source ~/yxt/catkin_ws/devel/setup.bash
+read -r -p 'OptiPlex 实验网 IPv4 ' ROS_IP
+export ROS_IP ROS_MASTER_URI="http://${ROS_IP}:11311"
+unset ROS_HOSTNAME ROS_IPV6
+export ROS_PACKAGE_PATH="$PWD:${ROS_PACKAGE_PATH}"
+rospack find panda_deployment
+rosnode list
+```
+
+仅在没有 Master 时，另开同环境终端运行 `roscore`。确认夹爪串口、权限和占用情况，现场曾用 /dev/ttyUSB1，重插后序号可能变化。仅在没有驱动且串口确认无占用时启动一个驱动，保持该终端运行。
+
+```bash
+ls -l /dev/serial/by-path/
+read -r -p '已核实的 Robotiq 串口路径 ' GRIPPER_PORT
+rosrun robotiq_2f_gripper_control Robotiq2FGripperRtuNode.py "$GRIPPER_PORT"
+```
+
+在另一个终端检查。此时夹爪驱动应订阅 Output，未启动任务控制器时不应有其他命令发布者。
+
+```bash
+rostopic info /Robotiq2FGripperRobotOutput
+rostopic echo -n 1 /Robotiq2FGripperRobotInput
+/usr/bin/python3 -B scripts/panda_gripper_init.py
+```
+
+- `ready_open` 可继续。仅在无故障的 `reset` 状态且无负载、手指和物体已清场时，才可单独运行 `/usr/bin/python3 -B scripts/panda_gripper_init.py --activate`。输入 activate 后夹爪会全行程开合。
+- 若激活后短暂出现 `active_not_open`，待完全停止后用无参数命令复查。未就绪、非零 gFLT 或反馈异常时停止排查，不循环重置。消息类型无法加载时检查当前终端是否 source 了 catkin 工作空间。
+
+## 3. 状态发布与启动检查
+
+控制器终端沿用第 2 节环境。FCI 只能由一个客户端占用。先退出旧 MA 节点、echo、独立 Home 及其他控制器。以下 limits 路径要求现场已有该文件。
+
+```bash
+read -r -p 'Panda FCI 地址 ' PANDA_ROBOT_ADDRESS
+export PANDA_ROBOT_ADDRESS
+export LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
+/usr/bin/python3 -B scripts/check_reach_motion.py --limits "$LIMITS" --steps 8
+```
+
+检查返回 2 表示阻塞，1 表示有提示需复核，0 表示未发现静态冲突。现场 10 mm/s 规划上限下，静止首周期单轴位移上界约 0.0466 mm，不能假设 125 ms 能走完 20 mm。
+
+确认 FCI 独占、工具和碰撞设置后再运行。state-only 不接收运动指令，但会连接实机并向 Franky 传入碰撞阈值。
+
+```bash
+roslaunch panda_deployment panda_hardware_controller.launch \
+  ros_mode:=state-only robotiq_feedback:=true \
+  confirm_fci_and_collision_settings:=true limits:="${LIMITS:?请先设置 LIMITS}"
+```
+
+另一个 OptiPlex 终端检查状态，频率统计用 Ctrl+C 退出。
+
+```bash
+rostopic echo -n 1 /panda_hardware/state
+rostopic hz /panda_hardware/state
+```
+
+核对 JSON 的 payload 中 `controller_status=disarmed`、`valid=true`、`fault_reason=null` 及 measurement 中 `robot_mode=Idle`、EE 位姿、`joint_velocities_rad_s` 和夹爪反馈。现场 60 秒监测为 2728 帧、45.41 Hz、无无效帧。另一次曾出现 247 ms 采样间隔，超过该文件的 100 ms 上限。出现 `invalid_or_stale_robot_state` 时先排查采样和主机调度，平均频率不能代替时效检查。
+
+## 4. 独立运动测试与复位
+
+1. 在 state-only 终端 Ctrl+C，等待退出。确认所有其他动作发送端已停止，再按[独立运动测试](MOTION_TEST_CN.md)切换到 action-task。无需 4090。
+2. 先两步零平移，再单独授权八步 Base X。每次授权前确认步数、当前起点、夹爪和现场净空。正常末步检查 `stopped / task_step_limit`、`stop_confirmed=true`、`disarmed` 和 Idle。零平移也可能产生修正和夹爪命令。
+3. 若要复位，退出测试与控制器，保留 Master 和夹爪驱动即可。执行[独立 Cartesian Home](CARTESIAN_HOME_CN.md)。复位程序退出后重新启动所需控制器，检查新会话和起点。控制器不会在回合间自动复位。
+
+| 现场实验 | 动作接纳 | 采样峰速 | 接纳时最大跟踪误差 | 停止至 Idle 反馈 |
+|---|---:|---:|---:|---:|
+| 零平移 | 2/2 | 3.516 mm/s | 0.649 mm | 43.16 ms |
+| Base X 往返 | 8/8 | 4.360 mm/s | 0.808 mm | 21.53 ms |
+
+X 往返后 EE 净位移约 [+0.962, +0.083, −0.979] mm。该次 Idle 反馈距 Home 1.743 mm，超出 1 mm 起点容差。正反向请求不会抵消跟踪误差。记录每轮 Z 偏移、速度峰值和停止结果，出现意外累积时先排查。表中时延仅对应这两次正常收尾。
+
+## 5. 4090 感知与推理
+
+OptiPlex 启动第 3 节的 state-only。4090 在 `~/thesis/yikai/panda-deployment` 配置 lab.env，ROS_IP 为 4090 自己的地址，ROS_MASTER_URI 与 OptiPlex 相同，ROS_STATE_TOPIC 为 /panda_hardware/state。确认相机序列号、外参方向和时间同步。详见[日常启动](DAILY_STARTUP.md)与[感知验收](../LAB_DEPLOYMENT_QUICKSTART.md)。
+
+在两个终端分别运行 Reader 和推理。先完成纯感知，再运行 ROS 推理，两个相机进程不可同时占用 L515。
+
+```bash
+cd ~/thesis/yikai/panda-deployment
+bash scripts/start_ros_reader.sh
+```
+
+```bash
+cd ~/thesis/yikai/panda-deployment
+bash scripts/start_live_policy.sh --camera l515 --mode perception --max-frames 200
+```
+
+准备好匹配的模型、真实目标和标定后再运行以下命令。文件名为私有配置示例。
+
+```bash
+bash scripts/start_live_policy.sh --camera l515 --mode ros \
+  --policy-config "$PWD/configs/local/policy_reach_lab_v3.yaml" --max-frames 200
+```
+
+200 是相机处理帧数。检查 Results 目录中的 live_results.jsonl，分别统计有效动作、跳过决策、失效帧和决策间隔。Reader 和推理本身不会驱动机械臂。manual 模式的固定机器人状态不能代替实机反馈。
+
+## 6. Reach 实机闭环待验收
+
+- 区分旧 `panda-reach-v3` 的每轴 0.100 m 和 `panda-reach-lab-v3` 的每轴 0.020 m。两者均为 8 Hz。lab-v3 使用 39 维观测、4 维动作、实测 TCP 和固定张开夹爪。[lab-v3 模板](../configs/policy_reach_lab_v3.example.yaml)的相机与目标空值只适合独立测试读取控制字段。
+- 核对两端任务标识、坐标变换与模型契约。lab-v3 使用 EE 局部偏移 [0, 0, −0.0792245] m，虚拟 TCP 不等于 EE。Base 到 Policy World 的位置映射为 (−Y, X + 0.16, Z)，单位 m。标称 Home 的虚拟 TCP 为 [0.038, 0.595, 0.0697755] m。物体、目标或桌面高度不符时先复核标定。
+- 使用完整任务专用 limits，核对工作区、速度、停止余量和目标可达性。先做[双机单步预览](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)，再按[有界任务流程](PANDA_HARDWARE_ROS.md#启动与授权)切换控制器。新会话使用新鲜状态和当前推理日志，确认只有一个动作发送端。正式 Policy 使用独立的 `--authorize-task`，不能与测试授权混用。
+- 正常耗尽步数只代表回合结束。记录物理任务是否达标，另存控制器 episode 摘要、推理结果和配置版本。
+
+## 7. 停止与交接
+
+正常结束先检查停止回执、Idle 和现场静止状态，退出动作发送端、推理、Reader 和控制器，再按实验室流程关闭夹爪驱动与 Master。异常时优先执行现场停机流程。
+
+| 现象 | 处理 |
+|---|---|
+| action-task 需要软件停止 | 同一 OptiPlex 用户运行 `/usr/bin/python3 -B scripts/panda_motion_test.py --stop`，核对控制端回执。它不能停止独立 Home |
+| stop 报文件不存在 | 检查控制模式、用户与 XDG_RUNTIME_DIR。state-only 不创建该套接字。发送失败不能视为停稳 |
+| stopped、fault、反射或 STOP UNCONFIRMED | 核实实际停稳和故障原因，保留日志。禁止自动重试或仅靠重启清除故障 |
+| lab_reach_not_at_home | 核对实测与指令位姿、工具变换。满足独立 Home 条件后再复位，不扩大容差绕过检查 |

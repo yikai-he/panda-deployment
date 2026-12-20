@@ -1,5 +1,7 @@
 # OptiPlex 单次七关节 Home
 
+当前 lab-v3 现场复位入口为[独立 Cartesian Home](CARTESIAN_HOME_CN.md)。本页仅适用于单独选择的七关节复位。
+
 在部署仓库根目录执行。七关节目标固定为 lab-v2 的 button-open-360，单位 rad，顺序 J1 到 J7。关节复位独立占用 FCI，不订阅 ROS、不发送夹爪命令，也不会停止其他策略或检查夹爪反馈。它只能确认机械臂关节到位，无法确认工具或夹爪的状态。原有不带参数的 `./scripts/panda_reset` 仍是旧控制器的交互式笛卡尔复位。
 
 ## 离线预览

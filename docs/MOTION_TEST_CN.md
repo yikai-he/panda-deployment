@@ -2,6 +2,8 @@
 
 只适用于 Phase 6F 的 lab-v3 Reach。无需 4090、SAC 权重、相机、FoundationPose 或 ROS Reader。正式执行仍需本机 ROS Master、已就绪的 Robotiq、Hardware Controller、现场授权及批准的参数。不要同时运行其他控制器、复位或动作发送端。
 
+[实机部署与环境](REAL_DEPLOYMENT_CN.md) · [回合间复位](CARTESIAN_HOME_CN.md)
+
 ## 先准备停止
 
 有危险时立即按现场流程使用物理急停，勿等待终端响应。参见 [Franka 产品手册第 106 页](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=106)。
@@ -19,8 +21,8 @@
 以下命令使用仓库根目录，假定现场文件采用下列名称。不要用示例或历史副本代替现场批准的参数。
 
 ```bash
-LIMITS="$PWD/configs/local/panda_cartesian_move.json"
-/usr/bin/python3 -B scripts/check_reach_motion.py --limits "$LIMITS"
+LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
+/usr/bin/python3 -B scripts/check_reach_motion.py --limits "$LIMITS" --steps 8
 /usr/bin/python3 -B scripts/panda_motion_test.py --zero
 /usr/bin/python3 -B scripts/panda_motion_test.py --axis x
 ```
@@ -29,9 +31,9 @@ LIMITS="$PWD/configs/local/panda_cartesian_move.json"
 
 ## 现场执行
 
-仅在现场已核验工具配置、Home、整个路径净空、FCI 独占、碰撞设置和物理停止装置后使用。先处理历史夹爪异常，确认当前反馈正常。加载现场 Noetic 与 Robotiq 工作空间，按现有 [ROS 部署说明](PANDA_HARDWARE_ROS.md) 设置网络、PANDA_ROBOT_ADDRESS 和 ROS_PACKAGE_PATH。
+仅在现场已核验工具配置、Home、整个路径净空、FCI 独占、碰撞设置和物理停止装置后使用。先处理历史夹爪异常，确认当前反馈正常。加载现场 Noetic 与 Robotiq 工作空间，按[部署总流程第 2 至 3 节](REAL_DEPLOYMENT_CN.md) 设置网络、PANDA_ROBOT_ADDRESS 和 ROS_PACKAGE_PATH。
 
-终端一使用上面的 LIMITS。运动测试和 lab-v3 Reach 仅检查任务工作区与当前起点，不规划复位，不传 `home_review` 或 `cartesian_home_config`。启动时实测和指令 EE 均须在 MA Home 的 1 mm 和 0.002 rad 容差内，实测角速度上限为 0.016 rad/s。起点不符时拒绝授权，不自动复位。每次测试仍须现场核对本次运动并单独授权。
+先退出 state-only，等待 FCI 释放。终端一使用上面的 LIMITS。运动测试和 lab-v3 Reach 仅检查任务工作区与当前起点，不规划复位，不传 `home_review` 或 `cartesian_home_config`。启动时实测和指令 EE 均须在 MA Home 的 1 mm 和 0.002 rad 容差内，实测角速度上限为 0.016 rad/s。起点不符时拒绝授权，不自动复位。每次测试仍须现场核对本次运动并单独授权。
 
 以下 YAML 仅提供固定的 lab-v3 坐标变换与任务标识，启动前须核对现场工具坐标一致性。此模式不加载相机外参和模型。
 
@@ -42,7 +44,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
   action_preview_config:="$PWD/configs/policy_reach_lab_v3.example.yaml"
 ```
 
-终端二先运行两步零平移。看到就绪后才在终端三授权。
+终端二先运行两步零平移。看到就绪后才在终端三授权。另留一个终端准备停止。等待授权窗口为 60 秒，超时后核对控制器状态。
 
 ```bash
 /usr/bin/python3 -B scripts/panda_motion_test.py --zero --execute
@@ -54,6 +56,18 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-motion-test 2
 ```
 
-仅在两步正常结束、回到 disarmed、再次满足 Home 与现场条件后，才考虑单轴测试。终端二使用 `--axis x --execute` 替代 `--zero --execute`，终端三对应使用 `--authorize-motion-test 8`。每次单独授权。控制器在首条接纳回执中才返回剩余步数，填错步数可能已经提交了第一步，脚本检测到会请求停止。
+仅在两步正常结束、回到 disarmed、再次满足 Home 与现场条件后，才考虑单轴测试。每次单独授权。控制器在首条接纳回执中才返回剩余步数，填错步数可能已经提交了第一步，脚本检测到会请求停止。
 
-测试日志位于工作目录的 motion-test-*.jsonl。state 为实测 EE、速度和关节状态，request 为动作，receipt 为提交时测量与指令 TCP、目标和误差，result 为运动结果。正常结束应为 stopped / task_step_limit。采样峰速与接纳时的跟踪误差只能用于初步诊断，不能覆盖 SDK 阻塞期间的峰值，也无法据此确认满幅动作兼容性。
+八步测试的命令分别在终端二与终端三执行。先确认终端二明确显示正在等待 8 步授权。不得同时运行两种测试。
+
+```bash
+/usr/bin/python3 -B scripts/panda_motion_test.py --axis x --execute
+```
+
+```bash
+/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-motion-test 8
+```
+
+两种测试都要核对终端一的 `stop_confirmed=true`、`final_controller_state=disarmed` 和后续实测 Idle。手动停止后的 `stopped` 需要核实现场状态再重启。独立 Home 必须先退出控制器。
+
+测试日志位于工作目录的 `motion-test-*.jsonl`。state 为实测 EE、速度和关节状态，request 为动作，receipt 为提交时测量与指令 TCP、目标和误差，result 为运动结果。正常结束应为 stopped / task_step_limit。采样峰速与接纳时的跟踪误差只能用于初步诊断，不能覆盖 SDK 阻塞期间的峰值，也无法据此确认满幅动作兼容性。

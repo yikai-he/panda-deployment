@@ -125,7 +125,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path):
         ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=wire))
     ros.Subscriber(hc.STATE, str, publish, 1)
     hc.run_controller(ros, str, object, object, rig.sdk, robot, limits, robotiq_message_type=NS,
-                      preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS, home_route=rig.route)
+                      preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS)
     assert len(rows) == len(results) == (2 if case == "two" else 1)
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)

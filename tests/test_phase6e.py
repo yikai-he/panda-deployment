@@ -52,7 +52,7 @@ def test_last_window(case, rig, monkeypatch):
     def grip():
         return ("stop_unconfirmed" if case == "grip_failed" else "at_target", 0)
     publish = Mock()
-    ctrl = hc.Controller(rig.sdk, robot, limits, publish, stop_gripper=grip, home_route=rig.route)
+    ctrl = hc.Controller(rig.sdk, robot, limits, publish, stop_gripper=grip)
     ctrl.diagnostics.period_ns = progress.period_ns
     ctrl.diagnostics.geometry_adapter = adapter
     for _ in range(2):

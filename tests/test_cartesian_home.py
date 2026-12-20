@@ -191,3 +191,13 @@ def test_ma20_missing_review_blocks_before_sdk(rig, monkeypatch):
     with pytest.raises(ValueError, match="home-review"):
         cli.main(["--limits", str(rig.site), "--execute", "--confirm-fci-and-collision-settings"])
     sdk.assert_not_called()
+
+
+def test_preview_only_route_cannot_move(rig):
+    rig.config.write_text(json.dumps(dict(rig.data, route_review=None)))
+    route = home.CartesianRoute.resolve(rig.limits, rig.config, preview=True)
+    with pytest.raises(ValueError, match="review"):
+        home.CartesianRoute.resolve(rig.limits, rig.config)
+    with pytest.raises(ValueError, match="review"):
+        home.run_home(rig.sdk, Mock(), rig.limits, route, Mock(), Mock())
+    rig.sdk.CartesianMotion.assert_not_called()

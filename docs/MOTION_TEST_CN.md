@@ -31,12 +31,14 @@ LIMITS="$PWD/configs/local/panda_cartesian_move.json"
 
 仅在现场已核验工具配置、Home、整个路径净空、FCI 独占、碰撞设置和物理停止装置后使用。先处理历史夹爪异常，确认当前反馈正常。加载现场 Noetic 与 Robotiq 工作空间，按现有 [ROS 部署说明](PANDA_HARDWARE_ROS.md) 设置网络、PANDA_ROBOT_ADDRESS 和 ROS_PACKAGE_PATH。
 
-终端一使用上面的 LIMITS。默认使用[内置 MA20](CARTESIAN_HOME_CN.md)，完成现场审核后将 HOME_REVIEW 设为对应记录标识。离线检查可用 `--home-review "$HOME_REVIEW"` 核对参数。以下 YAML 仅提供固定的 lab-v3 坐标变换与任务标识，启动前须核对现场工具坐标一致性。此模式不加载相机外参和模型。
+终端一使用上面的 LIMITS。运动测试和 lab-v3 Reach 仅检查任务工作区与当前起点，不规划复位，不传 `home_review` 或 `cartesian_home_config`。启动时实测和指令 EE 均须在 MA Home 的 1 mm 和 0.002 rad 容差内，实测角速度上限为 0.016 rad/s。起点不符时拒绝授权，不自动复位。每次测试仍须现场核对本次运动并单独授权。
+
+以下 YAML 仅提供固定的 lab-v3 坐标变换与任务标识，启动前须核对现场工具坐标一致性。此模式不加载相机外参和模型。
 
 ```bash
 roslaunch panda_deployment panda_hardware_controller.launch \
   ros_mode:=action-task policy_hz:=8 confirm_fci_and_collision_settings:=true \
-  limits:="$LIMITS" home_review:="$HOME_REVIEW" \
+  limits:="$LIMITS" \
   action_preview_config:="$PWD/configs/policy_reach_lab_v3.example.yaml"
 ```
 

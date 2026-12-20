@@ -7,7 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.cartesian_home import CartesianRoute, HOME
+from panda_deployment.cartesian_home import HOME, MA_START
 from panda_deployment.control_protocol import LAB_REACH_TASK
 from panda_deployment.franky_motion import Limits, POLL_S
 from panda_deployment.policy import task_control
@@ -30,6 +30,8 @@ def check(limits, steps):
         errors.append("MA Home 在任务工作区外，lab-v3 无法授权")
     elif min(margins) < scale - 1e-12:
         warnings.append("从 Home 发出的部分满幅目标会超出任务工作区")
+    if MA_START.home_tolerance_m > limits.tracking_error_limit_m:
+        errors.append("起点位置容差超过跟踪误差阈值")
     if limits.measured_ee_speed_limit_m_s is None:
         errors.append("缺少显式 measured_ee_speed_limit_m_s，lab-v3 无法启动")
     elif limits.max_speed < limits.dynamics.velocity_m_s:
@@ -48,8 +50,6 @@ def check(limits, steps):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limits", type=Path, default=ROOT / "configs/local/panda_cartesian_move.json")
-    parser.add_argument("--home-review", help="内置 MA20 现场审核记录标识")
-    parser.add_argument("--home", type=Path, help="可选，已审核的 Cartesian Home 配置")
     parser.add_argument("--steps", type=int, default=200)
     args = parser.parse_args()
     if args.steps < 1:
@@ -62,13 +62,7 @@ def main():
     except (OSError, ValueError, OverflowError) as exc:
         print("配置读取失败", exc)
         return 2
-    try:
-        route = CartesianRoute.resolve(limits, args.home, args.home_review, preview=True)
-        print("Home", args.home or "内置 MA20", route)
-        if not route.route_review:
-            errors.append("MA20 尚未提供现场审核记录，禁止实机执行")
-    except (OSError, ValueError, OverflowError) as exc:
-        errors.append(f"Home 配置无效 {exc}")
+    print("仅检查任务起点，不执行复位", MA_START)
     control = task_control(LAB_REACH_TASK)
     t = control.period_ns / 1e9
     d = limits.dynamics

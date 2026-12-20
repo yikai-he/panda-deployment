@@ -2,7 +2,7 @@
 import json
 import math
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 
 from .control_protocol import finite_number, finite_vector
 from .franky_motion import (
@@ -20,13 +20,26 @@ MA_F_T_EE = (C, -C, 0, 0, -C, -C, 0, 0, 0, 0, -1, 0, 0, 0, .1034, 1)
 
 
 @dataclass(frozen=True)
-class CartesianRoute:
-    route_review: str
-    workspace_min_base_m: tuple
-    workspace_max_base_m: tuple
+class HomePoseLimits:
+    """Start/arrival checks independent of any move back to Home."""
     max_angular_speed_rad_s: float
     home_tolerance_m: float
     home_tolerance_rad: float
+
+    def at_home(self, sample, command, orientation):
+        return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
+                and max(orientation_error(q, XYZW) for q in (sample.ee_quaternion_base_xyzw, orientation))
+                <= self.home_tolerance_rad)
+
+# Candidate thresholds, not measured hardware capabilities.
+MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
+
+
+@dataclass(frozen=True)
+class CartesianRoute(HomePoseLimits):
+    route_review: str
+    workspace_min_base_m: tuple
+    workspace_max_base_m: tuple
 
     @classmethod
     def resolve(cls, limits, path=None, review=None, *, preview=False):
@@ -34,11 +47,9 @@ class CartesianRoute:
         if path:
             if review:
                 raise ValueError("choose either an explicit Home config or the built-in MA20 review")
-            return cls.load(path, limits)
-        # Candidate supervision settings, not measured hardware capabilities.
-        # 0.016 rad/s corresponds to 0.002 rad over one 125 ms test period.
-        route = cls((review or "").strip(), (.415, -.058, .129), (.455, -.018, .169),
-                    max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
+            return cls.load(path, limits, preview=preview)
+        route = cls(route_review=(review or "").strip(), workspace_min_base_m=(.415, -.058, .129),
+                    workspace_max_base_m=(.455, -.018, .169), **asdict(MA_START))
         if not preview and not route.route_review:
             raise ValueError("built-in MA20 requires --home-review with the site review reference")
         if route.home_tolerance_m > limits.tracking_error_limit_m:
@@ -48,12 +59,14 @@ class CartesianRoute:
         return route
 
     @classmethod
-    def load(cls, path, limits):
+    def load(cls, path, limits, *, preview=False):
         data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or set(data) != set(cls.__annotations__):
+        if not isinstance(data, dict) or set(data) != {field.name for field in fields(cls)}:
             raise ValueError("expected exactly the fields of cartesian_home.example.json")
         ref = data["route_review"]
-        if not isinstance(ref, str) or not ref.strip():
+        if preview and ref is None:
+            ref = ""
+        if not isinstance(ref, str) or (not preview and not ref.strip()):
             raise ValueError("Cartesian Home requires a site route review")
         lo = finite_vector(data["workspace_min_base_m"], 3, "workspace_min_base_m")
         hi = finite_vector(data["workspace_max_base_m"], 3, "workspace_max_base_m")
@@ -65,12 +78,7 @@ class CartesianRoute:
         if not (speed > 0 and 0 < pos <= limits.tracking_error_limit_m
                 and 0 < angle <= ORIENTATION_TOLERANCE_RAD):
             raise ValueError("invalid angular speed or Home tolerances")
-        return cls(ref, lo, hi, speed, pos, angle)
-
-    def at_home(self, sample, command, orientation):
-        return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
-                and max(orientation_error(q, XYZW) for q in (sample.ee_quaternion_base_xyzw, orientation))
-                <= self.home_tolerance_rad)
+        return cls(speed, pos, angle, ref, lo, hi)
 
     def home_limits(self, limits):
         return replace(limits, workspace_min=self.workspace_min_base_m, workspace_max=self.workspace_max_base_m)
@@ -86,7 +94,7 @@ def home_motion(sdk, limits):
         relative_dynamics_factor=sdk.RelativeDynamicsFactor(*factors(limits)), return_when_finished=True)
 
 
-def check_pose(sample, raw, limits, route):
+def check_pose(sample, raw, limits, pose_limits: HomePoseLimits):
     frame = finite_vector(raw.F_T_EE, 16, "F_T_EE")
     if any(abs(a - b) > 1e-5 for a, b in zip(frame, MA_F_T_EE)):
         raise RuntimeError("F_T_EE differs from old MA tool frame")
@@ -98,7 +106,7 @@ def check_pose(sample, raw, limits, route):
     if orientation_error(sample.ee_quaternion_base_xyzw, orientation) > ORIENTATION_TOLERANCE_RAD:
         raise RuntimeError("commanded and measured EE orientations disagree")
     twist = sample.estimated_cartesian_velocity_base
-    if twist and math.hypot(*twist.angular_rad_s) > route.max_angular_speed_rad_s:
+    if twist and math.hypot(*twist.angular_rad_s) > pose_limits.max_angular_speed_rad_s:
         raise RuntimeError("Cartesian Home angular speed exceeded")
     return command, orientation
 

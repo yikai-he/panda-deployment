@@ -31,7 +31,7 @@ from panda_deployment.control_protocol import (
     ActionPreview, CommandReceipt, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
     finite_vector, unit_quaternion,
 )
-from panda_deployment.cartesian_home import CartesianRoute, HOME, check_pose
+from panda_deployment.cartesian_home import HOME, MA_START, check_pose
 from panda_deployment.reach_warnings import EventLog
 from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary, log_motion_event
@@ -124,14 +124,14 @@ def load_preview_adapter(path):
                          policy_task=config.get("task", PUSH_TASK), diagnostic_goal_world_m=reference)
 
 
-def validate_lab_start(limits, route):
-    """Keep the Home route and task workspace independent."""
+def validate_lab_start(limits):
+    """Admission checks for the current pose, without planning a reset."""
     if not limits.contains(HOME):
         raise ValueError(f"MA Home EE {HOME} outside task workspace {limits.workspace_min}..{limits.workspace_max}")
     if limits.measured_ee_speed_limit_m_s is None:
         raise ValueError("lab-v3 requires explicit measured_ee_speed_limit_m_s")
-    if route is None or not route.route_review.strip():
-        raise ValueError("lab-v3 requires a reviewed Home route")
+    if MA_START.home_tolerance_m > limits.tracking_error_limit_m:
+        raise ValueError("lab-v3 start tolerance exceeds tracking error limit")
 
 
 def within_ttl(now_ns, stamp_ns, ttl_ns):
@@ -195,8 +195,7 @@ def execution_mode(state_only, preview, execute_xyz, execute_task):
 class Controller:
     """The ROS loop owns the SDK and all motion transitions."""
 
-    def __init__(self, sdk, robot, limits, publish_result, *, stop_gripper=None, mode=None, home_route=None):
-        self.home_route = home_route
+    def __init__(self, sdk, robot, limits, publish_result, *, stop_gripper=None, mode=None):
         self.sdk = sdk
         self.robot = robot
         self.limits = limits
@@ -292,9 +291,9 @@ class Controller:
             check_sample_timing(self.sample, None, self.limits)
             check_motion_safety(self.sample, self.raw, self.limits)
             if policy == LAB_REACH_TASK:
-                validate_lab_start(self.limits, self.home_route)
-                cmd, quat = check_pose(self.sample, self.raw, self.limits, self.home_route)
-                if not self.home_route.at_home(self.sample, cmd, quat):
+                validate_lab_start(self.limits)
+                cmd, quat = check_pose(self.sample, self.raw, self.limits, MA_START)
+                if not MA_START.at_home(self.sample, cmd, quat):
                     return "lab_reach_not_at_home"
                 if not planner_at_rest(self.raw, self.sample) or stationary_issue(self.sample.joint_velocities_rad_s):
                     return "lab_reach_not_stationary"
@@ -1172,7 +1171,7 @@ def validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, 
 
 def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
                    state_only=True, robotiq_message_type=None, preview_adapter=None, execute_xyz=False,
-                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None, home_route=None):
+                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None):
     check_names(ros)
     execute_task = robotiq_output_type is not None
     mode = validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
@@ -1416,7 +1415,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 xyz_candidate = None
             publishers[-1].publish(encode(result))
 
-        controller = Controller(sdk, robot, limits, publish_result, mode=mode, home_route=home_route,
+        controller = Controller(sdk, robot, limits, publish_result, mode=mode,
                                 stop_gripper=stop_gripper if execute_task else None)
 
         if policy_task in REACH_TASKS:
@@ -1846,8 +1845,6 @@ def main(argv=None):
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz", "action-task"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
-    serve.add_argument("--home-review", help="site review reference for built-in MA20")
-    serve.add_argument("--cartesian-home-config", help="reviewed MA Home tolerances for lab-v3 Reach")
     serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
     serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="continuous task decision limit (4–20 Hz)")
     serve.add_argument("--reset-config", help="opt in to a locally authorized episode reset route JSON")
@@ -1939,7 +1936,6 @@ def main(argv=None):
             parser.error("--policy-hz must be between 4 and 20")
         execute_xyz = execute_task or (args.mode == "serve" and args.ros_mode == "action-xyz")
         preview_adapter = None
-        home_route = None
         reset_plan = None
         limits = None
         if args.mode == "serve":
@@ -1961,9 +1957,7 @@ def main(argv=None):
             if reach and preview_adapter.policy_task == LAB_REACH_TASK:
                 if not execute_task:
                     raise ValueError("lab-v3 execution requires action-task with gripper feedback")
-                home_path = Path(args.cartesian_home_config) if args.cartesian_home_config else None
-                home_route = CartesianRoute.resolve(limits, home_path, args.home_review)
-                validate_lab_start(limits, home_route)
+                validate_lab_start(limits)
             if args.reset_config:
                 reset_plan = ResetPlan.load(Path(args.reset_config), limits)
         robotiq_message_type = robotiq_output_type = None
@@ -2003,8 +1997,6 @@ def main(argv=None):
                 raise ValueError("set PANDA_ROBOT_ADDRESS locally")
             sdk, robot = open_robot(limits, address)
             reset_options = {} if reset_plan is None else dict(reset_plan=reset_plan, reset_output_type=robotiq_output_type)
-            if home_route is not None:
-                reset_options["home_route"] = home_route
             run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
                            state_only=networked, robotiq_message_type=robotiq_message_type,
                            preview_adapter=preview_adapter, execute_xyz=execute_xyz,

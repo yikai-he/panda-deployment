@@ -77,13 +77,13 @@ def test_separate_velocity_supervision(tmp_path):
 
 def test_start_requires_reviewed_task_workspace_and_rest(rig):
     with pytest.raises(ValueError, match="outside task"):
-        hc.validate_lab_start(rig.limits, rig.route)
+        hc.validate_lab_start(rig.limits)
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1))
     with pytest.raises(ValueError, match="measured_ee_speed"):
-        hc.validate_lab_start(limits, rig.route)
+        hc.validate_lab_start(limits)
     limits = replace(limits, measured_ee_speed_limit_m_s=.01)
     robot = SimpleNamespace(state=frame(0, angle=0), poll_motion=Mock(return_value=True))
-    ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK, home_route=rig.route)
+    ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
     ctrl.read()
     robot.state = frame(1, angle=0)
     ctrl.read()
@@ -155,9 +155,23 @@ def test_reversal_probe_flags_incompatible_limits(rig):
         assess(rig.limits, rows[:-1])
 
 
-def test_builtin_home_admission_needs_review(rig):
+def test_admission_checks_start_not_reset_corridor(rig):
+    limits = replace(rig.limits, workspace_min=(.43,-.04,.145), measured_ee_speed_limit_m_s=.01)
+    hc.validate_lab_start(limits)
+    with pytest.raises(ValueError, match="tracking"):
+        hc.validate_lab_start(replace(limits, tracking_error_limit_m=.0005))
+
+
+@pytest.mark.parametrize("dx,angle,change,reason", [
+    (.0011, 0, 0, "lab_reach_not_at_home"),
+    (0, .0021, 0, "lab_reach_not_at_home"),
+    (0, 0, .0005, "angular speed"),
+])
+def test_route_free_start_still_checks_pose(rig, dx, angle, change, reason):
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)
-    route = hc.CartesianRoute.resolve(limits, preview=True)
-    with pytest.raises(ValueError, match="reviewed Home"):
-        hc.validate_lab_start(limits, route)
-    hc.validate_lab_start(limits, hc.CartesianRoute.resolve(limits, review="synthetic"))
+    robot = SimpleNamespace(state=frame(0, angle, dx), poll_motion=Mock(return_value=True))
+    ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
+    ctrl.read()
+    robot.state = frame(1, angle + change, dx)
+    ctrl.read()
+    assert reason in ctrl.arm(policy=LAB_REACH_TASK)

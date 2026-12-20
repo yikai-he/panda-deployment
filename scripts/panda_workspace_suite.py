@@ -28,7 +28,11 @@ FIELDS = ("face", "distance_mm", "status", "target_hits", "home_error_mm",
           "sampled_min_margin_mm", "peak_ee_mm_s", "tracking_max_mm", "log")
 
 
-def plan(start):
+def plan(start, *, max_only=False):
+    if max_only:
+        if start:
+            raise ValueError("六方向模式不支持跳过方向")
+        return [(face, distances[-1]) for face, distances in STAGES.items()]
     steps = [(face, mm) for face, distances in STAGES.items() for mm in distances]
     if start:
         face, mm = start.split(":")
@@ -81,7 +85,7 @@ def run_one(folder, face, mm):
         raise
 
 
-def run(steps, output):
+def run(steps, output, *, max_only=False):
     output.mkdir(parents=True, exist_ok=False)
     print("结果目录", output, flush=True)
     with (output / "summary.csv").open("x", newline="") as stream:
@@ -90,7 +94,7 @@ def run(steps, output):
         for i, (face, mm) in enumerate(steps, 1):
             tag = f"{face}:{mm}"
             print(f"\n[{i}/{len(steps)}] {face} {mm} mm 往返。确认 Home、工具、往返净空、制动余量及急停。")
-            if input(f"输入 {tag} 准备本轮，其他输入退出 > ").strip() != tag:
+            if not max_only and input(f"输入 {tag} 准备本轮，其他输入退出 > ").strip() != tag:
                 print("已退出，未启动本轮。")
                 return 1
             folder = output / f"{i:02d}-{face}-{mm}"
@@ -113,13 +117,18 @@ def run(steps, output):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--start", help="从指定行程开始，例如 front:100，之前行程不计入本次结果")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--max-only", action="store_true",
+                           help="只测试每个方向的最大预设行程，单次启动共六轮，仍需逐轮本地授权")
+    selection.add_argument("--start", help="从指定行程开始，例如 front:100，之前行程不计入本次结果")
     parser.add_argument("--execute", action="store_true", help="逐轮启动本机测试，每轮另需授权")
     args = parser.parse_args(argv)
     try:
-        steps = plan(args.start)
+        steps = plan(args.start, max_only=args.max_only)
     except ValueError:
         parser.error("--start 必须是预览中的方向和距离，例如 front:100")
+    if args.max_only:
+        print("六方向最大预设行程，跳过分段测试，距边界 20 mm。每次回到 Home 后等待下一轮本地授权。")
     print("Robot Base 虚拟 TCP 目标 (mm)，每轮 200 步，夹爪请求张开，返回 Home")
     for face, mm in steps:
         probe = Probe(face, mm)
@@ -131,7 +140,7 @@ def main(argv=None):
     if not sys.stdin.isatty():
         parser.error("执行需要本机交互终端")
     try:
-        return run(steps, ROOT / "results" / f"workspace-{time.time_ns()}")
+        return run(steps, ROOT / "results" / f"workspace-{time.time_ns()}", max_only=args.max_only)
     except (KeyboardInterrupt, EOFError):
         print("测试中断。请核实现场停稳状态。", file=sys.stderr)
         return 130

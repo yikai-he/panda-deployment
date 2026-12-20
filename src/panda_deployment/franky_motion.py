@@ -139,13 +139,19 @@ class Limits:
     single_axis: bool
     configuration_source: str
     configuration_path: str
+    measured_ee_speed_limit_m_s: Optional[float] = None
 
     @property
     def reset_segment_limit_m(self):
         return translation_budget_m(self) / 2
 
     # Read-only access for existing callers and the original reset protocol.
-    max_speed = property(attrgetter("dynamics.velocity_m_s"))
+    @property
+    def max_speed(self):
+        if self.measured_ee_speed_limit_m_s is not None:
+            return self.measured_ee_speed_limit_m_s
+        return self.dynamics.velocity_m_s
+
     dynamics_factors = property(attrgetter("dynamics.factors"))
 
     @property
@@ -203,7 +209,19 @@ class Limits:
         # Preserve error precedence: preview and watchdog validation precede the factor check.
         if any(not 0 < factor <= 1 for factor in dynamics.factors):
             raise ValueError("Cartesian dynamics are outside Franky 0.9.1's relative factor range (0, 1]")
+        key = "measured_ee_speed_limit_m_s"
+        approved = safety.get("approved_dynamics")
+        if (safety is not config and key in config) or (isinstance(approved, dict) and key in approved):
+            raise ValueError(f"{key} must be a sibling of approved_dynamics")
+        speed = None
+        if key in safety:
+            speed = capped(safety[key], math.inf, key)
+            if first_move:
+                speed = min(speed, dynamics.velocity_m_s)
+            elif not dynamics.approved:
+                raise ValueError(f"{key} requires approved_dynamics")
         return cls(low, high, torque, force, **positions, dynamics=dynamics, timeout=timeout,
+                   measured_ee_speed_limit_m_s=speed,
                    state_age_ns=state_age, preview_tolerance=preview, single_axis=first_move,
                    configuration_source=source, configuration_path=str(path))
 
@@ -433,7 +451,7 @@ def cartesian_motion(sdk, target, orientation, dynamics: ResolvedDynamics, *, ho
     )
 
 
-def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False):
+def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False, fail_on_smooth_timeout=False):
     """Return whether the control thread exited and any unexpected SDK error."""
     failure = None
     if smooth:
@@ -456,6 +474,9 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False):
                 emit("controlled_stop_motion_error", error=repr(poll_error))
                 return True, poll_error
         else:
+            if fail_on_smooth_timeout:
+                # Still perform StopMove below, but preserve failure of the requested stop.
+                failure = TimeoutError("controlled_stop_timeout")
             emit("controlled_stop_timeout")
     # libfranka StopMove preempts the control loop and may yield a ControlException.
     for attempt in range(1, attempts + 1):

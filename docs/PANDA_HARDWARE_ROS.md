@@ -269,6 +269,36 @@ tolerance and satisfy the workspace, approved orientation, and stationary checks
 also checks the certified home window for measured and commanded EE position and measured
 joint position. The fixed home and gripper clearance must be reviewed on site.
 
+### Separate Cartesian reset workspace
+
+Both fixed and dynamic episode reset configs accept an optional top-level
+`reset_workspace_base_m` object. Omit the entire field to inherit the task workspace.
+The following fragment deliberately has no approved values.
+
+```json
+{
+  "reset_workspace_base_m": {
+    "min": [null, null, null],
+    "max": [null, null, null],
+    "review": null
+  }
+}
+```
+
+Supply finite Robot Base XYZ bounds in metres with strict min < max on each axis.
+Use the reference of the site review covering the complete reset workspace, approach,
+tool, payload, obstacles and stopping clearance. The loader requires a nonempty reference
+but cannot authenticate it or check the physical environment. A workspace box constrains
+the EE point only. Do not derive the box from one observed pose or reuse a joint route review.
+
+The configured box replaces the task box for reset preview, route validation, waypoint
+execution and gripper restore. Its reference and bounds appear in the preview and are
+covered by the reset config digest. All other limits come from the original controller
+configuration. Dynamic mode still requires its start and clearance regions and a site
+validator. Both modes hold orientation and reject an inconsistent planner start.
+The controller restores the task box on exit, including failure or interruption.
+If Home is outside that box, the next task cannot arm there.
+
 ### Fixed-route setup and manual fallback
 
 Copy `configs/episode_reset.example.json` to `configs/local/episode_reset.json` and fill in the
@@ -431,7 +461,7 @@ Reach Policy 实机执行须提供完整三项，并由现场负责人确认具�
 
 ### Reach 目标提交
 
-Reach 在每个 8 Hz 周期用最新实测 TCP 加上策略动作各轴分量乘 100 mm，按训练目标箱裁剪后换算为固定姿态的绝对 EE 目标。Franky 使用批准的动力学参数异步规划。
+Reach 在每个 8 Hz 周期用最新实测 TCP 加上按轴缩放的策略动作，按训练目标箱裁剪后换算为固定姿态的绝对 EE 目标。旧版 `panda-reach-v3` 每轴 100 mm，`panda-reach-lab-v3` 每轴 20 mm。Franky 使用批准的动力学参数异步规划。
 
 Reach 的独立预览和 `action-task` 首步、更新及末步均无固定目标步长限制。控制器不再限制授权起点到候选目标的距离，也不再将指令到目标的距离与跟踪误差相加后按平移预算拒绝。诊断中的 `translation_budget_m` 和 `remaining_translation_budget_m` 为 null，`combined_translation_budget_m` 仅保留几何统计。
 
@@ -487,10 +517,13 @@ Reach 固定使用 8 Hz。Push 可先以 8 Hz 验收，再通过 `policy_hz:=20`
 `commanded_to_target_ee_m` 是规划剩余行程，`measured_to_commanded_ee_m` 是实测跟踪误差，
 `measured_to_target_ee_m` 是实测位置距目标的误差。旧 `tracking_error_m` 字段沿用实测到目标
 的含义。`target_limit_reasons` 记录适配阶段的目标限制，拒绝继续使用 `rejection_reason`。
-回执中的 `arm_submitted` 只表示目标已提交。达到步数上限时，最后一个
-Cartesian 目标使用原有动力学并在到达后结束。Reach 的零 XYZ 动作以当前实测 TCP 为目标，
-仍可替换正在执行的目标。控制端确认 Franky 正常结束后，等待新的有效 Idle 状态，并留出最后一次夹爪更新周期。
-任务成功停止时报告 `status: stopped` 和 `reason: task_step_limit`。任务达标需根据实测反馈另行判断。
+回执中的 `arm_submitted` 只表示目标已提交。Reach 的零 XYZ 动作以当前实测 TCP 为目标，仍可替换正在执行的目标。
+
+- `panda-reach-lab-v3` 的 `action-task` 末步保留流式目标，接纳后一个控制周期（125 ms）请求受控停止。通过停止确认和固定张开夹爪反馈检查后才回到 `disarmed`。详见 [Phase 6F](PHASE6F_HARDWARE_TERMINATION_CN.md)。
+- 旧版 Reach 和 Push 继续使用有限末目标，等待 Franky 正常结束和后续 Idle 样本，并留出最后一次夹爪更新周期。
+
+正常达到授权步数并完成收尾时报告 `status: stopped` 和 `reason: task_step_limit`。客户端输出 `episode_outcome=horizon`，退出码 0 仅表示回合正常结束。任务达标需另行验证。
+
 夹爪 `closing_contact` 表示 Driver 报告闭合接触，仍需现场判断抓持。
 
 需要中止时在 OptiPlex 运行 `xyz-access --stop`。断线或硬件故障在收尾阶段仍可中止。最后一个
@@ -525,3 +558,22 @@ Topic 的其他发布者。`gPR` 回显该请求、`gOBJ` 报告到位且编码�
 目标未确认。CLI 结束只停止等待，已被 Driver 接纳的请求仍由 Driver 处理，现场使用既有停止措施。
 `state-only` 节点持续提供遥测，GPU Policy 继续 `inference_only`。
 [Robotiq 输出及状态寄存器](https://assets.robotiq.com/website-assets/support_documents/document/2F-85_2F-140_UR_PDF_20210623.pdf#page=50)
+
+### Recorded Cartesian Home preview
+
+Use raw high-precision libfranka JSON lines from an existing recording, without
+shell prompts. The tool has no motion mode and creates no ROS, FCI or gripper client.
+
+```bash
+python3 -B scripts/preview_cartesian_home.py \
+    --echo /path/to/recording.jsonl --config configs/local/episode_reset.json \
+    --limits configs/local/panda_cartesian_move.json
+```
+
+For dynamic validation provide the matching last sample's actual Robotiq register
+with `--recorded-gpo` and host Unix timestamp with `--recorded-unix-ns`. Only use
+trusted configuration files. Dynamic mode can invoke the configured local read-only
+validator with these inputs. The robot's millisecond uptime cannot substitute for Unix time.
+A configuration error leaves the task bounds displayed for diagnostics and blocks planning.
+Exit code 1 indicates blockers. A fixed route preview is never marked certified.
+Recorded state cannot establish current robot readiness or authorize a motion.

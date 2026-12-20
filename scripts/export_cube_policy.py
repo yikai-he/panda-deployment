@@ -15,6 +15,7 @@ import numpy as np
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
+from panda_deployment.control_protocol import LAB_REACH_TASK
 from panda_deployment.perception.transforms import rotation_xyzw
 from panda_deployment.policy import (
     CONTROLLER,
@@ -85,15 +86,26 @@ def mjx_export(checkpoint: Path):
     return manifest, weights, observations, reference, parity
 
 
-def reach_parity_observations(torch, contract: dict, trajectory: Path | None) -> np.ndarray:
+def reach_parity_observations(torch, contract: dict, trajectory: Path | None) -> tuple[np.ndarray, int]:
     import maniskill_parallel_rl
     from maniskill_parallel_rl.observations import current_frame
 
-    bank_path = Path(maniskill_parallel_rl.__file__).parent / "assets" / "reach_banks.json"
-    if sha256_file(bank_path) != contract["raw_bank_sha256"]:
-        raise ValueError("Reach parity bank disagrees with checkpoint")
-    bank = json.loads(bank_path.read_text(encoding="utf-8"))
-    rows = np.array(bank["development"]["vectors"] + bank["train"]["vectors"][:14], dtype=np.float32)
+    if contract.get("schema") == "lab-v3":
+        import hashlib
+        from maniskill_parallel_rl.lab_v3 import scenes
+        from maniskill_parallel_rl.real_layout import world
+
+        _, bank = scenes("reach")
+        if hashlib.sha256(json.dumps(bank, sort_keys=True).encode()).hexdigest() != contract["bank_sha256"]:
+            raise ValueError("lab-v3 parity bank disagrees with checkpoint")
+        rows = np.array([[*world(r["object_initial_xyz_base"]), *r["goal_xyz_world"]]
+                         for split in ("train", "development") for r in bank[split]["vectors"]], dtype=np.float32)
+    else:
+        bank_path = Path(maniskill_parallel_rl.__file__).parent / "assets" / "reach_banks.json"
+        if sha256_file(bank_path) != contract["raw_bank_sha256"]:
+            raise ValueError("Reach parity bank disagrees with checkpoint")
+        bank = json.loads(bank_path.read_text(encoding="utf-8"))
+        rows = np.array(bank["development"]["vectors"] + bank["train"]["vectors"][:14], dtype=np.float32)
     centers = np.linspace([-.08, .50, .08], [.08, .86, .31], len(rows), dtype=np.float32)
     pads = np.repeat(centers[:, None, :], 2, axis=1)
     width = np.linspace(0, .085, len(rows), dtype=np.float32)
@@ -121,7 +133,7 @@ def reach_parity_observations(torch, contract: dict, trajectory: Path | None) ->
                 raise ValueError("Reach trajectory contains no observations")
             indices = np.linspace(0, len(samples) - 1, min(256, len(samples)), dtype=int)
             observations = np.concatenate((observations, samples[indices]), axis=0)
-    return observations
+    return observations, len(rows)
 
 
 def maniskill_export(checkpoint: Path, trajectory: Path | None, torch):
@@ -135,6 +147,10 @@ def maniskill_export(checkpoint: Path, trajectory: Path | None, torch):
     spaces = SimpleNamespace(single_observation_space=SimpleNamespace(shape=(39,)),
                              single_action_space=SimpleNamespace(shape=(4,), high=np.ones(4, np.float32),
                                                                  low=-np.ones(4, np.float32)))
+    if environment["task"] == LAB_REACH_TASK:
+        spaces.action_mask = torch.tensor(contract["action_mask"], dtype=torch.float32)
+        spaces.fixed_action = torch.tensor(contract["fixed_action"], dtype=torch.float32)
+        spaces.active_action_dim = 3
     actor = Actor(spaces, config["hidden_sizes"]).eval()
     state = payload["actor"]
     for key, tensor in actor.state_dict().items():
@@ -144,7 +160,7 @@ def maniskill_export(checkpoint: Path, trajectory: Path | None, torch):
         if key in ("action_scale", "action_bias") and not torch.equal(value, tensor):
             raise ValueError(f"unsupported Reach actor output rescaling: {key}")
     actor.load_state_dict(state, strict=True)
-    observations = reach_parity_observations(torch, contract, trajectory)
+    observations, bank_samples = reach_parity_observations(torch, contract, trajectory)
     with torch.inference_mode():
         reference = actor.get_eval_action(torch.from_numpy(observations)).numpy()
     weights = {f"{part}{i}": state[f"{name}.{part}"].numpy()
@@ -164,7 +180,7 @@ def maniskill_export(checkpoint: Path, trajectory: Path | None, torch):
             "split", "episodes", "episode_success", "final_success", "mean_return", "return_std", "mean_final_tcp_error_m",
         )}
         manifest["evaluation_sha256"] = sha256_file(report_path)
-    parity = {"reach_bank_samples": 64, "trajectory_samples": len(observations) - 64}
+    parity = {"reach_bank_samples": bank_samples, "trajectory_samples": len(observations) - bank_samples}
     if trajectory is not None:
         parity["trajectory_sha256"] = sha256_file(trajectory)
     return manifest, weights, observations, reference, parity
@@ -198,7 +214,7 @@ def main() -> None:
         model = staging / "model.npz"
         np.savez(model, **weights)
         layers = load_mean_layers(model, torch)
-        deployed = np.stack([evaluate_mean(torch, layers, obs) for obs in observations])
+        deployed = np.stack([evaluate_mean(torch, layers, obs, manifest["environment"]["task"]) for obs in observations])
         error = np.abs(reference - deployed)
         parity.update(samples=len(observations), task_id=None, tolerance=PARITY_TOLERANCE,
                       max_abs_error=float(error.max()), mean_abs_error=float(error.mean()), torch=torch.__version__)

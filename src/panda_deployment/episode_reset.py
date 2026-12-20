@@ -6,7 +6,7 @@ import math
 import os
 import subprocess
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -35,6 +35,27 @@ class Bounds:
 
     def contains(self, point):
         return all(a <= value <= b for a, value, b in zip(self.low, point, self.high))
+
+
+@dataclass(frozen=True)
+class ResetWorkspace:
+    bounds: Bounds
+    review: str
+
+    @classmethod
+    def load(cls, data):
+        if not isinstance(data, dict) or set(data) != {"min", "max", "review"}:
+            raise ValueError("reset_workspace_base_m requires min, max and review")
+        review = data["review"]
+        if not isinstance(review, str) or not review.strip():
+            raise ValueError("reset workspace requires a site review reference")
+        bounds = Bounds.load(data, 3, "reset workspace")
+        if any(a >= b for a, b in zip(bounds.low, bounds.high)):
+            raise ValueError("reset workspace must have positive extent on every axis")
+        return cls(bounds, review.strip())
+
+    def apply(self, limits):
+        return replace(limits, workspace_min=self.bounds.low, workspace_max=self.bounds.high)
 
 
 @dataclass(frozen=True)
@@ -190,6 +211,10 @@ class ResetPlan:
     gripper: Tuple[int, int, int]
     dynamic: Optional[DynamicReset] = None
     landing_tolerance_m: Optional[float] = None
+    workspace: Optional[ResetWorkspace] = None
+
+    def limits_for_reset(self, limits):
+        return self.workspace.apply(limits) if self.workspace else limits
 
     @classmethod
     def load(cls, path, limits):
@@ -200,6 +225,9 @@ class ResetPlan:
         mode = data.get("mode", "fixed")
         if mode not in ("fixed", "dynamic"):
             raise ValueError("reset mode must be fixed or dynamic")
+        workspace = None
+        if "reset_workspace_base_m" in data:
+            workspace = ResetWorkspace.load(data["reset_workspace_base_m"])
         landing_tolerance = None
         if "landing_tolerance_m" in data:
             landing_tolerance = finite_number(data["landing_tolerance_m"], "landing_tolerance_m")
@@ -213,9 +241,9 @@ class ResetPlan:
             raise ValueError("reset Robotiq position, speed, and force must be register bytes")
         digest = hashlib.sha256(source).hexdigest()
         if mode == "dynamic":
-            dynamic = DynamicReset.load(data, path, initial, limits)
+            dynamic = DynamicReset.load(data, path, initial, workspace.apply(limits) if workspace else limits)
             return cls(digest, None, None, (initial,), orientation, values, dynamic,
-                       landing_tolerance_m=landing_tolerance)
+                       landing_tolerance_m=landing_tolerance, workspace=workspace)
         entry = finite_vector(data["entry_ee_position_base_m"], 3, "reset entry EE position")
         tolerance = finite_number(data["entry_tolerance_m"], "reset entry tolerance")
         if not 0 < tolerance <= limits.reset_entry_limit_m:
@@ -224,7 +252,8 @@ class ResetPlan:
         if not isinstance(waypoints, list):
             raise ValueError("reset return waypoints must be a list of Robot Base XYZ positions")
         targets = tuple(finite_vector(point, 3, "reset waypoint") for point in waypoints) + (initial,)
-        plan = cls(digest, entry, tolerance, targets, orientation, values, landing_tolerance_m=landing_tolerance)
+        plan = cls(digest, entry, tolerance, targets, orientation, values,
+                   landing_tolerance_m=landing_tolerance, workspace=workspace)
         plan.validate(entry, entry, orientation, limits)
         return plan
 
@@ -235,11 +264,12 @@ class ResetPlan:
             raise ValueError("current EE is outside the approved reset entry tolerance")
         if orientation_error(orientation, self.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
             raise ValueError("commanded EE orientation differs from the approved reset orientation")
-        return checked_segments(measured, commanded, self.targets, limits)
+        return checked_segments(measured, commanded, self.targets, self.limits_for_reset(limits))
 
     def prepare_dynamic(self, state, limits, monitor):
         if orientation_error(state.commanded_ee_quaternion_xyzw, self.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
             raise ValueError("commanded EE orientation differs from the approved reset orientation")
+        limits = self.limits_for_reset(limits)
         targets = self.dynamic.targets(state, self.targets[-1], limits)
         segments = checked_segments(state.measured_ee_base_m, state.commanded_ee_base_m, targets, limits)
         request = {
@@ -275,6 +305,10 @@ class ResetPlan:
         return self.preview_segments(self.validate(measured, commanded, orientation, limits), orientation)
 
     def preview_segments(self, segments, orientation):
-        return {"execution_disabled": True, "frame": "robot_base", "config_sha256": self.config_sha256,
-                "held_ee_quaternion_base_xyzw": orientation, "segments": segments,
-                "gripper_after_return": self.gripper_settings}
+        result = {"execution_disabled": True, "frame": "robot_base", "config_sha256": self.config_sha256,
+                  "held_ee_quaternion_base_xyzw": orientation, "segments": segments,
+                  "gripper_after_return": self.gripper_settings}
+        if self.workspace:
+            result["reset_workspace_base_m"] = dict(min=self.workspace.bounds.low, max=self.workspace.bounds.high,
+                                                    review=self.workspace.review)
+        return result

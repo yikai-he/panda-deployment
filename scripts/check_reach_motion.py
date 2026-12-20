@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Read-only lab-v3 configuration check. No ROS, Franky, policy weights or hardware."""
+import argparse
+import math
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from panda_deployment.cartesian_home import CartesianRoute, HOME
+from panda_deployment.control_protocol import LAB_REACH_TASK
+from panda_deployment.franky_motion import Limits, POLL_S
+from panda_deployment.policy import task_control
+
+
+def check(limits, steps):
+    control = task_control(LAB_REACH_TASK)
+    period = control.period_ns / 1e9
+    scale = control.xyz_scale_m
+    diagonal = scale * math.sqrt(3)
+    v, a, j = limits.dynamics.planner_axis_limits
+    # From rest, integrating a(t) <= min(j*t, a) gives a displacement bound.
+    # The independent speed bound still applies. Neither includes braking.
+    ramp = min(period, a / j)
+    rest = period - ramp
+    first = min(v*period, j*ramp**3/6 + .5*j*ramp**2*rest + .5*a*rest**2)
+    margins = [min(x-lo, hi-x) for x, lo, hi in zip(HOME, limits.workspace_min, limits.workspace_max)]
+    errors, warnings = [], []
+    if not limits.contains(HOME):
+        errors.append("MA Home 在任务工作区外，lab-v3 无法授权")
+    elif min(margins) < scale - 1e-12:
+        warnings.append("从 Home 发出的部分满幅目标会超出任务工作区")
+    if limits.measured_ee_speed_limit_m_s is None:
+        errors.append("缺少显式 measured_ee_speed_limit_m_s，lab-v3 无法启动")
+    elif limits.max_speed < limits.dynamics.velocity_m_s:
+        warnings.append("实测速度上限低于规划合速度上限，需核对运动中是否触发监督")
+    if limits.target_error_limit_m < diagonal:
+        warnings.append("三轴满幅请求超过活动目标距离阈值，可能在下一次监督时触发停止")
+    if first < scale:
+        warnings.append("从静止开始，首周期无法走完单轴满幅请求，后续动作仍可更新目标")
+    if limits.timeout <= steps*period:
+        warnings.append("总运动时限未给末步周期及轮询留出余量")
+    if limits.state_age_ns <= POLL_S*1e9:
+        warnings.append("允许的状态间隔不大于常规轮询周期")
+    return margins, first, errors, warnings
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--limits", type=Path, default=ROOT / "configs/local/panda_cartesian_move.json")
+    parser.add_argument("--home", type=Path, help="可选，已审核的 Cartesian Home 配置")
+    parser.add_argument("--steps", type=int, default=200)
+    args = parser.parse_args()
+    if args.steps < 1:
+        parser.error("--steps 必须为正整数")
+    print("仅离线检查 lab-v3 Reach，不连接设备，不发送动作")
+    print("任务配置", args.limits.resolve())
+    try:
+        limits = Limits.load(args.limits, require_approved_dynamics=True, reach_only=True)
+        margins, first, errors, warnings = check(limits, args.steps)
+    except (OSError, ValueError, OverflowError) as exc:
+        print("配置读取失败", exc)
+        return 2
+    if args.home:
+        try:
+            CartesianRoute.load(args.home, limits)
+            print("Home 配置格式与容差检查通过", args.home.resolve())
+        except (OSError, ValueError, OverflowError) as exc:
+            errors.append(f"Home 配置无效 {exc}")
+    else:
+        print("未检查 Home 路线文件，可用 --home 指定")
+    control = task_control(LAB_REACH_TASK)
+    t = control.period_ns / 1e9
+    d = limits.dynamics
+    print(f"{control.policy_hz} Hz，每轴 {1000*control.xyz_scale_m:g} mm，三轴合长 {1000*math.sqrt(3)*control.xyz_scale_m:.3f} mm")
+    print("Home EE (m)", HOME, "XYZ 最近边界余量 (mm)", [round(x*1000, 3) for x in margins])
+    print(f"规划合量上限 {d.velocity_m_s:g} m/s，{d.acceleration_m_s2:g} m/s²，{d.jerk_m_s3:g} m/s³")
+    print("实测速度上限 (m/s)", limits.measured_ee_speed_limit_m_s)
+    print(f"跟踪误差阈值 {1000*limits.tracking_error_limit_m:g} mm，活动目标距离阈值 {1000*limits.target_error_limit_m:g} mm")
+    print(f"静止首周期单轴位移上界 {1000*first:.4f} mm，匀速单轴每周期上界 {1000*t*d.planner_axis_limits[0]:.4f} mm")
+    print(f"{args.steps} 步理想用时 {args.steps*t:g} s，总运动时限 {limits.timeout:g} s")
+    for item in errors:
+        print("[阻塞]", item)
+    for item in warnings:
+        print("[提示]", item)
+    print("静态检查结束，位移上界不代表真实响应，未验证实际跟踪、碰撞或停车距离。")
+    return 2 if errors else 1 if warnings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

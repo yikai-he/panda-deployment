@@ -1,0 +1,194 @@
+"""Exercise the production lab-v3 controller loop without ROS, SDK or network I/O."""
+from collections import deque
+from dataclasses import replace
+import json
+from pathlib import Path
+import threading
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+
+from scripts import ros_state_reader as client
+from test_cartesian_home import frame, rig
+from test_controller_replay import Clock, FakeRos, fm, franky_readonly, hc, summaries
+
+CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml"
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("two", "task_step_limit"), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
+    ("manual", "stop_requested"), ("late_stop", "stop_requested"),
+    ("disconnect", "xyz_action_sender_disconnected"), ("grip", "robotiq_stop_unconfirmed"),
+    ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
+    ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
+])
+def test_production_loop(case, reason, rig, monkeypatch, tmp_path):
+    clock, ros, grants = Clock(), FakeRos(), deque()
+    for module in (hc, fm, franky_readonly):
+        monkeypatch.setattr(module, "time", clock)
+
+    class Event(threading.Event):
+        def wait(self, timeout):
+            clock.sleep(timeout)
+
+    monkeypatch.setattr(hc, "threading", NS(Event=Event, Lock=threading.Lock))
+    monkeypatch.setattr(hc, "XYZ_SOCKET", tmp_path / "fake.sock")
+    sock = Mock()
+    monkeypatch.setattr(hc, "socket", sock)
+    def receive(_):
+        if not grants:
+            raise BlockingIOError
+        return grants.popleft(), None
+    sock.socket.return_value.recvfrom.side_effect = receive
+    rows = summaries(monkeypatch)
+    adapter = hc.load_preview_adapter(CONFIG)
+    adapter.diagnostic_goal_world_m = [.038, .595, .0697755]
+    limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01,
+                     target_error_limit_m=.045, timeout=.25 if case == "timeout" else 60.)
+    robot = rig.robot
+    robot.active = False
+    robot.poll_motion.side_effect = lambda: not robot.active
+    robot.stop.side_effect = lambda: setattr(robot, "active", False)
+    switches, receipts, results, commands = [], [], [], []
+    def move(motion, *, asynchronous):
+        assert asynchronous
+        robot.active = motion != "stop"
+        if not robot.active:
+            switches.append(clock.ns)
+    robot.move.side_effect = move
+    def join(*, timeout):
+        if case == "fallback" and not robot.stop.called:
+            clock.sleep(timeout)
+            return False
+        clock.sleep(timeout if case == "join" else .001)
+        if case == "late_stop":
+            grants.append(b"stop")
+        if case == "disconnect":
+            ros.publishers.remove(hc.ACTION_PREVIEW_TOPIC)
+        return case != "join"
+    robot.join_motion.side_effect = join
+
+    def state(_):
+        raw = frame(0, angle=0)
+        raw.time.to_msec = lambda: clock.ns // 10**6
+        raw.robot_mode.name = "Move" if robot.active else "Idle"
+        if case == "moving" and switches:
+            raw.dq[0] = .02
+        if case == "contact" and len(receipts) == 2:
+            raw.cartesian_contact[0] = 1
+        return raw
+    type(robot).state = property(state)
+    ros.get_name = lambda: "/fake"
+    ros.get_master = lambda: NS(getSystemState=lambda: (1, "", [[], [], []]))
+    ros.Publisher(hc.ACTION_PREVIEW_TOPIC, str, 1)
+    ros.Publisher(hc.ROBOTIQ_INPUT, NS, 1)
+    ros.Subscriber(hc.ROBOTIQ_OUTPUT, NS, lambda m: commands.append(m.data), 1)
+    ros.Subscriber(hc.RESULT, str, lambda m: results.append(hc.decode(m.data)), 1)
+    def receipt(m):
+        r = json.loads(m.data)
+        assert r["accepted"], r
+        receipts.append((r, clock.ns))
+        if case == "manual" and not r["task_steps_remaining"]:
+            grants.append(b"stop")
+    ros.Subscriber(hc.ACTION_PREVIEW_RESULT_TOPIC, str, receipt, 1)
+    old = None
+    retried = False
+    def publish(m):
+        nonlocal old, retried
+        s = hc.decode(m.data)
+        assert s.sequence < 2000
+        ros.subscribers[hc.ROBOTIQ_INPUT](NS(gACT=1, gGTO=1, gSTA=3, gOBJ=3,
+                                             gFLT=0, gPR=1 if case == "grip" else 0, gPO=0, gCU=0))
+        if s.sequence == 2:
+            steps = 200 if case == "two" else 2
+            grants.append(f"{clock.ns} {steps} 20 5".encode())
+        if results and s.controller_status in ("fault","disarmed","stopped"):
+            if case == "two" and not retried:
+                assert s.controller_status == "disarmed" and s.measurement.robot_mode == "Idle"
+                retried = True
+                grants.append(f"{clock.ns} 1 20 5".encode())
+                return
+            ros.closed = True
+            return
+        if s.controller_status not in ("armed", "moving"):
+            return
+        if retried and s.controller_status == "armed" and old:
+            ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=old))
+            old = None
+            return
+        sign = 0 if case == "zero" else -1 if case == "reverse" and receipts else 1
+        action = hc.ActionPreview(s.session_id, s.sequence, "b"*32, [sign]*3+[-1], True, True, hc.LAB_REACH_TASK)
+        wire = hc.encode(action)
+        if not old:
+            old = wire
+        ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=wire))
+    ros.Subscriber(hc.STATE, str, publish, 1)
+    hc.run_controller(ros, str, object, object, rig.sdk, robot, limits, robotiq_message_type=NS,
+                      preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS, home_route=rig.route)
+    assert len(rows) == len(results) == (2 if case == "two" else 1)
+    assert [r.reason for r in results] == [reason]*len(rows)
+    assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
+    assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
+    if case == "two":
+        assert [r["accepted_action_count"] for r in rows] == [200,1]
+        assert rows[0]["observed_action_acceptance_hz"] == pytest.approx(8)
+        assert rows[0]["episode_id"] != rows[1]["episode_id"]
+        assert len(commands) == 2 and all(c.rPR == 0 for c in commands)
+    if reason == "task_step_limit":
+        for row in rows:
+            life = row["reach_lifecycle"]
+            assert row["stop_confirmed"] and row["final_controller_state"] == "disarmed"
+            assert life["window_geometry"]["inside_radius"] and life["idle_geometry"]["inside_radius"]
+            assert life["episode_outcome"] == "horizon" and life["task_success"] is None
+            assert life["window_offset_ms"] == 0
+            assert not life["finite_finalization_started"]
+        if case == "zero":
+            assert not switches and not robot.move.called
+        else:
+            assert switches[-1] - receipts[-1][1] == 125_000_000
+    elif reason == "stop_requested":
+        assert rows[0]["final_controller_state"] == "stopped"
+    else:
+        assert results[0].status == "failed" and rows[0]["final_controller_state"] == "fault"
+
+
+@pytest.mark.parametrize("reason,outcome", [
+    ("task_step_limit", "horizon"), ("stop_requested", "manual_stop"),
+    ("controlled_stop_failed", "stop_unconfirmed"), ("motion_completion_timeout", "motion_timeout"),
+    ("task_action_rejected", "action_rejected"), ("xyz_action_sender_disconnected", "sender_lost"),
+])
+def test_client_terminal_result(monkeypatch, reason, outcome):
+    clock = Clock()
+    monkeypatch.setattr(client, "time", clock)
+    session = "a"*32
+    initial = dict(session_id="reader", controller_state=dict(session_id=session, sequence=5))
+    policy = dict(action_ready_monotonic_ns=clock.ns, execution_mode="inference_only",
+                  action_valid=True, observation_valid=True, task=hc.LAB_REACH_TASK, action=[0,0,0,-1],
+                  robot_state=dict(status="ok", controller_status="armed", controller_sequence=5,
+                                   reader_session_id="reader", controller_session_id=session))
+    monkeypatch.setattr(client, "live_policy_rows", lambda *a, **k: iter([policy]))
+    monkeypatch.setattr(client, "fresh_controller_snapshot", lambda *a: initial)
+    replies, results = deque(), deque()
+    def publish(wire):
+        req = hc.decode(wire)
+        reply = dict(xyz_receipt=True, session_id=session, state_sequence=5,
+                     accepted=True, task_steps_remaining=0)
+        replies.append(json.dumps(dict(reply, request_id="other", accepted=False)))
+        replies.append(json.dumps(dict(reply, request_id=req.request_id)))
+        for sid, seq in [(session,4), ("c"*32,5)]:
+            results.append(hc.encode(hc.MotionResult(sid,seq,clock.time_ns(),"failed","old")))
+        status = "stopped" if reason in ("task_step_limit","stop_requested") else "failed"
+        results.append(hc.encode(hc.MotionResult(session,5,clock.time_ns(),status,reason)))
+    response = client.send_task_actions(FakeRos(), NS(publish=publish), [], replies, results, None, None, initial)
+    assert response["motion_result"]["reason"] == reason
+    assert response["episode_outcome"] == outcome and response["task_success"] is None
+    assert response["task_steps_remaining"] == 0
+
+
+def test_grant_during_join_is_not_a_new_authorization(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(hc, "time", clock)
+    channel = Mock()
+    channel.recvfrom.side_effect = [(f"{clock.ns-1} 200 20 5".encode(), None), BlockingIOError()]
+    assert hc.poll_xyz_access(channel, True, threading.Event(), grant_after_ns=clock.ns) is None

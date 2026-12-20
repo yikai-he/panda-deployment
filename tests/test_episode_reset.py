@@ -91,6 +91,7 @@ RECORDED_TARGET = (0.662516, -0.0414817, 0.260)
 RECORDED_LANDING = (0.661342, -0.0412345, 0.256942)
 
 
+@pytest.mark.parametrize("separate_box", [False, True])
 @pytest.mark.parametrize(("reset", "configured_tolerance", "landed", "accepted", "next_step_blocked", "home_drift"), [
     pytest.param(True, None, RECORDED_LANDING, False, False, 0, id="reset-default-rejects-trace"),
     pytest.param(True, 0.004, RECORDED_LANDING, True, False, 0, id="reset-override-accepts-trace"),
@@ -99,7 +100,7 @@ RECORDED_LANDING = (0.661342, -0.0412345, 0.256942)
     pytest.param(False, 0.004, RECORDED_LANDING, False, False, 0, id="point-to-point-keeps-default"),
     pytest.param(True, 0.025, RECORDED_START, False, False, 0, id="reset-still-requires-progress"),
 ])
-def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_tolerance, landed, accepted,
+def test_recorded_reset_waypoint_landing(reset_files, caplog, separate_box, reset, configured_tolerance, landed, accepted,
                                          next_step_blocked, home_drift):
     config, data, args = reset_files
     limits = replace(hardware.Limits.load(Path(args[3])), workspace_min=(0, -0.1, 0), **equal_positions(0.045))
@@ -108,6 +109,10 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_
                 initial_ee_position_base_m=home)
     if configured_tolerance is not None:
         data["landing_tolerance_m"] = configured_tolerance
+    if reset and separate_box:
+        # The replay starts below the task floor, inside the reviewed reset box.
+        limits = replace(limits, workspace_min=(0, -0.1, 0.25))
+        data["reset_workspace_base_m"] = dict(min=[0.6, -0.1, 0.23], max=[0.7, 0, 0.31], review="fixture")
     config.write_text(json.dumps(data))
     plan = hardware.ResetPlan.load(config, limits)
     assert plan.landing_tolerance_m == configured_tolerance
@@ -150,6 +155,17 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_
             return hardware.execute_episode_reset(controller, plan, lambda: False, Mock(), lambda: True,
                                                   restore_gripper)
 
+        if plan.workspace:
+            controller.read()
+            assert "outside" in controller._admission_issue()
+            result, _ = hardware.prepare_reset_preview(controller, plan, False, Mock(), lambda: True)
+            assert result["reset_workspace_base_m"]["review"] == "fixture"
+            assert controller.limits is limits
+            with pytest.raises(RuntimeError, match="preview interrupted"):
+                hardware.prepare_reset_preview(controller, plan, True,
+                                               Mock(side_effect=RuntimeError("preview interrupted")), lambda: True)
+            assert controller.limits is limits
+            controller._admission_issue.reset_mock()
         if next_step_blocked:
             with pytest.raises(RuntimeError, match="initial EE gap plus requested translation exceeds the step limit"):
                 run_reset()
@@ -177,6 +193,7 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, reset, configured_
             controller.read()
             controller.supervise()
 
+    assert controller.limits is limits
     error = math.dist(landed, RECORDED_TARGET)
     assert results[0].final_error_m == pytest.approx(error)
     assert results[0].reason == (None if accepted else "target_not_reached")
@@ -285,3 +302,75 @@ def test_dynamic_validation_polls_for_stop_and_can_be_interrupted(dynamic_files)
     with pytest.raises(RuntimeError, match="local stop"):
         plan.prepare_dynamic(state, limits, monitor)
     assert monitor.call_count == 2
+
+
+@pytest.mark.parametrize("override", [
+    None, {}, {"review": " "}, {"max": [0.26, 0.2, 0.6]}, {"min": [0.24, 0, 0.6]},
+    {"min": [0.24, 0, float("nan")]}, {"max_speed_m_s": 1.0},
+])
+def test_reset_box_rejects_bad_review_geometry_or_other_overrides(reset_files, override):
+    config, data, args = reset_files
+    box = dict(min=[0.24, 0, 0.4], max=[0.3, 0.2, 0.6], review="fixture")
+    data["reset_workspace_base_m"] = dict(box, **override) if override else override
+    config.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        hardware.ResetPlan.load(config, hardware.Limits.load(Path(args[3])))
+
+
+def test_dynamic_workspace_reaches_validator_without_changing_task_limits(dynamic_files, monkeypatch):
+    config, data, _, limits, _, state = dynamic_files
+    task = replace(limits, workspace_min=(0.26, 0, 0))
+    assert not task.contains(state.measured_ee_base_m)
+    with pytest.raises(ValueError, match="workspace"):
+        hardware.ResetPlan.load(config, task)
+    data["reset_workspace_base_m"] = dict(min=[0.18, 0, 0.39], max=[0.42, 0.4, 0.57], review="fixture")
+    config.write_text(json.dumps(data))
+    plan = hardware.ResetPlan.load(config, task)
+    validate = Mock(wraps=episode_reset.validate_route)
+    monkeypatch.setattr(episode_reset, "validate_route", validate)
+    plan.prepare_dynamic(state, task, lambda: None)
+    expected = replace(task, workspace_min=(0.18, 0, 0.39), workspace_max=(0.42, 0.4, 0.57))
+    assert validate.call_args.args[1]["limits"] == expected.validator_limits()
+    assert plan.limits_for_reset(task) == expected
+    assert not task.contains(state.measured_ee_base_m)
+
+
+def home_recording(flip=False):
+    pos = [0.25, 0.125, 0.5]
+    pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *pos, 1]
+    command = pose.copy()
+    if flip:
+        command[5] = command[10] = -1
+    return [json.dumps(dict(O_T_EE=pose, O_T_EE_c=command, q=[0]*7, dq=[0]*7,
+                            O_dP_EE_c=[0]*6, O_ddP_EE_c=[0]*6, robot_mode="Idle",
+                            current_errors=[], joint_collision=[0]*7, joint_contact=[0]*7,
+                            cartesian_collision=[0]*6, cartesian_contact=[0]*6, time=t))
+            for t in (100, 120)]
+
+
+def test_recording_refuses_flipped_command_and_missing_feedback(dynamic_files):
+    from scripts.preview_cartesian_home import preview
+    config, _, mode, limits, _, _ = dynamic_files
+    result = preview(home_recording(True), config, limits, 30, 123)
+    assert result["measured_to_command_deg"] == pytest.approx(180)
+    assert result["blockers"] and not result["segments"]
+    assert "gPO" in preview(home_recording(), config, limits)["blockers"][0]
+    assert "timestamp" in preview(home_recording(), config, limits, 30)["blockers"][0]
+    result = preview(home_recording(), config, limits, 30, 123)
+    assert result["route_validated"] and result["segments"] and result["execution_disabled"]
+    mode.write_text("collision")
+    result = preview(home_recording(), config, limits, 30, 123)
+    assert result["blockers"] and not result["segments"] and not result["route_validated"]
+
+
+def test_recording_fixed_home_and_bad_data(reset_files):
+    from scripts.preview_cartesian_home import preview
+    config, _, args = reset_files
+    limits = hardware.Limits.load(Path(args[3]))
+    result = preview(home_recording(), config, limits)
+    assert len(result["segments"]) == 3 and not result["route_validated"]
+    assert result["execution_disabled"] and not result["blockers"]
+    with pytest.raises(ValueError):
+        preview([], config, limits)
+    with pytest.raises(ValueError):
+        preview(["libfranka: connection refused"], config, limits)

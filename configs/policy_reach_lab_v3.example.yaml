@@ -1,0 +1,41 @@
+# 放在 configs/local/。模型路径相对于此 YAML。lab-v3 固定张开夹爪。实机须复核 MA 工具坐标和相机标定。
+task: panda-reach-lab-v3
+artifact: ../../artifacts/panda-reach-lab-v3
+canonicalize_cube_orientation: false
+max_frame_age_s: 0.2
+calibration:
+  status: uncalibrated
+  reference: null  # 填写标定来源与复核状态
+  camera_frame: l515_color_optical_frame
+  # T_A_B 将 B 系的点变到 A 系。列向量左乘，平移单位为米。
+  # Base → Policy World，沿用旧版 Reach 的坐标约定。
+  T_policy_world_base:
+    - [0, -1, 0, 0]
+    - [1,  0, 0, 0.16]
+    - [0,  0, 1, 0]
+    - [0,  0, 0, 1]
+  # L515 彩色光学坐标系 → Robot Base。不要重复应用彩色到深度的变换。
+  T_base_camera:
+    - [null, null, null, null]
+    - [null, null, null, null]
+    - [null, null, null, null]
+    - [0, 0, 0, 1]
+  # 任务物体坐标系 → CAD。仅适用于原点和轴向重合的模型。
+  T_cad_task_object:
+    - [1, 0, 0, 0]
+    - [0, 1, 0, 0]
+    - [0, 0, 1, 0]
+    - [0, 0, 0, 1]
+robot_state:
+  source: ros1
+  topic: /panda_hardware/state
+  ipc_directory: null  # 启动脚本会注入 lab.env 中的 ROS_STATE_DIR
+  frame: robot_base
+  frame_validation_status: unverified
+  tcp_reference: ee_proxy
+  tcp_offset_ee_m: [0, 0, -0.0792245]  # MA EE 到模型虚拟 TCP，单位 m，非实测指尖
+  max_age_s: 0.2
+  max_receive_skew_s: 0.2
+goal:
+  frame: policy_world
+  position_m: [null, null, null]  # lab-v3 本回合固定目标，单位 m

@@ -48,6 +48,11 @@ class CartesianRoute:
             raise ValueError("invalid angular speed or Home tolerances")
         return cls(ref, lo, hi, speed, pos, angle)
 
+    def at_home(self, sample, command, orientation):
+        return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
+                and max(orientation_error(q, XYZW) for q in (sample.ee_quaternion_base_xyzw, orientation))
+                <= self.home_tolerance_rad)
+
     def home_limits(self, limits):
         return replace(limits, workspace_min=self.workspace_min_base_m, workspace_max=self.workspace_max_base_m)
 
@@ -103,11 +108,6 @@ def run_home(sdk, robot, limits, route, confirm, emit):
         time.sleep(POLL_S)
         return snapshot(first)
 
-    def at_home(sample, command, orientation):
-        return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= route.home_tolerance_m
-                and max(orientation_error(q, XYZW) for q in (sample.ee_quaternion_base_xyzw, orientation))
-                <= route.home_tolerance_rad)
-
     motion = home_motion(sdk, limits)
     if not robot.poll_motion():
         raise RuntimeError("another motion is active")
@@ -116,7 +116,7 @@ def run_home(sdk, robot, limits, route, confirm, emit):
          commanded_base_m=cmd, commanded_xyzw=quat, q_rad=start.joint_positions_rad,
          distance_m=math.dist(start.ee_position_base_m, HOME),
          rotation_deg=math.degrees(orientation_error(start.ee_quaternion_base_xyzw, XYZW)))
-    if at_home(start, cmd, quat):
+    if route.at_home(start, cmd, quat):
         emit("already_home")
         return
     if not confirm():
@@ -132,7 +132,7 @@ def run_home(sdk, robot, limits, route, confirm, emit):
     if not robot.poll_motion():
         raise RuntimeError("motion active before submission")
     check_sample_timing(before, None, limits)
-    if at_home(before, current, rotation):
+    if route.at_home(before, current, rotation):
         emit("already_home")
         return
 
@@ -153,7 +153,7 @@ def run_home(sdk, robot, limits, route, confirm, emit):
                     or not planner_at_rest(raw, sample)):
                 settled = 0
                 continue
-            if not at_home(sample, command, orientation):
+            if not route.at_home(sample, command, orientation):
                 raise RuntimeError("Cartesian Home endpoint mismatch")
             settled += 1
     except BaseException as exc:

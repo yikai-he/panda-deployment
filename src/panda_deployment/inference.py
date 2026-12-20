@@ -10,10 +10,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from .control_protocol import PUSH_TASK, REACH_TASK, finite_vector
+from .control_protocol import PUSH_TASK, LAB_REACH_TASK, REACH_TASKS, finite_vector
 from .perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from .perception.transforms import compose, rotation_matrix_xyzw, rotation_xyzw, transform_point, validate_transform
-from .policy import CubePolicy, checked_action, checked_observation, task_control
+from .policy import CubePolicy, check_lab_reach_frames, checked_action, checked_observation, task_control
 from .robot_state import HARDWARE_STATE_TOPIC, TOPIC, gripper_ratio, read_snapshot
 
 
@@ -73,6 +73,8 @@ class PolicyInputs:
 
     @classmethod
     def from_config(cls, config: dict) -> PolicyInputs:
+        if config.get("task") == LAB_REACH_TASK:
+            check_lab_reach_frames(config)
         calibration = config["calibration"]
         state, goal = config["robot_state"], config["goal"]
         status = calibration["status"]
@@ -100,7 +102,7 @@ class PolicyInputs:
         )
         if status == "calibrated" and np.allclose(base_from_camera, np.eye(4)):
             raise ValueError("identity T_base_camera requires explicit uncalibrated mode")
-        canonicalize = config.get("canonicalize_cube_orientation", False) if config.get("task") == REACH_TASK else False
+        canonicalize = config.get("canonicalize_cube_orientation", False) if config.get("task") in REACH_TASKS else False
         if not isinstance(canonicalize, bool):
             raise ValueError("canonicalize_cube_orientation must be a boolean")
         return cls(camera_frame, status, reference, world_from_base, base_from_camera,
@@ -323,7 +325,9 @@ class PolicySession:
                 if not live:
                     raise ValueError("ROS1 robot state is live only; use manual inputs for recorded RGB-D")
                 self.ros_state = RosPolicyState(config["robot_state"], path.resolve().parent, inputs.world_from_base)
-                if self.task == REACH_TASK and self.ros_state.tcp_offset_ee_m is None:
+                if self.task == LAB_REACH_TASK:
+                    self.ros_state.tcp_offset_source = "lab_v3_ma_virtual_tcp"
+                if self.task in REACH_TASKS and self.ros_state.tcp_offset_ee_m is None:
                     raise ValueError("Reach ROS requires hardware state with an explicit EE-to-TCP offset")
             self.inputs = inputs
             self.artifact = (path.resolve().parent / Path(config["artifact"]).expanduser()).resolve()
@@ -359,7 +363,7 @@ class PolicySession:
                 "goal": {"frame": "policy_world", "position_m": inputs.goal_m.tolist()},
                 "max_frame_age_s": inputs.max_frame_age_s,
                 **({"canonicalize_cube_orientation": inputs.canonicalize_cube_orientation}
-                   if self.task == REACH_TASK else {}),
+                   if self.task in REACH_TASKS else {}),
             },
         }
 
@@ -442,7 +446,7 @@ class PolicySession:
             if inputs.canonicalize_cube_orientation:
                 data["raw_cube_quaternion_xyzw"] = rotation_xyzw(world_pose[:3, :3]).tolist()
             started = time.monotonic_ns()
-            if self.task == REACH_TASK:
+            if self.task in REACH_TASKS:
                 failure_stage = "invalid_policy_timestamp"
                 decision_ns = started if self.live else frame.timestamp_ns
                 if decision_ns is None and not self.live:
@@ -458,7 +462,12 @@ class PolicySession:
                     return data
                 self.last_decision_ns = decision_ns
                 distance = np.linalg.norm(observation[:3] - observation[36:39])
-                data.update(tcp_goal_distance_m=float(distance), task_success=bool(distance <= np.float32(0.05)))
+                data["tcp_goal_distance_m"] = float(distance)
+                if self.task == LAB_REACH_TASK:
+                    # Physical success also requires contact evidence unavailable here.
+                    data["inside_goal_radius"] = bool(distance <= np.float32(.035))
+                else:
+                    data["task_success"] = bool(distance <= np.float32(0.05))
             failure_stage = "policy_inference_failed"
             if self.last_inference_ns is not None:
                 data["inference_interval_ms"] = (started - self.last_inference_ns) / 1e6

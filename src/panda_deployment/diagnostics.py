@@ -6,8 +6,10 @@ import logging
 import math
 from typing import Optional, TYPE_CHECKING
 
+from .task_progress import episode_outcome
+from .perception.transforms import transform_point
 from .reach_warnings import NEAR_FRACTION, ReachWarnings
-from .control_protocol import REACH_TASK, XYZ
+from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ
 from .franky_motion import ActiveTargetError, ee_distances, translation_delta
 
 if TYPE_CHECKING:
@@ -24,6 +26,7 @@ def configuration_summary(limits, execution_mode):
         existing_uniform_torque_threshold_nm=limits.torque_threshold,
         existing_uniform_force_threshold_n=limits.force_threshold,
         effective_state_age_ns=limits.state_age_ns, motion_timeout_s=limits.timeout,
+        measured_ee_speed_limit_m_s=limits.max_speed,
         dynamics_source=d.source, configured_velocity_m_s=d.velocity_m_s,
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
         relative_dynamics_factor=d.factors, theoretical_planner_axis_limits_si=d.planner_axis_limits,
@@ -157,7 +160,7 @@ class EpisodeDiagnostics:
     """One bounded summary per authorization. No per-tick logging or history."""
 
     def __init__(self):
-        self.events = self.period_ns = None
+        self.events = self.period_ns = self.geometry_adapter = None
         self.secondary = []
         self.begin(None, None, None, None, None, None)
         self.open = False
@@ -177,8 +180,18 @@ class EpisodeDiagnostics:
         self.previous_commanded = self.sample_interval_s = None
         self.failure_category = self.rejection_category = None
         self.action_events = Counter()
+        self.reversal_count = 0
+        self.reversing = False
+        self.reversal_peak_m = None
+        self.response_count = 0
+        self.response_sums = [0.] * 5
+        self.window_geometry = self.window_due_ns = None
+        self.stop_feedback = None
+        self.final_submitted = self.final_joined = self.final_idle = self.endpoint_geometry = None
+        self.first_inside_step = self.final_timeout_phase = None
         self.dropped_events = self.diagnostic_errors = 0
-        self.warnings = ReachWarnings(self.event) if mode == "action-task" and policy == REACH_TASK else None
+        self.warnings = (ReachWarnings(self.event, .035 if policy == LAB_REACH_TASK else .05)
+                         if mode == "action-task" and policy in REACH_TASKS else None)
         if self.warnings:
             self.event("INFO", "authorized", steps=authorized)
 
@@ -198,6 +211,10 @@ class EpisodeDiagnostics:
                 self.warnings.motion(now, tracking, remaining, target, limits)
             except Exception:
                 self.diagnostic_errors += 1
+
+    def reversal_sample(self, remaining):
+        if self.reversing:
+            self.reversal_peak_m = max(self.reversal_peak_m or 0., remaining)
 
     def skipped(self, now, skipped):
         if self.open and self.warnings:
@@ -224,9 +241,88 @@ class EpisodeDiagnostics:
             commanded, goal, self.active, self.previous_commanded, self.sample_interval_s,
         )
 
+    def _response(self, before, after, now):
+        """Compare a submitted target with the next accepted sample, not the next target."""
+        try:
+            start = before.candidate.actual_ee_base_m
+            end = after.candidate.actual_ee_base_m
+            target = before.candidate.candidate_ee_target_base_m
+            values = ((now - self.last) / 1e6, math.dist(start, target),
+                      math.dist(before.commanded_ee, after.commanded_ee),
+                      math.dist(start, end), math.dist(end, target))
+            self.response_sums = [a + b for a, b in zip(self.response_sums, values)]
+            self.response_count += 1
+        except Exception:
+            self.diagnostic_errors += 1
+
+    def endpoint(self, sample):
+        """Local reference only, from the post-join Idle or confirmed stop sample."""
+        if sample is not None and sample.robot_mode == "Idle":
+            self.endpoint_geometry = self.geometry(sample)
+
+    def geometry(self, sample):
+        adapter = self.geometry_adapter
+        if adapter is None or sample is None:
+            return
+        try:
+            tcp = adapter.tcp_position_base(sample.ee_position_base_m, sample.ee_quaternion_base_xyzw)
+            goal = adapter.diagnostic_goal_world_m
+            if tcp is None or goal is None:
+                return
+            world = transform_point(adapter.world_from_base, tcp)
+            gap = math.dist(world, goal)
+            if math.isfinite(gap):
+                return dict(robot_time_ms=sample.robot_time_ms, tcp_world_m=world.tolist(),
+                            local_goal_world_m=goal, distance_m=gap, inside_radius=gap <= self.warnings.radius)
+        except Exception:
+            self.diagnostic_errors += 1
+
+    def lifecycle(self, reason, now=None):
+        budget = _seconds(self.final_deadline, self.last)
+        return dict(
+            steps_exhausted=self.accepted == self.authorized if self.authorized is not None else None,
+            finite_finalization_started=self.final_deadline is not None,
+            final_timeout_phase=self.final_timeout_phase,
+            final_budget_s=budget, final_motion_submitted=self.final_submitted,
+            final_sdk_joined_before_stop=self.final_joined,
+            final_idle_before_stop=self.final_idle,
+            normal_step_limit_end=reason == "task_step_limit",
+            episode_outcome=episode_outcome("stopped" if reason in ("task_step_limit", "stop_requested")
+                                            else "failed", reason),
+            window_due_ns=self.window_due_ns,
+            window_offset_ms=(now-self.window_due_ns)/1e6 if self.window_due_ns is not None and now else None,
+            window_geometry=self.window_geometry,
+            local_radius_m=self.warnings.radius,
+            first_inside_at_accepted_input=self.first_inside_step,
+            idle_geometry=self.endpoint_geometry,
+            task_success=None,
+        )
+
+    def stop_observation(self, start, end, requested_ns):
+        """Already confirmed feedback only. No observation inside the SDK join gap."""
+        try:
+            if start is None or end.robot_time_ms <= start.robot_time_ms:
+                return
+            self.stop_feedback = dict(
+                start_robot_ms=start.robot_time_ms, idle_robot_ms=end.robot_time_ms,
+                pre_sample_age_ms=(requested_ns-start.host_observed_monotonic_ns)/1e6,
+                to_idle_sample_ms=(end.host_observed_monotonic_ns-requested_ns)/1e6,
+                before_ee_m=start.ee_position_base_m, idle_ee_m=end.ee_position_base_m,
+                net_m=math.dist(start.ee_position_base_m, end.ee_position_base_m),
+                peak_excursion_m=None)
+        except Exception:
+            self.diagnostic_errors += 1
+
     def accept(self, now, advance):
         self.active = self.requested
-        self.accepted_reach = self.reach_request
+        before, after = self.accepted_reach, self.reach_request
+        self.reversing = bool(before and after and sum(
+            x * y for x, y in zip(before.candidate.delta_policy_world_m, after.candidate.delta_policy_world_m)
+        ) < 0)
+        if self.warnings and before and after:
+            self._response(before, after, now)
+        self.reversal_count += int(self.reversing)
+        self.accepted_reach = after
         self.accepted += 1
         if self.first is None:
             self.first = now
@@ -234,6 +330,9 @@ class EpisodeDiagnostics:
             if self.accepted == 1:
                 self.event("INFO", "first_action_accepted", sequence=self.sequence)
             try:
+                if (self.first_inside_step is None and after and after.goal is not None
+                        and math.dist(after.execution_tcp, after.goal) <= self.warnings.radius):
+                    self.first_inside_step = self.accepted
                 self.warnings.action(now, self.last, self.anchor, self.period_ns, self.accepted_reach)
             except Exception:
                 self.diagnostic_errors += 1
@@ -286,7 +385,10 @@ class EpisodeDiagnostics:
 
     def _reach_fields(self, limits, measured, commanded):
         accepted = self.accepted_reach
+        keys = ("interval_ms", "requested_m", "commanded_m", "measured_m", "remaining_m")
+        means = {k: v / self.response_count for k, v in zip(keys, self.response_sums)} if self.response_count else None
         return dict(
+            response_intervals=self.response_count, mean_response=means,
             reach_request=self.reach_request.fields() if self.reach_request else None,
             last_accepted_target_world_m=accepted.candidate.accumulated_target_world_m if accepted else None,
             last_accepted_sequence=accepted.sequence if accepted else None,
@@ -312,7 +414,7 @@ class EpisodeDiagnostics:
             measured = getattr(sample, "ee_position_base_m", None)
             velocity = getattr(sample, "estimated_cartesian_velocity_base", None)
             registers = gripper.get("registers", {}) if isinstance(gripper, dict) else {}
-            budget_limit = (None if self.mode == "action-task" and self.policy == REACH_TASK
+            budget_limit = (None if self.mode == "action-task" and self.policy in REACH_TASKS
                             else getattr(limits, "translation_budget_m", None))
             dynamics = getattr(limits, "dynamics", None)
             age = _seconds(now, getattr(sample, "host_observed_monotonic_ns", None))
@@ -332,8 +434,12 @@ class EpisodeDiagnostics:
                 failed_check=self.failed_check,
                 previous_target_ee_position=self.previous, initial_authorized_ee_position=self.origin,
                 translation_budget_m=budget_limit, **geometry(measured, commanded, self.requested, budget_limit),
+                action_reversals=self.reversal_count, reversal_peak_target_distance_m=self.reversal_peak_m,
+                reversal_target_margin_m=(limits.target_error_limit_m - self.reversal_peak_m
+                                          if self.reversal_peak_m is not None else None),
                 active_geometry=geometry(measured, commanded, self.active, budget_limit),
                 actual_ee_speed_m_s=math.hypot(*velocity.linear_m_s) if velocity is not None else None,
+                measured_ee_speed_limit_m_s=getattr(limits, "max_speed", None),
                 configured_max_speed_m_s=getattr(dynamics, "velocity_m_s", None),
                 configured_max_acceleration_m_s2=getattr(dynamics, "acceleration_m_s2", None),
                 configured_max_jerk_m_s3=getattr(dynamics, "jerk_m_s3", None),
@@ -364,6 +470,8 @@ class EpisodeDiagnostics:
                 action_event_counts=dict(self.action_events),
             )
             if self.warnings:
+                row["reach_lifecycle"] = self.lifecycle(reason, now)
+                row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None
                 level = severity(code or reason, row["termination_category"])
                 for item in self.secondary:
                     item["severity"] = severity(item["code"], item["category"])

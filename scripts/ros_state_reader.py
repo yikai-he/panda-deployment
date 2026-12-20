@@ -18,6 +18,7 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
     HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, ActionPreview, MotionResult, decode, encode,
 )
+from panda_deployment.task_progress import episode_outcome
 from panda_deployment.robot_state import TOPIC, TOPIC_TYPES, LatestStateWriter, read_snapshot
 
 
@@ -175,6 +176,7 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
     snapshot = initial["controller_state"]
     session = snapshot["session_id"]
     first_sequence = snapshot["sequence"]
+    sent = {}
     last_sequence = first_sequence - 1
     last_reply = None
     draining = False
@@ -188,16 +190,20 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
             except (ValueError, RecursionError):
                 continue
             if (not isinstance(reply, dict) or reply.get("xyz_receipt") is not True or reply.get("session_id") != session
-                    or not first_sequence <= reply["state_sequence"] <= last_sequence):
+                    or type(reply.get("state_sequence")) is not int or type(reply.get("accepted")) is not bool
+                    or reply["state_sequence"] not in sent or reply.get("request_id") != sent[reply["state_sequence"]]
+                    or (last_reply and reply["state_sequence"] <= last_reply["state_sequence"])
+                    or (reply["accepted"] and (type(reply.get("task_steps_remaining")) is not int
+                                               or reply["task_steps_remaining"] < 0))):
                 continue
             print(json.dumps(reply), flush=True)
             if reply["accepted"]:
                 last_reply = reply
                 draining = not reply["task_steps_remaining"]
                 deadline = time.monotonic() + 10
-            elif reply["rejection_reason"] != "expired_or_unknown_xyz_state":
+            elif reply.get("rejection_reason") != "expired_or_unknown_xyz_state":
                 if last_reply is None:
-                    return reply
+                    return {**reply, "episode_outcome": "action_rejected", "task_success": None}
                 draining = True
         while results:
             try:
@@ -205,9 +211,12 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
             except (ValueError, RecursionError, OverflowError):
                 continue
             if (isinstance(result, MotionResult) and result.session_id == session
-                    and first_sequence <= result.command_sequence <= last_sequence):
+                    and result.command_sequence in sent
+                    and (not last_reply or result.command_sequence >= last_reply["state_sequence"])):
                 receipt = last_reply if last_reply and last_reply["state_sequence"] == result.command_sequence else {}
-                return {**receipt, "motion_result": asdict(result)}
+                return {**receipt, "motion_result": asdict(result),
+                        "episode_outcome": episode_outcome(result.status, result.reason),
+                        "task_success": None}
         if any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
             raise RuntimeError("ROS disconnected during SAC task")
         now = time.monotonic_ns()
@@ -226,6 +235,7 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                         request = ActionPreview(session, sequence, uuid.uuid4().hex, policy["action"],
                                                 execute_xyz=True, task=True,
                                                 policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))
+                        sent[sequence] = request.request_id
                         pub.publish(encode(request))
                         last_sequence = sequence
         time.sleep(0.01)
@@ -328,7 +338,7 @@ def main(argv=None):
             if execute_xyz:
                 motion = result.get("motion_result", {})
                 if args.execute_task_log is not None:
-                    return int(motion.get("status") != "stopped" or motion.get("reason") != "task_step_limit")
+                    return int(episode_outcome(motion.get("status"), motion.get("reason")) != "horizon")
                 return int(motion.get("status") != "completed")
             return int(not result["preview_accepted"])
         else:

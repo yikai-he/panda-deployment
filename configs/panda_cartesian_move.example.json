@@ -11,6 +11,7 @@
     "target_error_limit_m": null,
     "reset_entry_limit_m": null
   },
+  "measured_ee_speed_limit_m_s": null,
   "approved_dynamics": {
     "max_speed_m_s": null,
     "max_acceleration_m_s2": null,

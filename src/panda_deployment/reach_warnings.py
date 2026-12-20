@@ -50,7 +50,8 @@ class EventLog:
 
 
 class ReachWarnings:
-    def __init__(self, emit):
+    def __init__(self, emit, radius=GOAL_RADIUS_M):
+        self.radius = radius
         self.emit = emit
         self.stats = {}
         self.trends = dict(tracking="unknown", target="unknown", goal="unknown")
@@ -117,7 +118,7 @@ class ReachWarnings:
             return
         tcp = request.execution_tcp
         distance = math.dist(tcp, request.goal)
-        near = distance <= GOAL_RADIUS_M
+        near = distance <= self.radius
         approaching = self.last_goal_distance is not None and self.last_goal_distance - distance > RESOLUTION_M
         self.last_goal_distance = distance
         if not near:

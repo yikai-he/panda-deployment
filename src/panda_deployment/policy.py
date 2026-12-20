@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .control_protocol import POLICY_HZ, PUSH_TASK, REACH_TASK
+from .control_protocol import POLICY_HZ, PUSH_TASK, REACH_TASK, LAB_REACH_TASK, REACH_TASKS
 
 TASK = PUSH_TASK
 FORMAT = "panda-sac-npz-v1"
@@ -43,6 +43,7 @@ class TaskControl:
 
 _TASK_CONTROLS = {
     PUSH_TASK: TaskControl(POLICY_HZ, NATIVE_CONTRACT["action"]["xyz_scale_m"], "previous_target"),
+    LAB_REACH_TASK: TaskControl(8, 0.020, "measured"),
     REACH_TASK: TaskControl(8, 0.1, "measured"),
 }
 
@@ -51,6 +52,21 @@ def task_control(task: str) -> TaskControl:
     if not isinstance(task, str) or task not in _TASK_CONTROLS:
         raise ValueError(f"unsupported Panda policy task: {task!r}")
     return _TASK_CONTROLS[task]
+
+
+def check_lab_reach_frames(config):
+    """Fixed virtual TCP expressed in the MA EE, not in the simulated palm."""
+    world = np.asarray(config["calibration"]["T_policy_world_base"], dtype=float)
+    expected = [[0, -1, 0, 0], [1, 0, 0, .16], [0, 0, 1, 0], [0, 0, 0, 1]]
+    if world.shape != (4, 4) or not np.allclose(world, expected, atol=1e-8, rtol=0):
+        raise ValueError("lab-v3 requires the MA policy world frame")
+    state = config["robot_state"]
+    if state["source"] == "ros1":
+        offset = np.asarray(state.get("tcp_offset_ee_m"), dtype=float)
+        if offset.shape != (3,) or not np.allclose(offset, [0, 0, -.0792245], atol=1e-8, rtol=0):
+            raise ValueError("lab-v3 requires the MA virtual TCP in EE coordinates")
+    if config.get("canonicalize_cube_orientation", False) is not False:
+        raise ValueError("lab-v3 preserves cube orientation")
 
 
 def sha256_file(path: Path) -> str:
@@ -69,6 +85,37 @@ def verify_native_contract(contract: dict, environment: dict) -> None:
 
 
 def reach_environment(contract: dict) -> dict:
+    if isinstance(contract, dict) and contract.get("schema") == "lab-v3":
+        control = task_control(LAB_REACH_TASK)
+        expected = dict(
+            physical_contract="lab-v3-ma-cartesian-1", task="reach", home="ma-cartesian-open-070",
+            robot="Panda+Robotiq-2F85", simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
+            reference=control.reference, action_scale=control.xyz_scale_m, control_freq=control.policy_hz,
+            sim_freq=200, substeps=25, horizon=200, normalization="none",
+            policy_tcp="fixed-open", task_tcp="fixed-open", policy_tcp_parent="robotiq_arg2f_base_link",
+            policy_tcp_offset_m=[0, 0, .130324], dynamic_compensation=False,
+            observation="lab-world-18,previous18,goal3",
+            frame="world-virtual-xyz,width/0.085,obj1-xyz-xyzw,obj2-xyz-xyzw",
+            action="normalized-world-delta-masked-gripper-v1", gripper_mode="fixed_open",
+            action_mask=[1, 1, 1, 0], fixed_action=[0, 0, 0, -1],
+        )
+        layout = contract.get("layout")
+        if not isinstance(layout, dict):
+            raise ValueError("missing lab-v3 Reach layout")
+        if (any(contract.get(key) != value for key, value in expected.items())
+                or layout["control"] != dict(sim_freq=200, control_freq=8, scale=.02, horizon=200, reference="measured")
+                or layout["home"]["tcp"] != [.435, -.038, .0697755]
+                or layout["home"]["id"] != expected["home"]
+                or layout["home"]["ee_base"] != [.435, -.038, .149]
+                or layout["home"]["ee_xyzw"] != [0, 0, 0, 1]
+                or contract["palm_world_wxyz"] != [0, -.3826834323650898, .9238795325112867, 0]
+                or layout["home"]["palm_world_wxyz"] != contract["palm_world_wxyz"]
+                or layout["layouts"]["reach"]["radius"] != .035
+                or layout["gripper_mode"]["reach"] != "fixed_open"):
+            raise ValueError("unsupported lab-v3 Reach contract")
+        return dict(task=LAB_REACH_TASK, backend="maniskill-physx", home=contract["home"],
+                    reference=control.reference, action_scale=control.xyz_scale_m,
+                    control_freq=control.policy_hz, sim_freq=200, horizon=200)
     control = task_control(REACH_TASK)
     expected = {
         "schema": 1, "robot": "Franka Panda", "gripper": "Robotiq 2F-85",
@@ -131,13 +178,16 @@ def load_mean_layers(weights: Path, torch) -> list:
     return layers
 
 
-def evaluate_mean(torch, layers: list, observation: np.ndarray) -> np.ndarray:
+def evaluate_mean(torch, layers: list, observation: np.ndarray, task=None) -> np.ndarray:
     with torch.inference_mode():
         value = torch.from_numpy(checked_observation(observation))
         for weight, bias in layers[:-1]:
             value = torch.relu(torch.nn.functional.linear(value, weight, bias))
         value = torch.nn.functional.linear(value, *layers[-1])
-        return checked_action(torch.tanh(value).numpy())
+        action = checked_action(torch.tanh(value).numpy())
+        if task == LAB_REACH_TASK:
+            action[3] = -1.0  # Native lab-v3 Actor.execute masks the fourth output.
+        return action
 
 
 class CubePolicy:
@@ -156,7 +206,7 @@ class CubePolicy:
         weights = path / "model.npz"
         if sha256_file(weights) != self.metadata["model_sha256"]:
             raise ValueError("policy model digest mismatch")
-        if self.task == REACH_TASK and sha256_file(path / "parity.npz") != self.metadata["parity_sha256"]:
+        if self.task in REACH_TASKS and sha256_file(path / "parity.npz") != self.metadata["parity_sha256"]:
             raise ValueError("policy parity digest mismatch")
 
         import torch
@@ -165,4 +215,4 @@ class CubePolicy:
         self.layers = load_mean_layers(weights, torch)
 
     def act(self, observation: np.ndarray) -> np.ndarray:
-        return evaluate_mean(self.torch, self.layers, observation)
+        return evaluate_mean(self.torch, self.layers, observation, self.task)

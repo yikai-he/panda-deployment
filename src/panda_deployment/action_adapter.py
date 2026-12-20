@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from .control_protocol import PERIOD_NS, PUSH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int, unit_quaternion
+from .control_protocol import PERIOD_NS, PUSH_TASK, LAB_REACH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
 from .policy import TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
 
@@ -88,6 +88,8 @@ class ActionAdapter:
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
                 max_increment_m=None) -> Candidate:
         raw = action_vector(action)
+        if self.policy_task == LAB_REACH_TASK and raw[3] != -1:
+            raise ValueError("lab-v3 Reach requires the fixed-open gripper action")
         actual_ee = actual_tcp = None
         desired_orientation = self.held_ee_quaternion
         if desired_orientation is None and commanded_orientation is not None:

@@ -1,0 +1,59 @@
+# OptiPlex 独立运动测试
+
+只适用于 Phase 6F 的 lab-v3 Reach。无需 4090、SAC 权重、相机、FoundationPose 或 ROS Reader。正式执行仍需本机 ROS Master、已就绪的 Robotiq、Hardware Controller、现场授权及批准的参数。不要同时运行其他控制器、复位或动作发送端。
+
+## 先准备停止
+
+有危险时立即按现场流程使用物理急停，勿等待终端响应。参见 [Franka 产品手册第 106 页](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=106)。
+
+运行测试的终端按回车或 Ctrl+C 可请求软件停止。另开一个同用户、同 XDG_RUNTIME_DIR 的 OptiPlex 终端，在仓库根目录预先准备下列命令，需要停止时执行。
+
+```bash
+/usr/bin/python3 -B scripts/panda_motion_test.py --stop
+```
+
+这条命令直接发送本地 stop 报文，不依赖 ROS、模型或测试进程。作用范围是使用该用户本机动作套接字的控制器，无法停止其他独立脚本。命令退出码 0 仅表示报文已发送。控制循环、SDK 阻塞和系统调度可能延迟响应。检查控制端停止回执、Idle 和静止反馈。未确认时按现场停机流程处理。人工中止后不会自动重新使能。
+
+## 检查和预览
+
+以下命令使用仓库根目录，假定现场文件采用下列名称。不要用示例或历史副本代替现场批准的参数。
+
+```bash
+LIMITS="$PWD/configs/local/panda_cartesian_move.json"
+HOME_CFG="$PWD/configs/local/cartesian_home.json"
+/usr/bin/python3 -B scripts/check_reach_motion.py --limits "$LIMITS" --home "$HOME_CFG"
+/usr/bin/python3 -B scripts/panda_motion_test.py --zero
+/usr/bin/python3 -B scripts/panda_motion_test.py --axis x
+```
+
+检查返回 2 表示阻塞，1 表示有提示需复核，0 仅表示未发现静态冲突。默认预览不连接设备。正反向测试按 Robot Base 轴依次请求 +2 mm 三次、−2 mm 三次、零平移两次，每步都以最新实测位置为参考。该序列不保证返回 Home，2 mm 也不是实际运动范围上限。零平移仍会进入授权控制流程并请求夹爪张开。
+
+## 现场执行
+
+仅在现场已核验工具配置、Home、整个路径净空、FCI 独占、碰撞设置和物理停止装置后使用。先处理历史夹爪异常，确认当前反馈正常。加载现场 Noetic 与 Robotiq 工作空间，按现有 [ROS 部署说明](PANDA_HARDWARE_ROS.md) 设置网络、PANDA_ROBOT_ADDRESS 和 ROS_PACKAGE_PATH。
+
+终端一使用上面的 LIMITS 与 HOME_CFG。以下 YAML 仅提供固定的 lab-v3 坐标变换与任务标识，启动前须核对现场工具坐标一致性。此模式不加载相机外参和模型。
+
+```bash
+roslaunch panda_deployment panda_hardware_controller.launch \
+  ros_mode:=action-task policy_hz:=8 confirm_fci_and_collision_settings:=true \
+  limits:="$LIMITS" cartesian_home_config:="$HOME_CFG" \
+  action_preview_config:="$PWD/configs/policy_reach_lab_v3.example.yaml"
+```
+
+终端二先运行两步零平移。看到就绪后才在终端三授权。
+
+```bash
+/usr/bin/python3 -B scripts/panda_motion_test.py --zero --execute
+```
+
+终端三填写现场批准的夹爪速度和力寄存器值。
+
+```bash
+read -r -p '现场批准的 rSP 和 rFR ' SPEED FORCE
+/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-task 2 "$SPEED" "$FORCE"
+```
+
+仅在两步正常结束、回到 disarmed、再次满足 Home 与现场条件后，才考虑单轴测试。终端二使用 `--axis x --execute` 替代 `--zero --execute`，终端三对应使用 `--authorize-task 8`。每次单独授权。控制器在首条接纳回执中才返回剩余步数，填错步数可能已经提交了第一步，脚本检测到会请求停止。
+
+测试日志位于工作目录的 motion-test-*.jsonl。state 为实测 EE、速度和关节状态，request 为动作，receipt 为提交时测量与指令 TCP、目标和误差，result 为运动结果。正常结束应为 stopped / task_step_limit。采样峰速与接纳时的跟踪误差只能用于初步诊断，不能覆盖 SDK 阻塞期间的峰值，也无法据此确认满幅动作兼容性。

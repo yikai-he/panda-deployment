@@ -1,0 +1,16 @@
+profile,branch,duration_ms,net_along_diagonal_mm,peak_forward_mm
+site,hold,3714.1016,34.64102,34.64102
+site,reverse,4614.1016,-34.64102,2.48958
+site,zero,1140.3124,0.0,2.48958
+site,stop_now,15.5807,0.0,0.03526
+site,tick_then_stop,140.5807,1.25,1.28526
+ma05,hold,803.2213,34.64102,34.64102
+ma05,reverse,1656.4639,-34.64102,11.46981
+ma05,zero,1032.5555,0.0,11.46981
+ma05,stop_now,57.7367,0.0,0.67426
+ma05,tick_then_stop,182.9805,7.33502,8.07223
+sdk,hold,185.0945,34.64102,34.64102
+sdk,reverse,300.8959,-34.64102,4.963
+sdk,zero,146.5104,0.0,4.963
+sdk,stop_now,146.5104,0.0,4.963
+sdk,tick_then_stop,267.4661,29.95042,34.63927

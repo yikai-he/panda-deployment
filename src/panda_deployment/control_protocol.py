@@ -16,6 +16,8 @@ POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
 PUSH_TASK = "panda-push-cube-v3"
 REACH_TASK = "panda-reach-v3"
+LAB_REACH_TASK = "panda-reach-lab-v3"
+REACH_TASKS = (REACH_TASK, LAB_REACH_TASK)
 CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
 
 XYZ = Tuple[float, float, float]
@@ -179,7 +181,7 @@ class ActionPreview:
             raise ValueError("execute_xyz must be boolean")
         if type(self.task) is not bool or (self.task and not self.execute_xyz):
             raise ValueError("task requires XYZ execution")
-        if self.policy_task is not None and self.policy_task not in (PUSH_TASK, REACH_TASK):
+        if self.policy_task is not None and self.policy_task not in (PUSH_TASK, *REACH_TASKS):
             raise ValueError("unsupported action policy task")
 
 

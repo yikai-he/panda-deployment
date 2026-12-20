@@ -249,3 +249,48 @@ def test_sdk_check_introspects_robot_without_constructing_reading_or_opening_soc
     assert report["missing_api_members"] == []
     assert report["loaded_libfranka_versions"] == ["0.9.2"]
     assert report["execution_disabled"] is True
+
+
+def desk_echo():
+    return dict(raw_echo(),
+                F_T_NE=[.7071, -.7071, 0, 0, .7071, .7071, 0, 0, 0, 0, 1, 0, 0, 0, .1034, 1],
+                NE_T_EE=[1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1],
+                F_T_EE=[.7071, -.7071, 0, 0, -.7071, -.7071, 0, 0, 0, 0, -1, 0, 0, 0, .1034, 1],
+                O_T_EE=[.999989, .000429559, -.00133009, 0,
+                        -.000429527, .999990, .000024079, 0,
+                        .00133011, -.0000235078, .999999, 0,
+                        .434607, -.0379029, .148571, 1])
+
+
+def test_desk_echo_corrects_only_offline_pose(cli):
+    row = desk_echo()
+    output = io.StringIO()
+    rows = [json.dumps(dict(row, time=i)) for i in range(101)]
+    assert cli.decode_echo(rows + ["Done."], output, require_complete=True) == 101
+    result = json.loads(output.getvalue().splitlines()[-1])
+    assert result["raw_O_T_EE"] == row["O_T_EE"]
+    assert result["rotation_correction"] == "desk_0.7071_echo_only"
+    assert result["ee_position_base_m"] == row["O_T_EE"][12:15]
+    assert result["joint_positions_rad"] == row["q"]
+    assert result["execution_disabled"] is True
+    with pytest.raises(FrankyStateReadError):
+        FrankyReadOnlyBackend(lambda: native(row)).read_state()
+
+
+@pytest.mark.parametrize("key,index,value", [
+    ("F_T_NE", 0, .707), ("NE_T_EE", 5, 1), ("F_T_EE", 14, .1),
+    ("O_T_EE", 0, .998), ("O_T_EE", 15, 2),
+])
+def test_unrelated_transform_errors_still_fail(cli, key, index, value):
+    row = desk_echo()
+    row[key][index] = value
+    with pytest.raises(ValueError, match="invalid state"):
+        cli.decode_echo([json.dumps(row)], io.StringIO())
+
+
+def test_desk_echo_reflection_rejected(cli):
+    row = desk_echo()
+    for i in range(3):
+        row["O_T_EE"][i] *= -1
+    with pytest.raises(ValueError, match="determinant"):
+        cli.decode_echo([json.dumps(row)], io.StringIO())

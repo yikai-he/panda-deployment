@@ -16,6 +16,7 @@ from panda_deployment.franky_sdk import check_sdk
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, prog="panda_reset --cartesian-home")
+    parser.add_argument("--home-review", help="site review reference for built-in MA20")
     parser.add_argument("--config", type=Path, help="reviewed Cartesian Home workspace JSON")
     parser.add_argument("--limits", type=Path, help="site hardware limits JSON")
     mode = parser.add_mutually_exclusive_group()
@@ -25,8 +26,8 @@ def main(argv=None):
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved collision thresholds and tool setup verified")
     args = parser.parse_args(argv)
-    if (args.config or args.execute) and not (args.config and args.limits):
-        parser.error("provide both --config and --limits")
+    if (args.config or args.execute or args.home_review) and not args.limits:
+        parser.error("provide --limits")
     if args.check_sdk and not args.limits:
         parser.error("--check-sdk requires --limits")
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
@@ -40,8 +41,8 @@ def main(argv=None):
                        measured_ee_speed_limit_m_s=limits.max_speed, timeout_s=limits.timeout,
                        tracking_error_limit_m=limits.tracking_error_limit_m,
                        torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold)
-    if args.config:
-        route = CartesianRoute.load(args.config, limits)
+    if args.config or args.home_review or (args.limits and not args.check_sdk):
+        route = CartesianRoute.resolve(limits, args.config, args.home_review, preview=not args.execute)
         preview["route"] = asdict(route)
     if args.execute or args.check_sdk:
         if not check_sdk()["matches_target_python_abi_and_versions"]:

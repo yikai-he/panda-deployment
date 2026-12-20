@@ -159,3 +159,35 @@ def test_timeout(rig, monkeypatch):
     with pytest.raises(RuntimeError, match="timeout"):
         rig.run(before()+[frame(i) for i in range(4,7)])
     assert rig.events[-1] == "stop_confirmed"
+
+
+def test_ma20_without_json(rig, capsys):
+    model = json.loads(rig.site.read_text())
+    model.update(workspace_min_base_m=[.415, -.058, .129], workspace_max_base_m=[.455, -.018, .169])
+    rig.site.write_text(json.dumps(model))
+    assert cli.main(["--limits", str(rig.site)]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["execution_disabled"] and not data["route"]["route_review"]
+    limits = Limits.load(rig.site, require_approved_dynamics=True)
+    route = home.CartesianRoute.resolve(limits, review="synthetic")
+    assert route.max_angular_speed_rad_s == .016
+    sample = SimpleNamespace(ee_position_base_m=(.43460139, -.03787025, .14851935),
+                             ee_quaternion_base_xyzw=(math.sin(.0015718/2), 0, 0, math.cos(.0015718/2)))
+    assert route.at_home(sample, home.HOME, home.XYZW)
+    assert not route.at_home(sample, (.437, -.038, .149), home.XYZW)
+    assert not route.at_home(sample, home.HOME, (math.sin(.002), 0, 0, math.cos(.002)))
+    with pytest.raises(ValueError, match="tracking"):
+        home.CartesianRoute.resolve(replace(limits, tracking_error_limit_m=.0005), review="synthetic")
+    with pytest.raises(ValueError, match="workspace"):
+        home.CartesianRoute.resolve(rig.limits, review="synthetic")
+    with pytest.raises(ValueError, match="either"):
+        home.CartesianRoute.resolve(limits, rig.config, "synthetic")
+
+
+def test_ma20_missing_review_blocks_before_sdk(rig, monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    sdk = Mock()
+    monkeypatch.setattr(cli, "check_sdk", sdk)
+    with pytest.raises(ValueError, match="home-review"):
+        cli.main(["--limits", str(rig.site), "--execute", "--confirm-fci-and-collision-settings"])
+    sdk.assert_not_called()

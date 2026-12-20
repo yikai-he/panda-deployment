@@ -11,7 +11,15 @@
 
 第一条仅显示目标。第二条核对 SDK、状态字段、实际规划因子和运动对象构造。两者都不会读取实时起点或验证整臂路径。请勿同时运行旧 MA 节点。
 
-## 独立配置
+## 内置 MA20
+
+不传 Home JSON 时，独立复位和 lab-v3 启动共用 MA20。用 `./scripts/panda_reset --cartesian-home --limits configs/local/ma20_review/limits.review.json --dry-run` 离线预览。现场 limits 必须包含整个 MA20 范围，任务运行时仍使用任务工作区。
+
+默认范围为 Home 各轴 ±20 mm。候选位置容差 1 mm 和姿态容差 0.002 rad 覆盖本次静止样本的最大误差 0.6543 mm 和 0.0015718 rad。候选实测角速度上限 0.016 rad/s 取自姿态容差除以 125 ms，仅为工程假设，未验证动态噪声、制动或旋转复位可行性。角速度检查用于启动和独立复位，不改变 Franky 规划参数。
+
+实机还需现场核验上述数值、工具及路线，使用 `--home-review` 或 ROS 参数 `home_review` 提供该审核记录标识。程序只检查非空，不能核实审核内容。不要沿用关节复位记录。
+
+## 兼容已有独立配置
 
 将 `configs/cartesian_home.example.json` 另存为 `configs/local/cartesian_home.json`。模板有意留空。须由现场审核后填写。
 

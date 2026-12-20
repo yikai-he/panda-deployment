@@ -29,6 +29,25 @@ class CartesianRoute:
     home_tolerance_rad: float
 
     @classmethod
+    def resolve(cls, limits, path=None, review=None, *, preview=False):
+        """Use a fixed MA20 profile unless an explicit legacy route was selected."""
+        if path:
+            if review:
+                raise ValueError("choose either an explicit Home config or the built-in MA20 review")
+            return cls.load(path, limits)
+        # Candidate supervision settings, not measured hardware capabilities.
+        # 0.016 rad/s corresponds to 0.002 rad over one 125 ms test period.
+        route = cls((review or "").strip(), (.415, -.058, .129), (.455, -.018, .169),
+                    max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
+        if not preview and not route.route_review:
+            raise ValueError("built-in MA20 requires --home-review with the site review reference")
+        if route.home_tolerance_m > limits.tracking_error_limit_m:
+            raise ValueError("MA20 Home tolerance exceeds tracking error limit")
+        if not all(limits.contains(point) for point in (route.workspace_min_base_m, route.workspace_max_base_m)):
+            raise ValueError("MA20 must fit inside the supplied workspace")
+        return route
+
+    @classmethod
     def load(cls, path, limits):
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or set(data) != set(cls.__annotations__):
@@ -85,6 +104,8 @@ def check_pose(sample, raw, limits, route):
 
 
 def run_home(sdk, robot, limits, route, confirm, emit):
+    if not route.route_review.strip():
+        raise ValueError("Cartesian Home requires a site route review")
     limits = route.home_limits(limits)
     raw = None
 

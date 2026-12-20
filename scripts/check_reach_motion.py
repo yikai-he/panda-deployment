@@ -48,6 +48,7 @@ def check(limits, steps):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limits", type=Path, default=ROOT / "configs/local/panda_cartesian_move.json")
+    parser.add_argument("--home-review", help="内置 MA20 现场审核记录标识")
     parser.add_argument("--home", type=Path, help="可选，已审核的 Cartesian Home 配置")
     parser.add_argument("--steps", type=int, default=200)
     args = parser.parse_args()
@@ -61,14 +62,13 @@ def main():
     except (OSError, ValueError, OverflowError) as exc:
         print("配置读取失败", exc)
         return 2
-    if args.home:
-        try:
-            CartesianRoute.load(args.home, limits)
-            print("Home 配置格式与容差检查通过", args.home.resolve())
-        except (OSError, ValueError, OverflowError) as exc:
-            errors.append(f"Home 配置无效 {exc}")
-    else:
-        print("未检查 Home 路线文件，可用 --home 指定")
+    try:
+        route = CartesianRoute.resolve(limits, args.home, args.home_review, preview=True)
+        print("Home", args.home or "内置 MA20", route)
+        if not route.route_review:
+            errors.append("MA20 尚未提供现场审核记录，禁止实机执行")
+    except (OSError, ValueError, OverflowError) as exc:
+        errors.append(f"Home 配置无效 {exc}")
     control = task_control(LAB_REACH_TASK)
     t = control.period_ns / 1e9
     d = limits.dynamics

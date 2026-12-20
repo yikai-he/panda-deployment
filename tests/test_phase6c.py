@@ -153,3 +153,11 @@ def test_reversal_probe_flags_incompatible_limits(rig):
                                         "active_target_error", "finite_last_target_exceeds_stop_wait"}
     with pytest.raises(ValueError):
         assess(rig.limits, rows[:-1])
+
+
+def test_builtin_home_admission_needs_review(rig):
+    limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)
+    route = hc.CartesianRoute.resolve(limits, preview=True)
+    with pytest.raises(ValueError, match="reviewed Home"):
+        hc.validate_lab_start(limits, route)
+    hc.validate_lab_start(limits, hc.CartesianRoute.resolve(limits, review="synthetic"))

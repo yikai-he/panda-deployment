@@ -130,8 +130,8 @@ def validate_lab_start(limits, route):
         raise ValueError(f"MA Home EE {HOME} outside task workspace {limits.workspace_min}..{limits.workspace_max}")
     if limits.measured_ee_speed_limit_m_s is None:
         raise ValueError("lab-v3 requires explicit measured_ee_speed_limit_m_s")
-    if route is None:
-        raise ValueError("lab-v3 requires --cartesian-home-config for reviewed Home tolerances")
+    if route is None or not route.route_review.strip():
+        raise ValueError("lab-v3 requires a reviewed Home route")
 
 
 def within_ttl(now_ns, stamp_ns, ttl_ns):
@@ -1846,6 +1846,7 @@ def main(argv=None):
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz", "action-task"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
+    serve.add_argument("--home-review", help="site review reference for built-in MA20")
     serve.add_argument("--cartesian-home-config", help="reviewed MA Home tolerances for lab-v3 Reach")
     serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
     serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="continuous task decision limit (4–20 Hz)")
@@ -1960,8 +1961,8 @@ def main(argv=None):
             if reach and preview_adapter.policy_task == LAB_REACH_TASK:
                 if not execute_task:
                     raise ValueError("lab-v3 execution requires action-task with gripper feedback")
-                if args.cartesian_home_config:
-                    home_route = CartesianRoute.load(Path(args.cartesian_home_config), limits)
+                home_path = Path(args.cartesian_home_config) if args.cartesian_home_config else None
+                home_route = CartesianRoute.resolve(limits, home_path, args.home_review)
                 validate_lab_start(limits, home_route)
             if args.reset_config:
                 reset_plan = ResetPlan.load(Path(args.reset_config), limits)

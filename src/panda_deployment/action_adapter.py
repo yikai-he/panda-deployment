@@ -51,6 +51,13 @@ class Candidate:
 class ActionAdapter:
     """Track a diagnostic TCP setpoint; previewing a rejected action changes no state."""
 
+    @classmethod
+    def lab_reach(cls):
+        from .policy import LAB_WORLD_FROM_BASE, LAB_TCP_OFFSET_EE_M
+        ee_from_tcp = np.eye(4)
+        ee_from_tcp[:3, 3] = LAB_TCP_OFFSET_EE_M
+        return cls(LAB_WORLD_FROM_BASE, ee_from_tcp=ee_from_tcp, policy_task=LAB_REACH_TASK)
+
     def __init__(self, world_from_base, *, ee_from_tcp=None, policy_task=PUSH_TASK, diagnostic_goal_world_m=None):
         self.diagnostic_goal_world_m = diagnostic_goal_world_m
         self.policy_task = policy_task

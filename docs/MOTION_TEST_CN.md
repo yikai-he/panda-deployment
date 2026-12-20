@@ -16,7 +16,28 @@
 
 这条命令直接发送本地 stop 报文，不依赖 ROS、模型或测试进程。作用范围是使用该用户本机动作套接字的控制器，无法停止其他独立脚本。命令退出码 0 仅表示报文已发送。控制循环、SDK 阻塞和系统调度可能延迟响应。检查控制端停止回执、Idle 和静止反馈。未确认时按现场停机流程处理。人工中止后不会自动重新使能。
 
-## 检查和预览
+## 内置 MA20 运动测试参数
+
+OptiPlex 单机测试可以省去限值 JSON、Policy YAML 和 lab.env。仍从环境读取 PANDA_ROBOT_ADDRESS，沿用现场 ROS 网络和 Robotiq 驱动。控制器与速度测试共用 lab-v3 的 Base 到 World 变换、EE 局部 TCP 偏移 [0, 0, −0.0792245] m、8 Hz 和每轴 20 mm。
+
+| 内置档位 | 速度、加速度、Jerk 因子 | 理论单轴速度上限 |
+|---|---|---|
+| `baseline_a` | 0.0084904451、0.0090210980、0.0003469653 | 5.77 mm/s |
+| `ma_normal` | 0.05、0.05、0.05 | 34 mm/s |
+
+两档均保留实测 EE 合速度保护 10 mm/s、MA Home 各轴 ±20 mm 工作区、45 mm 跟踪及目标距离阈值、20 N·m 和 30 N 碰撞参数。MA Normal 可能触发超速停止。静态预检仅核对配置，没有确认实机可完成 64 步。
+
+以下命令只检查和预览，不连接设备。
+
+```bash
+/usr/bin/python3 -B scripts/check_reach_motion.py --ma20-profile baseline_a --steps 64
+/usr/bin/python3 -B scripts/check_reach_motion.py --ma20-profile ma_normal --steps 64
+/usr/bin/python3 -B scripts/panda_motion_test.py --speed-test 64
+```
+
+选用内置基线时，将下文控制器启动命令中的 `limits` 和 `action_preview_config` 两个参数一起替换成 `ma20_profile:=baseline_a`。直接调用 serve 时对应 `--ma20-profile baseline_a`。核对启动摘要中的 `builtin://ma20/baseline_a`。仅支持 action-task，禁止混用外部限值、动作 YAML 或 reset_config。未指定配置时不会自动选择档位。档位由控制器选择，测试端的步数参数不能切换档位。现场确认、独立授权和停止流程不变。
+
+## 文件模式检查和预览
 
 以下命令使用仓库根目录，假定现场文件采用下列名称。不要用示例或历史副本代替现场批准的参数。
 

@@ -31,6 +31,10 @@ LEGACY_REFERENCE_LIMITS = (1.7, 13.0, 6500.0)
 FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
 FACTOR_KEY = "relative_dynamics_factor"
 MA_NORMAL_FACTOR = 0.05
+MA20_FACTORS = {
+    "baseline_a": (0.008490445135141555, 0.009021097956087904, 0.0003469653060033809),
+    "ma_normal": "ma_normal",
+}
 PLANNER_FIELDS = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
@@ -213,6 +217,21 @@ class Limits:
                 for key in ("offline_only", "configuration_source", "execution_mode")):
             raise ValueError("hardware limits require a site file without offline or mode declarations")
         return cls._parse(config, path, "hardware_explicit", first_move, require_approved_dynamics, reach_only)
+
+    @classmethod
+    def ma20(cls, profile):
+        """Explicit lab-v3 task profile. No site files or simulation defaults."""
+        if profile not in MA20_FACTORS:
+            raise ValueError("unknown MA20 profile")
+        config = dict(workspace_min_base_m=(.415, -.058, .129),
+                      workspace_max_base_m=(.455, -.018, .169),
+                      existing_uniform_torque_threshold_nm=20.,
+                      existing_uniform_force_threshold_n=30.,
+                      position_limits=dict.fromkeys(POSITION_FIELDS, .045),
+                      measured_ee_speed_limit_m_s=.010,
+                      relative_dynamics_factor=MA20_FACTORS[profile])
+        return cls._parse(config, f"builtin://ma20/{profile}", "hardware_explicit",
+                          require_approved_dynamics=True, reach_only=True)
 
     @classmethod
     def load_offline(cls, path=None):

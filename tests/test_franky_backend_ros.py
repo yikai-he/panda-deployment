@@ -1558,3 +1558,45 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
                                 state_only=mode == "state-only", robotiq_message_type=message_type,
                                 preview_adapter=None, execute_xyz=False, robotiq_output_type=None, policy_hz=8.0)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))
+
+
+def test_ma20_without_site_files(monkeypatch):
+    from panda_deployment.action_adapter import ActionAdapter
+    ros = FakeRos()
+    ros.init_node = Mock()
+    monkeypatch.setitem(sys.modules, "rospy", ros)
+    monkeypatch.setitem(sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
+    monkeypatch.setitem(sys.modules, "std_srvs.srv", SimpleNamespace(Trigger=object, TriggerResponse=object))
+    monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg",
+                        SimpleNamespace(Robotiq2FGripper_robot_input=object, Robotiq2FGripper_robot_output=object))
+    monkeypatch.setattr(hardware, "check_ros_transport", Mock())
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
+    connect = Mock(return_value=(object(), object()))
+    run = Mock()
+    monkeypatch.setattr(hardware, "open_robot", connect)
+    monkeypatch.setattr(hardware, "run_controller", run)
+    monkeypatch.setattr(hardware, "load_preview_adapter", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(Limits, "load", Mock(side_effect=AssertionError))
+    args = ["serve", "--ma20-profile", "ma_normal", "--ros-mode", "action-task"]
+    with pytest.raises(SystemExit):
+        hardware.main(args)
+    args.append("--confirm-fci-and-collision-settings")
+    for extra in (["--limits", "limits.json"], ["--ma20-profile", "invalid"]):
+        with pytest.raises(SystemExit):
+            hardware.main(args + extra)
+    for extra in (["--policy-hz", "10"], ["--reset-config", "reset.json"],
+                  ["--action-preview-config", "policy.yaml"], ["--ros-mode", "action-xyz"]):
+        assert hardware.main(args + extra) == 1
+    connect.assert_not_called()
+    assert hardware.main(args + ["--limits", "", "--action-preview-config", "", "--reset-config", ""]) == 0
+    limits = connect.call_args.args[0]
+    assert limits.configuration_path == "builtin://ma20/ma_normal"
+    assert limits.dynamics.factors == (.05,)*3
+    assert limits.max_speed == .01 and limits.planning_speed_warning
+    assert limits.workspace_min == (.415, -.058, .129)
+    assert limits.workspace_max == (.455, -.018, .169)
+    assert run.call_args.args[6] is limits
+    adapter = run.call_args.kwargs["preview_adapter"]
+    assert isinstance(adapter, ActionAdapter) and adapter.policy_task == hardware.LAB_REACH_TASK
+    assert adapter.control.xyz_scale_m == .02 and run.call_args.kwargs["policy_hz"] == 8
+    assert run.call_args.kwargs["robotiq_output_type"] is object

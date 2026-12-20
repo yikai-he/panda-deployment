@@ -41,3 +41,13 @@ def test_ma20_motion_check_needs_no_reset_route(rig, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["check", "--limits", str(rig.site), "--steps", "8"])
     assert motion.main() == 1
     assert "[阻塞]" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("profile", ["baseline_a", "ma_normal"])
+def test_builtin_check(profile, monkeypatch, capsys):
+    monkeypatch.setattr(motion.Limits, "load", lambda *a, **k: pytest.fail("unexpected file load"))
+    monkeypatch.setattr(sys, "argv", ["check", "--ma20-profile", profile, "--steps", "64"])
+    assert motion.main() == 1
+    output = capsys.readouterr().out
+    assert "builtin://ma20/" + profile in output
+    assert ("34 mm/s" in output) == (profile == "ma_normal")

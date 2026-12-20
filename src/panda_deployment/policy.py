@@ -54,16 +54,19 @@ def task_control(task: str) -> TaskControl:
     return _TASK_CONTROLS[task]
 
 
+LAB_WORLD_FROM_BASE = ((0, -1, 0, 0), (1, 0, 0, .16), (0, 0, 1, 0), (0, 0, 0, 1))
+LAB_TCP_OFFSET_EE_M = (0, 0, -.0792245)
+
+
 def check_lab_reach_frames(config):
     """Fixed virtual TCP expressed in the MA EE, not in the simulated palm."""
     world = np.asarray(config["calibration"]["T_policy_world_base"], dtype=float)
-    expected = [[0, -1, 0, 0], [1, 0, 0, .16], [0, 0, 1, 0], [0, 0, 0, 1]]
-    if world.shape != (4, 4) or not np.allclose(world, expected, atol=1e-8, rtol=0):
+    if world.shape != (4, 4) or not np.allclose(world, LAB_WORLD_FROM_BASE, atol=1e-8, rtol=0):
         raise ValueError("lab-v3 requires the MA policy world frame")
     state = config["robot_state"]
     if state["source"] == "ros1":
         offset = np.asarray(state.get("tcp_offset_ee_m"), dtype=float)
-        if offset.shape != (3,) or not np.allclose(offset, [0, 0, -.0792245], atol=1e-8, rtol=0):
+        if offset.shape != (3,) or not np.allclose(offset, LAB_TCP_OFFSET_EE_M, atol=1e-8, rtol=0):
             raise ValueError("lab-v3 requires the MA virtual TCP in EE coordinates")
     if config.get("canonicalize_cube_orientation", False) is not False:
         raise ValueError("lab-v3 preserves cube orientation")

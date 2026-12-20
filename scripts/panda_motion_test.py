@@ -47,13 +47,10 @@ PROFILES = {
 
 class SpeedTest:
     def __init__(self, steps):
-        from scripts.panda_hardware_controller import load_preview_adapter
-        from panda_deployment.policy import task_control
+        from panda_deployment.action_adapter import ActionAdapter
 
-        self.adapter = load_preview_adapter(ROOT / "configs/policy_reach_lab_v3.example.yaml")
-        if self.adapter.policy_task != LAB_REACH_TASK:
-            raise ValueError("速度测试仅支持 lab-v3 Reach")
-        self.scale = task_control(LAB_REACH_TASK).xyz_scale_m
+        self.adapter = ActionAdapter.lab_reach()
+        self.scale = self.adapter.control.xyz_scale_m
         self.offsets = [x for x, count in PROFILES[steps] for _ in range(count)]
         self.origin = None
 

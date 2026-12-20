@@ -37,7 +37,7 @@ from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary, log_motion_event
 from panda_deployment.episode_reset import RESET_ORIENTATION_TOLERANCE_RAD, VALIDATOR_TIMEOUT_S, ResetPlan, ResetState
 from panda_deployment.franky_motion import (
-    Limits, MIN_OBSERVED_M, POLL_S, STOP_WAIT_S, check_motion_safety, check_robot_interlocks,
+    Limits, MA20_FACTORS, MIN_OBSERVED_M, POLL_S, STOP_WAIT_S, check_motion_safety, check_robot_interlocks,
     check_motion_envelope, ee_distances, check_sample_timing, check_translation, commanded_pose, landing_tolerance_m, open_robot,
     cartesian_motion, check_reach_target, validate_cartesian_target,
     orientation_error, planner_at_rest, planner_start, stationary_issue, stop_motion,
@@ -1843,7 +1843,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     serve = modes.add_parser("serve")
-    serve.add_argument("--limits", required=True, type=Path)
+    serve.add_argument("--limits", type=lambda value: Path(value) if value else None)
+    serve.add_argument("--ma20-profile", choices=("", *MA20_FACTORS), default="")
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz", "action-task"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
@@ -1946,20 +1947,29 @@ def main(argv=None):
         reset_plan = None
         limits = None
         if args.mode == "serve":
+            if bool(args.limits) == bool(args.ma20_profile):
+                parser.error("select either --limits or --ma20-profile")
+            if args.ma20_profile:
+                if not execute_task or args.reset_config or args.action_preview_config:
+                    raise ValueError("MA20 requires action-task without reset or external Policy YAML")
+                from panda_deployment.action_adapter import ActionAdapter
+                preview_adapter = ActionAdapter.lab_reach()
+                limits = Limits.ma20(args.ma20_profile)
             if args.reset_config and not execute_xyz:
                 raise ValueError("reset configuration requires action-xyz or action-task ROS mode")
             if args.action_preview_config:
                 if not networked:
                     raise ValueError("action preview requires a network ROS mode")
                 preview_adapter = load_preview_adapter(Path(args.action_preview_config))
-                if preview_adapter.policy_task in REACH_TASKS and args.policy_hz != preview_adapter.control.policy_hz:
-                    raise ValueError(f"Reach requires --policy-hz {preview_adapter.control.policy_hz}")
+            if (preview_adapter is not None and preview_adapter.policy_task in REACH_TASKS
+                    and args.policy_hz != preview_adapter.control.policy_hz):
+                raise ValueError(f"Reach requires --policy-hz {preview_adapter.control.policy_hz}")
             if execute_xyz and preview_adapter is None:
                 raise ValueError("Policy execution requires the existing Policy YAML")
             reach = execute_xyz and preview_adapter.policy_task in REACH_TASKS
             reach_only = (preview_adapter is not None and preview_adapter.policy_task in REACH_TASKS
                           and (execute_task or not execute_xyz) and not args.reset_config)
-            if reach or reach_only or args.reset_config:
+            if limits is None and (reach or reach_only or args.reset_config):
                 limits = Limits.load(args.limits, require_approved_dynamics=reach, reach_only=reach_only)
             if reach and preview_adapter.policy_task == LAB_REACH_TASK:
                 if not execute_task:

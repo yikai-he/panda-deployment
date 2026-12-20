@@ -27,6 +27,7 @@ def rig(monkeypatch, tmp_path):
     file = tmp_path / "route.json"
     file.write_text(json.dumps(dict(route_review="synthetic", min_q_rad=[x - .1 for x in home.HOME_Q],
                                     max_q_rad=[x + .1 for x in home.HOME_Q],
+                                    joint_dynamics_factors=[.011, .012, .013],
                                     max_tracking_error_rad=.01,
                                     home_tolerance_rad=.001)))
     route = home.JointRoute.load(file)
@@ -64,6 +65,8 @@ def test_wrapper_offline(rig):
     assert json.loads(subprocess.check_output(cmd))["execution_disabled"]
     args = ["--config", str(rig.file), "--limits", str(rig.site)]
     result = json.loads(subprocess.check_output(cmd + args + ["--start-q", *map(str, START)]))
+    assert tuple(result["dynamics_factors"]) == rig.route.joint_dynamics_factors
+    assert result["measured_ee_speed_limit_m_s"] == rig.limits.max_speed
     assert tuple(result["target_q_rad"]) == home.HOME_Q
     assert result["delta_q_rad"][0] == pytest.approx(.02)
     assert subprocess.run(cmd + args + ["--execute"], stdin=subprocess.DEVNULL).returncode != 0
@@ -85,7 +88,7 @@ def test_return(rig):
     rig.robot.move.assert_called_once_with("home", asynchronous=True)
     assert tuple(rig.sdk.JointState.call_args[0][0].flatten()) == home.HOME_Q
     rig.sdk.JointWaypoint.assert_called_once_with(rig.sdk.JointState.return_value, "absolute")
-    rig.sdk.RelativeDynamicsFactor.assert_called_once_with(*rig.limits.dynamics.factors)
+    rig.sdk.RelativeDynamicsFactor.assert_called_once_with(*rig.route.joint_dynamics_factors)
     rig.sdk.JointWaypointMotion.assert_called_once_with(
         [rig.sdk.JointWaypoint.return_value], relative_dynamics_factor=rig.sdk.RelativeDynamicsFactor.return_value,
         return_when_finished=True)
@@ -181,12 +184,26 @@ def test_same_measured_ee_speed_guard_as_task(rig):
     assert rig.events[-1] == "stop_confirmed"
 
 
-def test_cartesian_and_home_pass_identical_factors(rig):
+@pytest.mark.parametrize("value", [None, [], [1, 1], [True, 1, 1], [0, 1, 1],
+                                   [1, -1, 1], [1, 1, 1.01], [1, float("nan"), 1]])
+def test_require_reviewed_joint_factors(rig, value):
+    data = json.loads(rig.file.read_text())
+    if value is None:
+        del data["joint_dynamics_factors"]
+    else:
+        data["joint_dynamics_factors"] = value
+    rig.file.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="joint_dynamics_factors"):
+        home.JointRoute.load(rig.file)
+
+
+def test_cartesian_and_home_pass_independent_factors(rig):
     from panda_deployment.franky_motion import cartesian_motion
     rig.sdk.Affine = Mock()
     rig.sdk.CartesianMotion = Mock()
     cartesian_motion(rig.sdk, (.4, 0, .3), (0, 0, 0, 1), rig.limits.dynamics, hold=False)
-    home.joint_motion(rig.sdk, rig.limits.dynamics)
+    home.joint_motion(rig.sdk, rig.route)
     first, second = rig.sdk.RelativeDynamicsFactor.call_args_list
-    assert first == second
-    assert len(set(first[0])) == 3
+    assert first[0] == rig.limits.dynamics.factors
+    assert second[0] == rig.route.joint_dynamics_factors
+    assert first != second

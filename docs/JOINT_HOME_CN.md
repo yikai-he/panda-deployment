@@ -20,11 +20,14 @@ cp -n configs/joint_home.example.json configs/local/joint_home.json
 | 字段 | 含义 |
 |---|---|
 | route_review | 现场路线验收记录编号。记录应覆盖批准起点到固定 Home、整臂、工具、夹爪实际状态、可能负载、障碍物及制动余量 |
+| joint_dynamics_factors | 依次填写现场核准的关节速度、加速度、jerk 相对因子。均无量纲，大于 0 且不超过 1 |
 | min_q_rad / max_q_rad | 现场审定全程可用的七关节范围，每项严格位于 Panda 本体限制内，Home 在范围内部。仅检查一个矩形范围，无法识别其中的碰撞姿态 |
 | max_tracking_error_rad | 单轴实测 q 与期望 q_d 最大误差 |
 | home_tolerance_rad | 各轴到位和确认后起点复核容差，不大于跟踪容差 |
 
-与 Reach 共用现场批准的新版 panda_cartesian_move.json，沿用 approved_dynamics、motion_timeout_s、工作区、实测 EE 平移速度上限、状态时效、起点复核及碰撞设置。单目标 JointWaypointMotion 和 CartesianMotion 共用同一组三项相对因子。Franky 分别按关节和笛卡尔基准规划，实际速度、加速度和 jerk 不保证相同。关节路线文件只保存现场验收和关节几何容差。迁移时删除旧的 relative_dynamics_factor、max_abs_dq_rad_s、timeout_s 三项，重新核对路线和制动余量。旧 max_step_m 文件会被拒绝。关节路径不适用笛卡尔固定姿态和直线段预算。
+旧的 `configs/local/joint_home.json` 需要手动补齐上述三项因子。`cp -n` 会保留已有文件。缺项或留空时程序拒绝加载，不会自动提速。预览中的 `dynamics_factors` 是传给 Franky 单目标 JointWaypointMotion 的关节规划因子，不再从笛卡尔参数换算。
+
+与 Reach 共用现场批准的 `panda_cartesian_move.json`。实测 EE 平移速度上限仍取自 `approved_dynamics.max_speed_m_s`，预览显示为 `measured_ee_speed_limit_m_s`。关节规划不会自动保证 EE 速度满足该上限，超限仍会触发停止。超时、工作区、状态时效、起点复核和碰撞设置保持不变。关节路径不适用笛卡尔固定姿态和直线段预算。
 
 ```bash
 ARGS=(--joint-home --config configs/local/joint_home.json --limits configs/local/panda_cartesian_move.json)

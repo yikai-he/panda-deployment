@@ -34,6 +34,7 @@ def gap(a, b):
 @dataclass(frozen=True)
 class JointRoute:
     route_review: str
+    joint_dynamics_factors: Tuple[float, float, float]
     min_q_rad: Tuple[float, ...]
     max_q_rad: Tuple[float, ...]
     max_tracking_error_rad: float
@@ -42,6 +43,8 @@ class JointRoute:
     @classmethod
     def load(cls, path):
         data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "joint_dynamics_factors" not in data:
+            raise ValueError("joint_dynamics_factors required in joint_home.json (velocity, acceleration, jerk)")
         if not isinstance(data, dict) or set(data) != set(cls.__annotations__):
             raise ValueError("expected exactly the fields of joint_home.example.json")
         ref = data["route_review"]
@@ -54,7 +57,10 @@ class JointRoute:
                 raise ValueError(f"J{i}: corridor must contain Home inside Panda joint limits")
         tracking = positive(data["max_tracking_error_rad"], math.inf, "max_tracking_error_rad")
         tolerance = positive(data["home_tolerance_rad"], tracking, "home_tolerance_rad")
-        return cls(ref, lo, hi, tracking, tolerance)
+        factors = finite_vector(data["joint_dynamics_factors"], 3, "joint_dynamics_factors")
+        if not all(0 < x <= 1 for x in factors):
+            raise ValueError("joint_dynamics_factors must each be in (0, 1]")
+        return cls(ref, factors, lo, hi, tracking, tolerance)
 
     def check_position(self, q):
         if any(not low <= x <= high for x, low, high in zip(q, self.min_q_rad, self.max_q_rad)):
@@ -73,13 +79,14 @@ class JointRoute:
         return desired
 
 
-def joint_motion(sdk, dynamics):
+def joint_motion(sdk, route: JointRoute):
     import numpy as np
     target = sdk.JointState(np.asarray(HOME_Q, dtype=np.float64).reshape(7, 1))
     # Franky 0.9.1 JointMotion only binds a scalar. Use one waypoint so the
-    # native joint planner gets the same three dimensionless factors as Reach.
+    # native joint planner can use separate velocity, acceleration and jerk factors.
     waypoint = sdk.JointWaypoint(target, sdk.ReferenceType.Absolute)
-    return sdk.JointWaypointMotion([waypoint], relative_dynamics_factor=dynamics.franky_factor(sdk),
+    factor = sdk.RelativeDynamicsFactor(*route.joint_dynamics_factors)
+    return sdk.JointWaypointMotion([waypoint], relative_dynamics_factor=factor,
                                    return_when_finished=True)
 
 
@@ -107,7 +114,7 @@ def run_home(sdk, robot, limits, route, confirm, emit):
     def at_home(sample, desired):
         return max(gap(sample.joint_positions_rad, HOME_Q), gap(desired, HOME_Q)) <= route.home_tolerance_rad
 
-    motion = joint_motion(sdk, limits.dynamics)
+    motion = joint_motion(sdk, route)
     if not robot.poll_motion():
         raise RuntimeError("another motion is active")
     preview, desired = stationary_pair()

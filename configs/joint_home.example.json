@@ -1,5 +1,6 @@
 {
   "route_review": null,
+  "joint_dynamics_factors": [null, null, null],
   "min_q_rad": [null, null, null, null, null, null, null],
   "max_q_rad": [null, null, null, null, null, null, null],
   "max_tracking_error_rad": null,

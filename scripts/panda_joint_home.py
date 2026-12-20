@@ -11,7 +11,7 @@ from dataclasses import asdict
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.franky_motion import Limits, open_robot
+from panda_deployment.franky_motion import Limits, measured_velocity_limit_m_s, open_robot
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.joint_home import HOME_Q, JointRoute, joint_motion, run_home
 
@@ -41,7 +41,9 @@ def main(argv=None):
     if args.config:
         limits = Limits.load(args.limits, require_approved_dynamics=True)
         route = JointRoute.load(args.config)
-        preview.update(route=asdict(route), limits=asdict(limits), dynamics_factors=limits.dynamics.factors)
+        preview.update(route=asdict(route), limits=asdict(limits),
+                       dynamics_factors=route.joint_dynamics_factors,
+                       measured_ee_speed_limit_m_s=measured_velocity_limit_m_s(limits))
         if args.start_q:
             route.check_position(args.start_q)
             preview["delta_q_rad"] = [q - start for q, start in zip(HOME_Q, args.start_q)]
@@ -49,7 +51,7 @@ def main(argv=None):
         if not check_sdk()["matches_target_python_abi_and_versions"]:
             raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
         import franky
-        joint_motion(franky, limits.dynamics)
+        joint_motion(franky, route)
         franky.JointPositionStopMotion()
         preview["sdk_constructors_checked"] = True
     print(json.dumps(preview, indent=2, allow_nan=False), flush=True)

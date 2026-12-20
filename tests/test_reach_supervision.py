@@ -234,16 +234,14 @@ def test_scene_51_reversal_alert_is_persistent_not_chattering():
     assert 1 <= events.count("goal_reversals") <= 5
 
 
-def test_ma_normal_speed_warning_recovery_and_stop():
+def test_lab_reach_speed_warning_recovery_and_stop():
     from types import SimpleNamespace
     from panda_deployment.diagnostics import configuration_summary
 
-    limits = hc.Limits.ma20("ma_normal")
+    limits = hc.Limits.lab_reach()
     summary = configuration_summary(limits, "action-task")
     assert summary["measured_ee_speed_warning_m_s"] == .040
     assert summary["measured_ee_speed_limit_m_s"] == .060
-    baseline = hc.Limits.ma20("baseline_a")
-    assert baseline.max_speed == .010 and baseline.measured_ee_speed_warning_m_s is None
     c = hc.Controller(None, FakeRobot(), limits, Mock(), stop_gripper=Mock())
     c.diagnostics.events = Mock()
     c.diagnostics.begin("unit", 1, "action-task", hc.LAB_REACH_TASK, 64, None)

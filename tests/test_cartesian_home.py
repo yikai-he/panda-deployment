@@ -25,12 +25,8 @@ def rig(tmp_path, monkeypatch):
     site = tmp_path / "synthetic.json"
     site.write_text(json.dumps(model))
     limits = Limits.load(site, require_approved_dynamics=True)
-    config = tmp_path / "home.json"
-    data = dict(workspace_min_base_m=[.2, -.5, .1],
-                workspace_max_base_m=[.8, .5, .5], max_angular_speed_rad_s=1.,
-                home_tolerance_m=.00005, home_tolerance_rad=.001)
-    config.write_text(json.dumps(data))
-    route = home.CartesianRoute.load(config, limits)
+    home_limits = replace(limits, workspace_min=(.2,-.5,.1), workspace_max=(.8,.5,.5))
+    route = home.HomePoseLimits(1., .00005, .001)
     sdk = SimpleNamespace(Affine=Mock(), ReferenceType=SimpleNamespace(Absolute="absolute"),
                           RelativeDynamicsFactor=Mock(), CartesianMotion=Mock(return_value="home"),
                           CartesianPoseStopMotion=Mock(return_value="stop"))
@@ -42,7 +38,7 @@ def rig(tmp_path, monkeypatch):
     def run(states):
         frames = iter(states)
         type(robot).state = property(lambda _: next(frames))
-        home.run_home(sdk, robot, limits, route, lambda e, **kw: events.append(e))
+        home.run_home(sdk, robot, home_limits, route, lambda e, **kw: events.append(e))
 
     return SimpleNamespace(**locals())
 
@@ -67,7 +63,10 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
     assert result["execution_disabled"] and not result["gripper_commands"]
     backend = Mock()
     monkeypatch.setattr(cli, "open_robot", backend)
-    args = ["--config", str(rig.config), "--limits", str(rig.site)]
+    args = []
+    for option in ("--config", "--limits"):
+        with pytest.raises(SystemExit):
+            cli.main([option, str(rig.site), "--execute-direct", "--confirm-fci-and-collision-settings"])
     assert cli.main(args) == 0
     assert "route_review" not in json.loads(capsys.readouterr().out)["route"]
     with pytest.raises(SystemExit):
@@ -81,18 +80,9 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
     with pytest.raises(RuntimeError, match="F_T_EE"):
         cli.main(args + ["--check-sdk"])
     rig.sdk.RobotState = frame(0)
-    assert cli.main(["--limits", str(rig.site), "--check-sdk"]) == 0
+    assert cli.main(["--check-sdk"]) == 0
     rig.sdk.CartesianPoseStopMotion.assert_called_once()
     backend.assert_not_called()
-
-
-@pytest.mark.parametrize("changes", [dict(workspace_min_base_m=[.2, -.5, .2]),
-    dict(max_angular_speed_rad_s=0), dict(home_tolerance_m=float("nan")), dict(home_tolerance_rad=True),
-    dict(target=[0,0,0]), dict(offline_only=True)])
-def test_bad_configuration(rig, changes):
-    rig.config.write_text(json.dumps(dict(rig.data, **changes)))
-    with pytest.raises(ValueError):
-        home.CartesianRoute.load(rig.config, rig.limits)
 
 
 @pytest.mark.parametrize("dx,angle", [(0,.01), (.00015,0), (.00015,.01)])
@@ -166,32 +156,28 @@ def test_timeout(rig, monkeypatch):
     assert rig.events[-1] == "stop_confirmed"
 
 
-def test_ma20_without_json(rig, capsys):
-    model = json.loads(rig.site.read_text())
-    model.update(workspace_min_base_m=[.415, -.058, .129], workspace_max_base_m=[.455, -.018, .169])
-    rig.site.write_text(json.dumps(model))
-    assert cli.main(["--limits", str(rig.site)]) == 0
+def test_shared_limits_without_json(monkeypatch, capsys):
+    monkeypatch.setattr(Limits, "load", lambda *a, **k: pytest.fail("unexpected file load"))
+    assert cli.main(["--dry-run"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["execution_disabled"] and "route_review" not in data["route"]
-    limits = Limits.load(rig.site, require_approved_dynamics=True)
-    route = home.CartesianRoute.resolve(limits)
+    limits = Limits.lab_reach()
+    assert data["execution_disabled"] and not data["gripper_commands"]
+    assert data["configuration_path"] == limits.configuration_path
+    assert tuple(data["dynamics_factors"]) == limits.dynamics.factors == (.05,)*3
+    assert data["measured_ee_speed_warning_m_s"] == limits.measured_ee_speed_warning_m_s == .040
+    assert data["measured_ee_speed_limit_m_s"] == limits.max_speed == .060
+    assert tuple(data["route"]["workspace_min_base_m"]) == limits.workspace_min
+    assert tuple(data["route"]["workspace_max_base_m"]) == limits.workspace_max
+    route = home.MA_START
     assert route.max_angular_speed_rad_s == .016
     sample = SimpleNamespace(ee_position_base_m=(.43460139, -.03787025, .14851935),
                              ee_quaternion_base_xyzw=(math.sin(.0015718/2), 0, 0, math.cos(.0015718/2)))
     assert route.at_home(sample, home.HOME, home.XYZW)
     assert not route.at_home(sample, (.437, -.038, .149), home.XYZW)
     assert not route.at_home(sample, home.HOME, (math.sin(.002), 0, 0, math.cos(.002)))
-    with pytest.raises(ValueError, match="tracking"):
-        home.CartesianRoute.resolve(replace(limits, tracking_error_limit_m=.0005))
-    with pytest.raises(ValueError, match="workspace"):
-        home.CartesianRoute.resolve(rig.limits)
 
-
-@pytest.mark.parametrize("samples", [1, 25])
-def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samples):
-    model = json.loads(rig.site.read_text())
-    model.update(workspace_min_base_m=[.415, -.058, .129], workspace_max_base_m=[.455, -.018, .169])
-    rig.site.write_text(json.dumps(model))
+@pytest.mark.parametrize("samples", [1, 3, 25])
+def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samples, caplog):
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("unexpected prompt"))
     monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
@@ -213,7 +199,7 @@ def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samp
     type(rig.robot).state = property(lambda _: next(frames))
     backend = Mock(return_value=(rig.sdk, rig.robot))
     monkeypatch.setattr(cli, "open_robot", backend)
-    args = ["--limits", str(rig.site), "--confirm-fci-and-collision-settings"]
+    args = ["--confirm-fci-and-collision-settings"]
     with pytest.raises(SystemExit):
         cli.main(args + ["--execute"])
     backend.assert_not_called()
@@ -223,9 +209,14 @@ def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samp
     else:
         assert cli.main(args + ["--execute-direct"]) == 0
     rig.robot.move.assert_called_once_with("home", asynchronous=True)
+    backend.assert_called_once_with(Limits.lab_reach(), "mock")
+    rig.sdk.RelativeDynamicsFactor.assert_called_with(.05, .05, .05)
+    assert ("measured_ee_speed_m_s" in caplog.text) == (samples == 3)
 
 
-def test_legacy_review_metadata_is_optional(rig):
-    for value in (None, "old"):
-        rig.config.write_text(json.dumps(dict(rig.data, route_review=value)))
-        assert home.CartesianRoute.resolve(rig.limits, rig.config) == rig.route
+@pytest.mark.parametrize("limits", [replace(Limits.lab_reach(), tracking_error_limit_m=.0005),
+                                    replace(Limits.lab_reach(), workspace_min=(.415,-.058,.2))])
+def test_invalid_home_bounds(rig, limits):
+    with pytest.raises(ValueError, match="workspace and tracking"):
+        home.run_home(rig.sdk, rig.robot, limits, home.MA_START, Mock())
+    rig.robot.move.assert_not_called()

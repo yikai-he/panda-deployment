@@ -459,9 +459,16 @@ Reach 的独立预览和 `action-task` 首步、更新及末步均无固定目�
 
 ### 启动与授权
 
-使用对应任务的私有 limits 和 PREVIEW_YAML。lab-v3 须显式填写 measured_ee_speed_limit_m_s 并满足 MA Home 起点要求。4090 使用 L515 时显式传 `--camera l515` 及匹配的 `--policy-config`，连续推理不设帧数上限。
+lab-v3 使用固定参数并检查 MA Home 起点。可选的 action_preview_config 提供匹配的任务坐标和诊断目标，不能覆盖运动参数。4090 使用 L515 时显式传 `--camera l515` 及匹配的 `--policy-config`，连续推理不设帧数上限。
 
 **OptiPlex** 退出原有 Launch，在同一个项目和 ROS 环境运行：
+
+```bash
+roslaunch panda_deployment panda_hardware_controller.launch \
+  confirm_fci_and_collision_settings:=true ros_mode:=action-task policy_hz:=8
+```
+
+旧版 Reach 和 Push 仍需以下文件模式，不能省略任务标识和限值文件。
 
 ```bash
 read -r -e -p '完整任务专用 limits JSON ' TASK_LIMITS

@@ -6,7 +6,8 @@
 |---|---|---|
 | `Limits.load_offline()` | [统一离线默认值](../configs/defaults/simulation.json) | simulation_default |
 | `Limits.load_offline(path)` | 仅含 position_limits 的文件逐项覆盖默认位置参数，可附 offline_only=true。完整研究文件独立解析 | offline_explicit |
-| 控制器 `serve --limits PATH`、launch 的 `limits:=PATH`、单次运动工具 | `Limits.load(PATH)` 只读指定的现场文件，建议放在 `configs/local/panda_cartesian_move.json` | hardware_explicit |
+| lab-v3 Reach 的 `action-task` 和独立 Cartesian Home | `Limits.lab_reach()`，固定为 `builtin://lab-v3/reach` | hardware_explicit |
+| 其他模式的 `serve --limits PATH`、launch 的 `limits:=PATH`、单次运动工具 | `Limits.load(PATH)` 只读指定的现场文件，建议放在 `configs/local/panda_cartesian_move.json` | hardware_explicit |
 
 离线和实机各自选择入口，没有跨模式回退。Phase 5B 归档分析默认读取统一配置，支持 `--limits`。历史 Phase 3 研究仍显式指定其冻结数值，以便复现。示例为仅调整离线跟踪阈值的文件，目标阈值仍为 20 mm。
 
@@ -27,7 +28,7 @@
 | position_limits.translation_budget_m | 0.020 m | 单步、复位等必填。无复位的 Reach 连续控制和独立预览可省略，连续目标不受该值限制，m |
 | workspace_min_base_m、workspace_max_base_m | [0,0,0] 至 [1,1,1] | 必填，Robot Base XYZ 三轴下界严格小于上界，m |
 | existing_uniform_torque_threshold_nm、existing_uniform_force_threshold_n | 1、1 | 必填，现场已有统一碰撞设置，N·m、N |
-| relative_dynamics_factor | 无默认值 | Franky 单个因子、速度/加速度/Jerk 三项因子或 `ma_normal` |
+| relative_dynamics_factor | 无默认值 | Franky 单个因子或速度/加速度/Jerk 三项因子 |
 | measured_ee_speed_limit_m_s | 无独立离线默认值 | 新格式和 lab-v3 实机任务均须显式指定，实测 EE 线速度合量上限，m/s |
 | approved_dynamics 下的 max_speed_m_s、max_acceleration_m_s2、max_jerk_m_s3 | 0.010、0.025、0.25 | 兼容旧配置，三项合量单位依次为 m/s、m/s²、m/s³，与新格式二选一 |
 | max_state_age_ns、watchdog_timeout_ns | 有效上限 100000000 ns | 可选，正整数，与已有 100 ms 上限一起取最小值 |
@@ -39,11 +40,9 @@
 
 新文件使用 `relative_dynamics_factor`。统一值 `f` 表示三个因子都取 `f`。也可以写成数组 `[速度因子, 加速度因子, Jerk 因子]`。数值因子必须是 (0, 1] 内的有限数，不接受数字字符串、布尔值或 null。这三个因子分别作用于不同的导数，和 XYZ 方向无关。控制器逐次向 CartesianMotion 传入 RelativeDynamicsFactor，不设置 Robot 全局倍率。
 
-**旧 MA 普通运动**可显式选择 `"relative_dynamics_factor": "ma_normal"`，等价于数值 `0.05`，传给 Franky 的三个因子均为 0.05。只复用旧脚本的普通运动规划倍率，保留 lab-v3 的实测 TCP 参考、8 Hz、每轴 20 mm 和停止流程。无自动切换。使用同一份配置的 Cartesian Home 也会读取这三个因子，若要保留原复位响应，请继续为 Home 指定基线文件。
+**lab-v3 Reach** 的独立测试和策略执行固定使用三个 0.05 因子、8 Hz、每轴 20 mm。实测 EE 平移合速度超过 40 mm/s 告警，超过 60 mm/s 停止。启动时省略档位和 limits，外部参数不能覆盖。详见[运动测试](MOTION_TEST_CN.md)。独立 Cartesian Home 共用同一配置，保留独立到位检查。
 
-外部配置仍须独立填写 `measured_ee_speed_limit_m_s`。控制器启动摘要在规划速度上限高于实测保护值时输出 `planning_speed_warning`，区分单轴和合速度。以原基线文件的 10 mm/s 保护值为例，普通 MA 倍率的理论单轴上限为 34 mm/s，三轴合量上限约 58.9 mm/s。实测超限仍会触发停止。提示不改变规划倍率和保护阈值，也不表示已经实测超速。
-
-内置 `ma20_profile:=ma_normal` 单独使用 40 mm/s 告警、60 mm/s 停止，两项均按实测 EE 平移合速度严格大于阈值判断。仅在文件中指定同名 Franky 因子不会切换实测监督参数。详见[运动测试](MOTION_TEST_CN.md)。
+其他文件入口仅接受数值因子。旧文件中的普通运动字符串别名已移除，对应数值为 `0.05`。实测速度上限仍需独立填写。
 
 **从现有文件等价迁移**。先用下方命令读取旧文件，复制输出的完整三项因子。在副本中删除整个 `approved_dynamics` 对象，填入 `relative_dynamics_factor`。保留原来的实测速度上限、工作区、位置监督、碰撞参数及超时。以下片段仅用于复现 MA20 的 64 步基线，不能代替完整现场文件。
 
@@ -63,7 +62,7 @@
 
 - 两个新字段同级。使用 `safety` 时都放在其中。不能同时填写新因子和旧 SI 规划字段。缺少显式实测速度上限时新格式拒绝加载。原有 SI 文件仍可使用，旧入口的回退规则不变。
 - Franky 0.9.1 在全局倍率为 1 时，平移单轴理论上限分别为因子乘以 (0.68, 1.6, 416)，对应合量由各单轴值乘以 √3 推算。改变因子不会跟着改变实测速度监督。实测 EE 线速度合量超过独立阈值时，仍执行原有停止流程。
-- 任务和独立运动测试使用同一个控制器。Cartesian Home 保留每项 0.05 的原上限。Joint Home 仍使用独立关节因子。首次单轴诊断必须使用原首动配置，不能传入新因子配置。
+- 任务和独立运动测试使用同一个控制器。Cartesian Home 使用相同的三个因子。Joint Home 仍使用独立关节因子。首次单轴诊断必须使用原首动配置，不能传入新因子配置。
 
 ## 检查生效值
 

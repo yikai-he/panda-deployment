@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from panda_deployment.cartesian_home import HOME, MA_START
 from panda_deployment.control_protocol import LAB_REACH_TASK
-from panda_deployment.franky_motion import Limits, MA20_FACTORS, POLL_S
+from panda_deployment.franky_motion import Limits, POLL_S
 from panda_deployment.policy import task_control
 
 
@@ -52,18 +52,16 @@ def check(limits, steps):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--limits", type=Path, default=ROOT / "configs/local/panda_cartesian_move.json")
-    source.add_argument("--ma20-profile", choices=MA20_FACTORS)
+    parser.add_argument("--limits", type=Path, help="仅离线检查历史文件，不影响实机固定参数")
     parser.add_argument("--steps", type=int, default=200)
     args = parser.parse_args()
     if args.steps < 1:
         parser.error("--steps 必须为正整数")
     print("仅离线检查 lab-v3 Reach，不连接设备，不发送动作")
     try:
-        limits = (Limits.ma20(args.ma20_profile) if args.ma20_profile else
+        limits = (Limits.lab_reach() if args.limits is None else
                   Limits.load(args.limits, require_approved_dynamics=True, reach_only=True))
-        print("任务配置", limits.configuration_path)
+        print("任务配置" if args.limits is None else "仅离线检查文件，实机 lab-v3 不加载", limits.configuration_path)
         margins, first, errors, warnings = check(limits, args.steps)
     except (OSError, ValueError, OverflowError) as exc:
         print("配置读取失败", exc)

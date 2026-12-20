@@ -2,6 +2,7 @@
 """Old MA Cartesian Home. No hardware connection without explicit execution."""
 import argparse
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -9,15 +10,14 @@ import sys
 from dataclasses import asdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.cartesian_home import CartesianRoute, HOME, MA_FACTOR, XYZW, factors, home_motion, run_home
+from panda_deployment.cartesian_home import HOME, MA_START, XYZW, factors, home_motion, run_home
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
+from panda_deployment.reach_warnings import EventLog, ReachWarnings
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
-    parser.add_argument("--config", type=Path, help="optional Cartesian Home workspace JSON")
-    parser.add_argument("--limits", type=Path, help="site hardware limits JSON")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
@@ -26,24 +26,18 @@ def main(argv=None):
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved collision thresholds and tool setup verified")
     args = parser.parse_args(argv)
-    if (args.config or args.execute) and not args.limits:
-        parser.error("provide --limits")
-    if args.check_sdk and not args.limits:
-        parser.error("--check-sdk requires --limits")
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
+    limits = Limits.lab_reach()
     preview = dict(home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=XYZW,
-                   reference="Absolute", ma_factor_cap=MA_FACTOR, execution_disabled=not args.execute,
-                   gripper_commands=False, route_checked=False)
-    if args.limits:
-        limits = Limits.load(args.limits, require_approved_dynamics=True)
-        preview.update(dynamics_factors=factors(limits),
-                       measured_ee_speed_limit_m_s=limits.max_speed, timeout_s=limits.timeout,
-                       tracking_error_limit_m=limits.tracking_error_limit_m,
-                       torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold)
-    if args.config or (args.limits and not args.check_sdk):
-        route = CartesianRoute.resolve(limits, args.config)
-        preview["route"] = asdict(route)
+                   reference="Absolute", execution_disabled=not args.execute,
+                   gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
+                   dynamics_factors=factors(limits), measured_ee_speed_limit_m_s=limits.max_speed,
+                   measured_ee_speed_warning_m_s=limits.measured_ee_speed_warning_m_s,
+                   timeout_s=limits.timeout, tracking_error_limit_m=limits.tracking_error_limit_m,
+                   torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold,
+                   route=dict(**asdict(MA_START), workspace_min_base_m=limits.workspace_min,
+                              workspace_max_base_m=limits.workspace_max))
     if args.execute or args.check_sdk:
         if not check_sdk()["matches_target_python_abi_and_versions"]:
             raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
@@ -72,7 +66,13 @@ def main(argv=None):
 
     signal.signal(signal.SIGTERM, interrupt)
     sdk, robot = open_robot(limits, address)
-    run_home(sdk, robot, limits, route, emit)
+    events = EventLog(logging.getLogger("panda.cartesian_home"))
+    try:
+        warnings = ReachWarnings(lambda level, event, **data: events.send(
+            dict(severity=level, event=event, **data)))
+        run_home(sdk, robot, limits, MA_START, emit, warnings=warnings)
+    finally:
+        events.close()
     return 0
 
 

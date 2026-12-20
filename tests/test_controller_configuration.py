@@ -356,11 +356,11 @@ def test_direct_factors_require_one_planner_and_explicit_supervision(tmp_path):
         load(tmp_path, dict(BASE, approved_dynamics=dict(APPROVED, relative_dynamics_factor=.02)))
 
 
-def test_ma_normal_motion_and_speed_diagnostics(tmp_path):
+def test_numeric_motion_and_speed_diagnostics(tmp_path):
     from panda_deployment.diagnostics import configuration_summary
     from scripts.check_reach_motion import check
 
-    cfg = dict(BASE, relative_dynamics_factor="ma_normal")
+    cfg = dict(BASE, relative_dynamics_factor=.05)
     with pytest.raises(ValueError, match="measured_ee_speed_limit"):
         load(tmp_path, cfg)
     cfg.update(measured_ee_speed_limit_m_s=.010)
@@ -383,4 +383,4 @@ def test_ma_normal_motion_and_speed_diagnostics(tmp_path):
     assert load(tmp_path, dict(cfg, relative_dynamics_factor=.01)).planning_speed_warning == (
         "planning_speed_norm_exceeds_measured_limit")
     with pytest.raises(ValueError, match="relative_dynamics_factor"):
-        load(tmp_path, dict(cfg, relative_dynamics_factor="ma_escape"))
+        load(tmp_path, dict(cfg, relative_dynamics_factor="ma_normal"))

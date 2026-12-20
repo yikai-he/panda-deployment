@@ -2,6 +2,14 @@
 
 从部署仓库根目录运行。目标取自旧 MA 控制器第 86–96 行。Robot Base 下的 EE 绝对坐标为 [0.435, -0.038, 0.149] m，四元数 XYZW 为 [0, 0, 0, 1]。该目标对应旧 MA 的配置 EE。程序核对 F_T_EE，拒绝使用不匹配的工具坐标系。它不设置负载，不自动恢复错误，也不发送夹爪命令。
 
+## 共用运动配置
+
+正式 lab-v3 Reach、独立运动测试及本入口统一读取 `Limits.lab_reach()`。Franky 速度、加速度和 Jerk 因子均为 0.05。实测 EE 平移合速度超过 40 mm/s 告警，超过 60 mm/s 触发停止。工作区为 Home 各轴 ±20 mm，Base 下从 [415, −58, 129] 到 [455, −18, 169] mm。起点越界时不能用此入口返回。
+
+复位只提交一次绝对位姿，由 Franky 同时规划位置和姿态。保留角速度上限 0.016 rad/s、位置容差 1 mm 和姿态容差 0.002 rad。任务的 8 Hz 动作更新和每轴 20 mm 缩放仅用于动作控制。
+
+**复位参数已改变。** 下方历史记录使用 10 mm/s 的实测停止阈值。新参数下的复位速度、制动距离和到位表现仍待现场验证。
+
 ## OptiPlex 单次复位
 
 [返回实机部署总流程](REAL_DEPLOYMENT_CN.md) · [独立运动测试](MOTION_TEST_CN.md)
@@ -14,13 +22,12 @@
 
 ### 2. 离线预览
 
-在 OptiPlex 同一个 Bash 终端运行。以下路径对应本次现场私有文件，仓库不分发该文件。确认加载的路径、边界、速度、力矩和力阈值符合现场设置。
+在 OptiPlex 同一个 Bash 终端运行。确认预览显示 `builtin://lab-v3/reach`，核对工作区、速度、力矩和力阈值。旧命令中的 `--limits` 和 `--config` 已停用。
 
 ```bash
 cd ~/yikai/panda-deployment
-export LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
-./scripts/panda_reset --cartesian-home --limits "$LIMITS" --dry-run
-./scripts/panda_reset --cartesian-home --limits "$LIMITS" --check-sdk
+./scripts/panda_reset --cartesian-home --dry-run
+./scripts/panda_reset --cartesian-home --check-sdk
 ```
 
 预览应显示 `reference=Absolute`、`execution_disabled=true` 和 `gripper_commands=false`。SDK 检查额外验证 Franky 版本、状态字段、运动和停止对象构造，成功输出 `sdk_constructors_checked=true`。两者不连接硬件，不验证实时起点或路径。
@@ -37,7 +44,6 @@ export LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
 read -r -p 'Panda FCI 地址 ' PANDA_ROBOT_ADDRESS
 export PANDA_ROBOT_ADDRESS
 ./scripts/panda_reset --cartesian-home \
-  --limits "${LIMITS:?请先完成离线预览}" \
   --execute-direct \
   --confirm-fci-and-collision-settings
 ```
@@ -67,29 +73,3 @@ export PANDA_ROBOT_ADDRESS
 | 姿态误差（°） | 0.0938 | 0.0656 | ≤ 0.1146 |
 
 该次实测角度终值为 0.001145 rad。现场使用 10 mm/s 规划与实测速度上限、25 mm/s² 规划加速度、250 mm/s³ 规划 Jerk、45 mm 跟踪阈值、60 s 超时，碰撞参数为 20 N·m 和 30 N。数值用于复现实验记录，不能直接套用到其他安装。一次短程成功无法证明长距离返回、绕障、重复精度或紧急制动性能。
-
-## 内置 MA20
-
-独立复位默认使用 MA20。内置复位要求现场 limits 包含整个 MA20 范围。lab-v3 运动测试和任务只共用起点位姿及监督阈值，按任务工作区检查，不加载复位路线。
-
-默认范围为 Home 各轴 ±20 mm，Base 下从 [415, −58, 129] 到 [455, −18, 169] mm。候选位置容差 1 mm 和姿态容差 0.002 rad 覆盖本次静止样本的最大误差 0.6543 mm 和 0.0015718 rad。候选实测角速度上限 0.016 rad/s 取自姿态容差除以 125 ms，仅为工程假设，未验证动态噪声、制动或旋转复位可行性。角速度检查用于启动和独立复位，不改变 Franky 规划参数。
-
-独立复位已移除 `--home-review` 和二次输入。旧 JSON 中的 `route_review` 字段仅为兼容而忽略。内置 MA20 无需额外 JSON。
-
-## 兼容已有独立配置
-
-将 `configs/cartesian_home.example.json` 另存为 `configs/local/cartesian_home.json`。模板有意留空。须由现场审核后填写。
-
-| 字段 | 含义 |
-|---|---|
-| workspace_min_base_m / workspace_max_base_m | 复位专用 Robot Base 坐标边界，按 XYZ 填写，单位 m。Home 必须严格位于内部 |
-| max_angular_speed_rad_s | 实测 EE 角速度模长上限，单位 rad/s |
-| home_tolerance_m | 实测和指令位置到位容差，不大于现场跟踪误差上限 |
-| home_tolerance_rad | 实测和指令姿态到位容差，最大 1°。也用于检查起点采样期间姿态及各关节角的变化 |
-
-```bash
-ARGS=(--cartesian-home --config configs/local/cartesian_home.json --limits configs/local/panda_cartesian_move.json)
-./scripts/panda_reset "${ARGS[@]}" --dry-run
-```
-
-独立入口使用复位专用边界，不修改 SAC 任务配置。共用现场文件的碰撞设置、状态时效、跟踪误差、超时和批准动力学。各项规划因子取原 MA 的 0.05 和项目换算值中的较小值。请核对预览中的 dynamics_factors。单次 Home 由 Franky 同时规划位置和姿态，不使用 SAC 的单步平移预算或旧 Episode Reset 的分段路径。Home 如果在任务区外，后续 SAC 仍会拒绝在该位置启动。

@@ -1560,7 +1560,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))
 
 
-def test_ma20_without_site_files(monkeypatch):
+def test_lab_reach_without_site_files(monkeypatch):
     from panda_deployment.action_adapter import ActionAdapter
     ros = FakeRos()
     ros.init_node = Mock()
@@ -1577,20 +1577,20 @@ def test_ma20_without_site_files(monkeypatch):
     monkeypatch.setattr(hardware, "run_controller", run)
     monkeypatch.setattr(hardware, "load_preview_adapter", Mock(side_effect=AssertionError))
     monkeypatch.setattr(Limits, "load", Mock(side_effect=AssertionError))
-    args = ["serve", "--ma20-profile", "ma_normal", "--ros-mode", "action-task"]
+    args = ["serve", "--ros-mode", "action-task"]
     with pytest.raises(SystemExit):
         hardware.main(args)
     args.append("--confirm-fci-and-collision-settings")
-    for extra in (["--limits", "limits.json"], ["--ma20-profile", "invalid"]):
+    for extra in (["--ma20-profile", "baseline_a"], ["--ros-mode", "action-xyz"], ["--ros-mode", "state-only"]):
         with pytest.raises(SystemExit):
             hardware.main(args + extra)
     for extra in (["--policy-hz", "10"], ["--reset-config", "reset.json"],
-                  ["--action-preview-config", "policy.yaml"], ["--ros-mode", "action-xyz"]):
+                  ["--limits", "limits.json"]):
         assert hardware.main(args + extra) == 1
     connect.assert_not_called()
     assert hardware.main(args + ["--limits", "", "--action-preview-config", "", "--reset-config", ""]) == 0
     limits = connect.call_args.args[0]
-    assert limits.configuration_path == "builtin://ma20/ma_normal"
+    assert limits.configuration_path == "builtin://lab-v3/reach"
     assert limits.dynamics.factors == (.05,)*3
     assert limits.max_speed == .06 and limits.measured_ee_speed_warning_m_s == .04
     assert limits.planning_speed_warning is None
@@ -1601,3 +1601,12 @@ def test_ma20_without_site_files(monkeypatch):
     assert isinstance(adapter, ActionAdapter) and adapter.policy_task == hardware.LAB_REACH_TASK
     assert adapter.control.xyz_scale_m == .02 and run.call_args.kwargs["policy_hz"] == 8
     assert run.call_args.kwargs["robotiq_output_type"] is object
+
+    # Optional diagnostic goal from a task YAML cannot replace the fixed dynamics.
+    connect.reset_mock()
+    monkeypatch.setattr(hardware, "load_preview_adapter", Mock(return_value=adapter))
+    policy = args + ["--action-preview-config", "policy.yaml"]
+    assert hardware.main(policy + ["--limits", "limits.json"]) == 1
+    connect.assert_not_called()
+    assert hardware.main(policy) == 0
+    connect.assert_called_once_with(limits, "mock-address")

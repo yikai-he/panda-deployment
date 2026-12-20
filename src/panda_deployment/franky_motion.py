@@ -30,11 +30,7 @@ LEGACY_REFERENCE_LIMITS = (1.7, 13.0, 6500.0)
 # https://github.com/TimSchneider42/franky/blob/v0.9.1/src/motion/cartesian_waypoint_motion.cpp#L116-L134
 FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
 FACTOR_KEY = "relative_dynamics_factor"
-MA_NORMAL_FACTOR = 0.05
-MA20_FACTORS = {
-    "baseline_a": (0.008490445135141555, 0.009021097956087904, 0.0003469653060033809),
-    "ma_normal": "ma_normal",
-}
+LAB_REACH_FACTOR = 0.05
 PLANNER_FIELDS = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
@@ -88,8 +84,7 @@ class ResolvedDynamics:
             if any(k in section for section in (config, safety)
                    for k in ("approved_dynamics", *PLANNER_FIELDS)):
                 raise ValueError(f"{FACTOR_KEY} conflicts with SI planning limits")
-            value = safety[FACTOR_KEY]
-            return cls.from_factors(MA_NORMAL_FACTOR if value == "ma_normal" else value)
+            return cls.from_factors(safety[FACTOR_KEY])
         if not first_move and "approved_dynamics" in safety:
             approved = safety["approved_dynamics"]
             if not isinstance(approved, dict):
@@ -220,20 +215,18 @@ class Limits:
         return cls._parse(config, path, "hardware_explicit", first_move, require_approved_dynamics, reach_only)
 
     @classmethod
-    def ma20(cls, profile):
-        """Explicit lab-v3 task profile. No site files or simulation defaults."""
-        if profile not in MA20_FACTORS:
-            raise ValueError("unknown MA20 profile")
+    def lab_reach(cls):
+        """Shared hardware limits for lab-v3 Reach, motion tests and Cartesian Home."""
         config = dict(workspace_min_base_m=(.415, -.058, .129),
                       workspace_max_base_m=(.455, -.018, .169),
                       existing_uniform_torque_threshold_nm=20.,
                       existing_uniform_force_threshold_n=30.,
                       position_limits=dict.fromkeys(POSITION_FIELDS, .045),
-                      measured_ee_speed_limit_m_s=.060 if profile == "ma_normal" else .010,
-                      relative_dynamics_factor=MA20_FACTORS[profile])
-        limits = cls._parse(config, f"builtin://ma20/{profile}", "hardware_explicit",
+                      measured_ee_speed_limit_m_s=.060,
+                      relative_dynamics_factor=LAB_REACH_FACTOR)
+        limits = cls._parse(config, "builtin://lab-v3/reach", "hardware_explicit",
                             require_approved_dynamics=True, reach_only=True)
-        return replace(limits, measured_ee_speed_warning_m_s=.040) if profile == "ma_normal" else limits
+        return replace(limits, measured_ee_speed_warning_m_s=.040)
 
     @classmethod
     def load_offline(cls, path=None):

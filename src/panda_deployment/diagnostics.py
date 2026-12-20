@@ -239,11 +239,9 @@ class EpisodeDiagnostics:
         self.sample_interval_s = _seconds(sample.host_observed_monotonic_ns,
                                           getattr(previous, "host_observed_monotonic_ns", None))
 
-        if self.warnings and speed_warning is not None and sample.estimated_cartesian_velocity_base is not None:
+        if self.warnings and speed_warning is not None:
             try:
-                speed = math.hypot(*sample.estimated_cartesian_velocity_base.linear_m_s)
-                self.warnings.check("measured_ee_speed_m_s", sample.host_observed_monotonic_ns,
-                                    speed > speed_warning, speed)
+                self.warnings.speed(sample, speed_warning)
             except Exception:
                 self.diagnostic_errors += 1
 

@@ -10,7 +10,7 @@
 | 双机感知、推理与动作预览 | 第 5 节 | OptiPlex 发布状态，4090 运行 Reader 和 L515 |
 | 验证真实 Reach SAC 闭环 | 第 6 节 | 两机使用匹配的任务配置，单独授权 |
 
-**现场进度**　状态发布、两步零平移、八步 Base X 往返和一次近距离 Cartesian Home 已实测。完整 lab-v3 SAC 闭环、远距离复位和运动中紧急制动仍未验收。旧 MA Home 使用绝对 EE 位姿，不保证重复到相同的七关节构型。
+**现场进度**　状态发布、两步零平移、八步 Base X 往返和旧低速配置下的近距离 Cartesian Home 已实测。统一配置下的复位仍待实测。完整 lab-v3 SAC 闭环、远距离复位和运动中紧急制动仍未验收。旧 MA Home 使用绝对 EE 位姿，不保证重复到相同的七关节构型。
 
 ## 1. 分工与现场配置
 
@@ -18,7 +18,7 @@
 
 | 主机 | 现场文件 | 用途 |
 |---|---|---|
-| OptiPlex | `configs/local/ma20_review/limits.review.json` | 本次近 Home 测试和短程返回使用的私有文件，文件名不代表审批状态 |
+| OptiPlex | `configs/local/ma20_review/limits.review.json` | 下方只读状态发布示例使用。lab-v3 正式策略、运动测试和 Cartesian Home 共用内置运动配置，无需此文件 |
 | OptiPlex | [运动参数模板](../configs/panda_cartesian_move.example.json) | 新机器按现场核定值另建私有文件。参见 [Franky 因子与独立速度监督](CONTROLLER_CONFIGURATION_CN.md#franky-规划因子)。完整任务单独核对工作区、动力学、速度监督、碰撞设置和超时 |
 | 4090 | [lab.env 模板](../configs/lab_reach_l515.env.example) → `configs/local/lab.env` | 公共路径、相机序列号、ROS、Conda、FoundationPose |
 | 4090 | `configs/local/perception_l515.yaml` 和各任务独立 YAML | 权重、CAD、相机坐标、TCP、目标和模型。沿用已有 lab.env，切换任务时显式选 YAML |
@@ -70,10 +70,10 @@ rostopic echo -n 1 /Robotiq2FGripperRobotInput
 read -r -p 'Panda FCI 地址 ' PANDA_ROBOT_ADDRESS
 export PANDA_ROBOT_ADDRESS
 export LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
-/usr/bin/python3 -B scripts/check_reach_motion.py --limits "$LIMITS" --steps 8
+/usr/bin/python3 -B scripts/check_reach_motion.py --steps 8
 ```
 
-检查返回 2 表示阻塞，1 表示有提示需复核，0 表示未发现静态冲突。现场 10 mm/s 规划上限下，静止首周期单轴位移上界约 0.0466 mm，不能假设 125 ms 能走完 20 mm。
+检查返回 2 表示阻塞，1 表示有提示需复核，0 表示未发现静态冲突。上面的 LIMITS 供 state-only 使用。lab-v3 运动预检使用固定参数，静止首周期单轴位移上界约 0.606 mm，不能假设 125 ms 能走完 20 mm。
 
 确认 FCI 独占、工具和碰撞设置后再运行。state-only 不接收运动指令，但会连接实机并向 Franky 传入碰撞阈值。
 
@@ -96,7 +96,7 @@ rostopic hz /panda_hardware/state
 
 1. 在 state-only 终端 Ctrl+C，等待退出。确认所有其他动作发送端已停止，再按[独立运动测试](MOTION_TEST_CN.md)切换到 action-task。无需 4090。
 2. 先两步零平移，再单独授权八步 Base X。每次授权前确认步数、当前起点、夹爪和现场净空。正常末步检查 `stopped / task_step_limit`、`stop_confirmed=true`、`disarmed` 和 Idle。零平移也可能产生修正和夹爪命令。
-   需要观察持续运动和换向时，按[长序列速度测试](MOTION_TEST_CN.md#长序列速度测试)先检查 64 步，再评估 200 步。两档沿用 lab-v3 的动作尺度与现场控制器限制，尚未实机验收。
+   需要观察持续运动和换向时，按[长序列速度测试](MOTION_TEST_CN.md#长序列速度测试)先检查 64 步，再评估 200 步。64 步已完成一次实机往返，200 步尚未验收。
 3. 若要复位，退出测试与控制器，保留 Master 和夹爪驱动即可。执行[独立 Cartesian Home](CARTESIAN_HOME_CN.md)。复位程序退出后重新启动所需控制器，检查新会话和起点。控制器不会在回合间自动复位。
 
 | 现场实验 | 动作接纳 | 采样峰速 | 接纳时最大跟踪误差 | 停止至 Idle 反馈 |
@@ -135,7 +135,7 @@ bash scripts/start_live_policy.sh --camera l515 --mode ros \
 
 - 区分旧 `panda-reach-v3` 的每轴 0.100 m 和 `panda-reach-lab-v3` 的每轴 0.020 m。两者均为 8 Hz。lab-v3 使用 39 维观测、4 维动作、实测 TCP 和固定张开夹爪。[lab-v3 模板](../configs/policy_reach_lab_v3.example.yaml)的相机与目标空值只适合独立测试读取控制字段。
 - 核对两端任务标识、坐标变换与模型契约。lab-v3 使用 EE 局部偏移 [0, 0, −0.0792245] m，虚拟 TCP 不等于 EE。Base 到 Policy World 的位置映射为 (−Y, X + 0.16, Z)，单位 m。标称 Home 的虚拟 TCP 为 [0.038, 0.595, 0.0697755] m。物体、目标或桌面高度不符时先复核标定。
-- 使用完整任务专用 limits，核对工作区、速度、停止余量和目标可达性。先做[双机单步预览](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)，再按[有界任务流程](PANDA_HARDWARE_ROS.md#启动与授权)切换控制器。新会话使用新鲜状态和当前推理日志，确认只有一个动作发送端。正式 Policy 使用独立的 `--authorize-task`，不能与测试授权混用。
+- lab-v3 的 action-task 使用固定参数，其他任务使用对应文件。核对工作区、速度、停止余量和目标可达性。先做[双机单步预览](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)，再按[有界任务流程](PANDA_HARDWARE_ROS.md#启动与授权)切换控制器。新会话使用新鲜状态和当前推理日志，确认只有一个动作发送端。正式 Policy 使用独立的 `--authorize-task`，不能与测试授权混用。
 - 正常耗尽步数只代表回合结束。记录物理任务是否达标，另存控制器 episode 摘要、推理结果和配置版本。
 
 ## 7. 停止与交接

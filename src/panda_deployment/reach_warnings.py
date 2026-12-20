@@ -80,6 +80,12 @@ class ReachWarnings:
             s["last_log_ns"] = now
             self.emit("WARNING", "onset" if new else "persistent", warning_code=code, now_ns=now, value=value)
 
+    def speed(self, sample, threshold):
+        velocity = sample.estimated_cartesian_velocity_base
+        if threshold is not None and velocity is not None:
+            value = math.hypot(*velocity.linear_m_s)
+            self.check("measured_ee_speed_m_s", sample.host_observed_monotonic_ns, value > threshold, value)
+
     def motion(self, now, tracking, remaining, target, limits):
         self.check("tracking_near_limit_m", now, tracking >= NEAR_FRACTION * limits.tracking_error_limit_m, tracking)
         self.check("target_near_limit_m", now, remaining >= NEAR_FRACTION * limits.target_error_limit_m, remaining)

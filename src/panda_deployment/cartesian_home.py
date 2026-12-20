@@ -1,19 +1,17 @@
 """One supervised old-MA Cartesian Home, independent of ROS and the gripper."""
-import json
 import math
 import time
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import dataclass
 
-from .control_protocol import finite_number, finite_vector
+from .control_protocol import finite_vector
 from .franky_motion import (
-    ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_state, commanded_pose,
+    LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_state, commanded_pose,
     confirm_home_stop, orientation_error, planner_at_rest, stationary_issue,
 )
 from .franky_readonly import FrankyReadOnlyBackend
 
 HOME = (0.435, -0.038, 0.149)
 XYZW = (0.0, 0.0, 0.0, 1.0)
-MA_FACTOR = 0.05
 # Recorded old MA flange-to-EE frame in libfranka column-major order.
 C = math.sqrt(0.5)
 MA_F_T_EE = (C, -C, 0, 0, -C, -C, 0, 0, 0, 0, -1, 0, 0, 0, .1034, 1)
@@ -35,49 +33,8 @@ class HomePoseLimits:
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
 
-@dataclass(frozen=True)
-class CartesianRoute(HomePoseLimits):
-    workspace_min_base_m: tuple
-    workspace_max_base_m: tuple
-
-    @classmethod
-    def resolve(cls, limits, path=None):
-        """Use a fixed MA20 profile unless an explicit legacy route was selected."""
-        if path:
-            return cls.load(path, limits)
-        route = cls(workspace_min_base_m=(.415, -.058, .129),
-                    workspace_max_base_m=(.455, -.018, .169), **asdict(MA_START))
-        if route.home_tolerance_m > limits.tracking_error_limit_m:
-            raise ValueError("MA20 Home tolerance exceeds tracking error limit")
-        if not all(limits.contains(point) for point in (route.workspace_min_base_m, route.workspace_max_base_m)):
-            raise ValueError("MA20 must fit inside the supplied workspace")
-        return route
-
-    @classmethod
-    def load(cls, path, limits):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data.pop("route_review", None)  # Legacy metadata has no effect on motion.
-        if not isinstance(data, dict) or set(data) != {field.name for field in fields(cls)}:
-            raise ValueError("expected exactly the fields of cartesian_home.example.json")
-        lo = finite_vector(data["workspace_min_base_m"], 3, "workspace_min_base_m")
-        hi = finite_vector(data["workspace_max_base_m"], 3, "workspace_max_base_m")
-        if not all(a < x < b for a, x, b in zip(lo, HOME, hi)):
-            raise ValueError("old MA Home must be inside the Cartesian workspace")
-        speed = finite_number(data["max_angular_speed_rad_s"], "max_angular_speed_rad_s")
-        pos = finite_number(data["home_tolerance_m"], "home_tolerance_m")
-        angle = finite_number(data["home_tolerance_rad"], "home_tolerance_rad")
-        if not (speed > 0 and 0 < pos <= limits.tracking_error_limit_m
-                and 0 < angle <= ORIENTATION_TOLERANCE_RAD):
-            raise ValueError("invalid angular speed or Home tolerances")
-        return cls(speed, pos, angle, lo, hi)
-
-    def home_limits(self, limits):
-        return replace(limits, workspace_min=self.workspace_min_base_m, workspace_max=self.workspace_max_base_m)
-
-
 def factors(limits):
-    return tuple(min(MA_FACTOR, f) for f in limits.dynamics.factors)
+    return tuple(min(LAB_REACH_FACTOR, f) for f in limits.dynamics.factors)
 
 
 def home_motion(sdk, limits):
@@ -103,8 +60,9 @@ def check_pose(sample, raw, limits, pose_limits: HomePoseLimits):
     return command, orientation
 
 
-def run_home(sdk, robot, limits, route, emit):
-    limits = route.home_limits(limits)
+def run_home(sdk, robot, limits, route, emit, *, warnings=None):
+    if not limits.contains(HOME) or route.home_tolerance_m > limits.tracking_error_limit_m:
+        raise ValueError("Home must fit inside the workspace and tracking limit")
     raw = None
 
     def read():
@@ -117,6 +75,8 @@ def run_home(sdk, robot, limits, route, emit):
     def snapshot(previous=None, active=False):
         sample = reader.read_state()
         check_state(sample, raw, previous, limits, active=active)
+        if warnings is not None:
+            warnings.speed(sample, limits.measured_ee_speed_warning_m_s)
         command, orientation = check_pose(sample, raw, limits, route)
         if not active and not planner_at_rest(raw, sample):
             raise RuntimeError("Cartesian planner is not at rest")

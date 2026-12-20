@@ -444,11 +444,11 @@ def check_motion_safety(sample, raw, limits, *, active=False):
                                f"({linear_speed:.6g} > {speed_limit:.6g} m/s)")
 
 
-def stationary_issue(joint_velocities):
+def stationary_issue(joint_velocities, *, limit=STATIONARY_JOINT_RAD_S):
     joint = max(range(len(joint_velocities)), key=lambda index: abs(joint_velocities[index]))
     speed = abs(joint_velocities[joint])
-    if speed > STATIONARY_JOINT_RAD_S:
-        return f"not_stationary (joint {joint + 1}, |dq|={speed:.6g} > {STATIONARY_JOINT_RAD_S:g} rad/s)"
+    if speed > limit:
+        return f"not_stationary (joint {joint + 1}, |dq|={speed:.6g} > {limit:g} rad/s)"
     return None
 
 

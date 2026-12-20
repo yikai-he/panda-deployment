@@ -17,6 +17,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
 
 
 @pytest.mark.parametrize("case,reason", [
+    ("peak", "task_step_limit"), ("above_peak", "task_step_limit"),
     ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "lab_reach_not_stationary"),
     ("planner", "lab_reach_not_stationary"),
     ("two", "task_step_limit"), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
@@ -86,12 +87,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         raw = frame(0, angle=0)
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
-        if old and not receipts and case in ("spike", "unstable", "planner", "cancel_wait"):
+        if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner", "cancel_wait"):
             waiting_samples.append(clock.ns)
             if case == "planner":
                 raw.O_ddP_EE_c[1] = .01
             elif case == "unstable" or len(waiting_samples) == 1:
-                raw.dq[5] = .0068
+                raw.dq[5] = {"peak": -.007, "above_peak": .007001}.get(case, .0068)
         if case == "moving" and switches:
             raw.dq[0] = .02
         if case == "contact" and len(receipts) == 2:
@@ -136,7 +137,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if reason == "lab_reach_not_stationary" and receipts and s.controller_status == "fault":
             ros.closed = True
             return
-        if old and not receipts and case in ("spike", "unstable", "planner"):
+        if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner"):
             return  # One request, as sent by the standalone test.
         if results and s.controller_status in ("fault","disarmed","stopped"):
             if case == "two" and not retried:
@@ -171,8 +172,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["termination_category"] == "start_not_stationary"
         assert rows[0]["arm_submission_count"] == 0 and rows[0]["stop_confirmed"] is None
         return
-    if case == "spike":
-        assert len(waiting_samples) == 4
+    if case in ("peak", "spike", "above_peak"):
+        assert len(waiting_samples) == (4 if case == "above_peak" else 2)
     assert len(rows) == len(results) == (2 if case == "two" else 1)
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
@@ -239,3 +240,15 @@ def test_grant_during_join_is_not_a_new_authorization(monkeypatch):
     channel = Mock()
     channel.recvfrom.side_effect = [(f"{clock.ns-1} 200 20 5".encode(), None), BlockingIOError()]
     assert hc.poll_xyz_access(channel, True, threading.Event(), grant_after_ns=clock.ns) is None
+
+
+def test_start_peak_requires_strict_last_sample_and_does_not_change_stop_limit():
+    ctrl = hc.Controller(Mock(), Mock(), fm.Limits.lab_reach(), Mock(), mode=hc.ExecutionMode.TASK)
+    ctrl.raw = NS(O_ddP_EE_c=[0.]*6)
+    twist = NS(linear_m_s=(0.,)*3, angular_rad_s=(0.,)*3)
+    for speed, expected in [(0., False), (.005, False), (.0068, False), (.005, True),
+                            (.0068, False), (.0068, False), (.005, False)]:
+        ctrl.sample = NS(commanded_cartesian_velocity_base=twist, joint_velocities_rad_s=[speed]+[0.]*6)
+        ctrl._record_rest()
+        assert ctrl._rest_confirmed() is expected
+    assert fm.stationary_issue([.0068]+[0.]*6) is not None

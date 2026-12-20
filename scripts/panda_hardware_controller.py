@@ -61,6 +61,7 @@ ROBOTIQ_MAX_WIDTH_M = 0.08
 ROBOTIQ_MOVE_TIMEOUT_S = 5.0
 ROBOTIQ_POSITION_TOLERANCE = 3  # Encoder counts, including the observed open endpoint offset.
 LAB_REST_SAMPLES = 3
+LAB_START_PEAK_RAD_S = .007
 LAB_REST_WAIT_NS = 125_000_000
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
@@ -226,7 +227,7 @@ class Controller:
         self.resetting = False
         self.diagnostics = EpisodeDiagnostics()
         self.commanded_position = None
-        self.rest_samples = 0
+        self.rest_samples = deque(maxlen=LAB_REST_SAMPLES)
         self.rest_deadline = None
         self.rest_issue = None
 
@@ -295,11 +296,27 @@ class Controller:
     def _rest_issue(self):
         if not planner_at_rest(self.raw, self.sample):
             return "commanded Cartesian velocity or acceleration not at rest"
-        return stationary_issue(self.sample.joint_velocities_rad_s)
+        return stationary_issue(self.sample.joint_velocities_rad_s, limit=LAB_START_PEAK_RAD_S)
+
+    def _record_rest(self):
+        issue = self._rest_issue()
+        if issue:
+            self.rest_issue = issue
+            self.rest_samples.clear()
+            return
+        strict_issue = stationary_issue(self.sample.joint_velocities_rad_s)
+        self.rest_samples.append(strict_issue is None)
+        if strict_issue:
+            self.rest_issue = strict_issue
+
+    def _rest_confirmed(self):
+        # Allow one transient only. Require a strict final sample before submission.
+        return (len(self.rest_samples) == LAB_REST_SAMPLES and self.rest_samples[-1]
+                and self.rest_samples.count(False) <= 1)
 
     def waiting_for_rest(self, now):
         # Keep polling the normal loop, including stop, interlocks and action TTL.
-        if self.rest_samples >= LAB_REST_SAMPLES:
+        if self._rest_confirmed():
             return False
         if self.rest_deadline is None:
             self.rest_deadline = now + LAB_REST_WAIT_NS
@@ -319,7 +336,7 @@ class Controller:
                 issue = self._rest_issue()
                 if self.status == "armed" and self.rest_deadline is not None and time.monotonic_ns() >= self.rest_deadline:
                     issue = issue or self.rest_issue or "stationary confirmation timed out"
-                if issue or (self.status == "armed" and self.rest_samples < LAB_REST_SAMPLES):
+                if issue or (self.status == "armed" and not self._rest_confirmed()):
                     self.rest_issue = issue or self.rest_issue or "insufficient consecutive stationary samples"
                     return "lab_reach_not_stationary"
                 grip = self.gripper_sample
@@ -350,8 +367,10 @@ class Controller:
         self.arm_until_ns = time.monotonic_ns() + ARM_WINDOW_NS
         self.arm_position = self.sample.ee_position_base_m
         self.submitted_target_ee_base_m = None
-        self.rest_samples = 1 if policy == LAB_REACH_TASK else 0
+        self.rest_samples.clear()
         self.rest_deadline = self.rest_issue = None
+        if policy == LAB_REACH_TASK:
+            self._record_rest()
         self.status = "armed"
         mode = "reset" if self.resetting else self.mode.value
         self.diagnostics.begin(self.session_id, self.arm_until_ns - ARM_WINDOW_NS, mode, policy, steps,
@@ -570,12 +589,7 @@ class Controller:
                 else:
                     check_robot_interlocks(self.sample, self.raw, self.limits, active=not stream)
                 if policy_task == LAB_REACH_TASK:
-                    issue = self._rest_issue()
-                    if issue:
-                        self.rest_issue = issue
-                        self.rest_samples = 0
-                    else:
-                        self.rest_samples += 1
+                    self._record_rest()
                 if math.dist(actual, self.arm_position) > self.limits.initial_displacement_limit_m:
                     self.diagnostics.fail("tracking_error_limit", "authorized origin drift exceeds initial_displacement_limit_m",
                                           category="authorization_drift")

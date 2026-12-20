@@ -232,3 +232,37 @@ def test_scene_51_reversal_alert_is_persistent_not_chattering():
     assert monitor.trends["goal"] == "oscillating"
     assert monitor.stats["goal_reversals"]["occurrence_count"] > 150
     assert 1 <= events.count("goal_reversals") <= 5
+
+
+def test_ma_normal_speed_warning_recovery_and_stop():
+    from types import SimpleNamespace
+    from panda_deployment.diagnostics import configuration_summary
+
+    limits = hc.Limits.ma20("ma_normal")
+    summary = configuration_summary(limits, "action-task")
+    assert summary["measured_ee_speed_warning_m_s"] == .040
+    assert summary["measured_ee_speed_limit_m_s"] == .060
+    baseline = hc.Limits.ma20("baseline_a")
+    assert baseline.max_speed == .010 and baseline.measured_ee_speed_warning_m_s is None
+    c = hc.Controller(None, FakeRobot(), limits, Mock(), stop_gripper=Mock())
+    c.diagnostics.events = Mock()
+    c.diagnostics.begin("unit", 1, "action-task", hc.LAB_REACH_TASK, 64, None)
+    c.status = "moving"
+    c.deadline_ns = hc.time.monotonic_ns() + 10**9
+    c.raw = Mock(joint_contact=(0,)*7, joint_collision=(0,)*7, cartesian_contact=(0,)*6, cartesian_collision=(0,)*6)
+    c.stop = Mock()
+    def observe(x, y=0):
+        c.sample = SimpleNamespace(estimated_cartesian_velocity_base=SimpleNamespace(linear_m_s=(x,y,0.)),
+                                   robot_mode="Move", current_errors=(), ee_position_base_m=hc.HOME,
+                                   host_observed_monotonic_ns=hc.time.monotonic_ns())
+        c.diagnostics.observe_command(None, None, c.sample, limits.measured_ee_speed_warning_m_s)
+    for x,y in ((.040,0), (.029,.029), (.041,0), (.060,0), (.040,0)):
+        observe(x,y)
+        hc.check_motion_safety(c.sample, c.raw, limits, active=True)
+    events = [call.args[0] for call in c.diagnostics.events.send.call_args_list
+              if call.args[0].get("warning_code") == "measured_ee_speed_m_s"]
+    assert [(e["severity"], e["event"]) for e in events] == [("WARNING","onset"), ("INFO","recovered")]
+    assert events[0]["value"] == pytest.approx(math.hypot(.029, .029))
+    observe(.043,.043)
+    c.supervise(policy_task=hc.LAB_REACH_TASK)
+    c.stop.assert_called_once_with("motion_supervision_failed")

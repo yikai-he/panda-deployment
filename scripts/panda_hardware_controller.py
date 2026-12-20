@@ -265,7 +265,8 @@ class Controller:
             )
             self.sample = sample
             if self.diagnostics.open and self.diagnostics.policy in REACH_TASKS:
-                self.diagnostics.observe_command(previous_commanded, previous, sample)
+                self.diagnostics.observe_command(previous_commanded, previous, sample,
+                                                 self.limits.measured_ee_speed_warning_m_s)
         except Exception as exc:
             self.diagnostics.fail(reason, exc)
             status = self.status
@@ -536,7 +537,10 @@ class Controller:
             actual = self.sample.ee_position_base_m
             stream = self.streaming
             if self.status == "armed":
-                check_robot_interlocks(self.sample, self.raw, self.limits, active=not stream)
+                if self.limits.measured_ee_speed_warning_m_s is not None:
+                    check_motion_safety(self.sample, self.raw, self.limits, active=not stream)
+                else:
+                    check_robot_interlocks(self.sample, self.raw, self.limits, active=not stream)
                 if math.dist(actual, self.arm_position) > self.limits.initial_displacement_limit_m:
                     self.diagnostics.fail("tracking_error_limit", "authorized origin drift exceeds initial_displacement_limit_m",
                                           category="authorization_drift")

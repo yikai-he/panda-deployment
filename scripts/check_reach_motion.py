@@ -77,7 +77,11 @@ def main():
     print("规划来源", d.source, "Franky 因子 (速度, 加速度, Jerk)", d.factors)
     print("理论单轴上限 (m/s, m/s², m/s³)", d.planner_axis_limits)
     print(f"规划合量上限 {d.velocity_m_s:g} m/s，{d.acceleration_m_s2:g} m/s²，{d.jerk_m_s3:g} m/s³")
-    print("实测速度上限 (m/s)", limits.measured_ee_speed_limit_m_s)
+    if limits.measured_ee_speed_warning_m_s is not None:
+        print(f"实测 EE 合速度超过 {limits.measured_ee_speed_warning_m_s*1000:g} mm/s 告警，"
+              f"超过 {limits.max_speed*1000:g} mm/s 触发停止")
+    else:
+        print("实测速度上限 (m/s)", limits.measured_ee_speed_limit_m_s)
     print(f"跟踪误差阈值 {1000*limits.tracking_error_limit_m:g} mm，活动目标距离阈值 {1000*limits.target_error_limit_m:g} mm")
     print(f"静止首周期单轴位移上界 {1000*first:.4f} mm，匀速单轴每周期上界 {1000*t*d.planner_axis_limits[0]:.4f} mm")
     print(f"{args.steps} 步理想用时 {args.steps*t:g} s，总运动时限 {limits.timeout:g} s")

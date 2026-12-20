@@ -6,7 +6,7 @@ import json
 import math
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from operator import attrgetter
 from pathlib import Path
@@ -174,6 +174,7 @@ class Limits:
     configuration_source: str
     configuration_path: str
     measured_ee_speed_limit_m_s: Optional[float] = None
+    measured_ee_speed_warning_m_s: Optional[float] = None
 
     @property
     def reset_segment_limit_m(self):
@@ -228,10 +229,11 @@ class Limits:
                       existing_uniform_torque_threshold_nm=20.,
                       existing_uniform_force_threshold_n=30.,
                       position_limits=dict.fromkeys(POSITION_FIELDS, .045),
-                      measured_ee_speed_limit_m_s=.010,
+                      measured_ee_speed_limit_m_s=.060 if profile == "ma_normal" else .010,
                       relative_dynamics_factor=MA20_FACTORS[profile])
-        return cls._parse(config, f"builtin://ma20/{profile}", "hardware_explicit",
-                          require_approved_dynamics=True, reach_only=True)
+        limits = cls._parse(config, f"builtin://ma20/{profile}", "hardware_explicit",
+                            require_approved_dynamics=True, reach_only=True)
+        return replace(limits, measured_ee_speed_warning_m_s=.040) if profile == "ma_normal" else limits
 
     @classmethod
     def load_offline(cls, path=None):

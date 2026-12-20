@@ -31,6 +31,8 @@ def configuration_summary(limits, execution_mode):
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
         relative_dynamics_factor=d.factors, theoretical_planner_axis_limits_si=d.planner_axis_limits,
     )
+    if limits.measured_ee_speed_warning_m_s is not None:
+        values["measured_ee_speed_warning_m_s"] = limits.measured_ee_speed_warning_m_s
     if limits.planning_speed_warning:
         values["planning_speed_warning"] = limits.planning_speed_warning
     for name in ("tracking", "target"):
@@ -232,10 +234,18 @@ class EpisodeDiagnostics:
         if target is None:
             self.submission_tcp = self.reach_request = None
 
-    def observe_command(self, previous_commanded, previous, sample):
+    def observe_command(self, previous_commanded, previous, sample, speed_warning=None):
         self.previous_commanded = previous_commanded
         self.sample_interval_s = _seconds(sample.host_observed_monotonic_ns,
                                           getattr(previous, "host_observed_monotonic_ns", None))
+
+        if self.warnings and speed_warning is not None and sample.estimated_cartesian_velocity_base is not None:
+            try:
+                speed = math.hypot(*sample.estimated_cartesian_velocity_base.linear_m_s)
+                self.warnings.check("measured_ee_speed_m_s", sample.host_observed_monotonic_ns,
+                                    speed > speed_warning, speed)
+            except Exception:
+                self.diagnostic_errors += 1
 
     def record_reach(self, candidate, reply, commanded, goal):
         self.reach_request = ReachRequest(

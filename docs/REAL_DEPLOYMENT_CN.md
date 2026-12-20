@@ -19,7 +19,7 @@
 | 主机 | 现场文件 | 用途 |
 |---|---|---|
 | OptiPlex | `configs/local/ma20_review/limits.review.json` | 本次近 Home 测试和短程返回使用的私有文件，文件名不代表审批状态 |
-| OptiPlex | [运动参数模板](../configs/panda_cartesian_move.example.json) | 新机器按现场核定值另建私有文件。完整任务单独核对工作区、动力学、速度监督、碰撞设置和超时 |
+| OptiPlex | [运动参数模板](../configs/panda_cartesian_move.example.json) | 新机器按现场核定值另建私有文件。参见 [Franky 因子与独立速度监督](CONTROLLER_CONFIGURATION_CN.md#franky-规划因子)。完整任务单独核对工作区、动力学、速度监督、碰撞设置和超时 |
 | 4090 | [lab.env 模板](../configs/lab_reach_l515.env.example) → `configs/local/lab.env` | 公共路径、相机序列号、ROS、Conda、FoundationPose |
 | 4090 | `configs/local/perception_l515.yaml` 和各任务独立 YAML | 权重、CAD、相机坐标、TCP、目标和模型。沿用已有 lab.env，切换任务时显式选 YAML |
 

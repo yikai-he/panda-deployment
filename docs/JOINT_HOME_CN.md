@@ -29,7 +29,7 @@ cp -n configs/joint_home.example.json configs/local/joint_home.json
 
 旧的 `configs/local/joint_home.json` 需要手动补齐上述三项因子。`cp -n` 会保留已有文件。缺项或留空时程序拒绝加载，不会自动提速。预览中的 `dynamics_factors` 是传给 Franky 单目标 JointWaypointMotion 的关节规划因子，不再从笛卡尔参数换算。
 
-与 Reach 共用现场批准的 `panda_cartesian_move.json`。实测 EE 平移速度上限仍取自 `approved_dynamics.max_speed_m_s`，预览显示为 `measured_ee_speed_limit_m_s`。关节规划不会自动保证 EE 速度满足该上限，超限仍会触发停止。超时、工作区、状态时效、起点复核和碰撞设置保持不变。关节路径不适用笛卡尔固定姿态和直线段预算。
+与 Reach 共用现场批准的 `panda_cartesian_move.json`。实测 EE 平移速度上限使用 `measured_ee_speed_limit_m_s`。仅旧 SI 配置缺省该项时沿用 `approved_dynamics.max_speed_m_s`。关节规划不会自动保证 EE 速度满足该上限，超限仍会触发停止。超时、工作区、状态时效、起点复核和碰撞设置保持不变。关节路径不适用笛卡尔固定姿态和直线段预算。
 
 ```bash
 ARGS=(--joint-home --config configs/local/joint_home.json --limits configs/local/panda_cartesian_move.json)

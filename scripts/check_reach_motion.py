@@ -68,6 +68,8 @@ def main():
     d = limits.dynamics
     print(f"{control.policy_hz} Hz，每轴 {1000*control.xyz_scale_m:g} mm，三轴合长 {1000*math.sqrt(3)*control.xyz_scale_m:.3f} mm")
     print("Home EE (m)", HOME, "XYZ 最近边界余量 (mm)", [round(x*1000, 3) for x in margins])
+    print("规划来源", d.source, "Franky 因子 (速度, 加速度, Jerk)", d.factors)
+    print("理论单轴上限 (m/s, m/s², m/s³)", d.planner_axis_limits)
     print(f"规划合量上限 {d.velocity_m_s:g} m/s，{d.acceleration_m_s2:g} m/s²，{d.jerk_m_s3:g} m/s³")
     print("实测速度上限 (m/s)", limits.measured_ee_speed_limit_m_s)
     print(f"跟踪误差阈值 {1000*limits.tracking_error_limit_m:g} mm，活动目标距离阈值 {1000*limits.target_error_limit_m:g} mm")

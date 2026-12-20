@@ -16,7 +16,7 @@
 
 ## 现场文件
 
-从[空白模板](../configs/panda_cartesian_move.example.json)另存到本地私有目录，仅在尚无现场文件时创建。用现场批准值填入，选填项若不使用应删除对应键，不能保留 null。现场文件不填写 offline_only、configuration_source 或 execution_mode。示例采用平铺结构。沿用嵌套 safety 时，工作区、position_limits、approved_dynamics、max_state_age_ns、watchdog_timeout_ns 从 safety 读取，其余表中字段放在根对象。
+从[空白模板](../configs/panda_cartesian_move.example.json)另存到本地私有目录，仅在尚无现场文件时创建。用现场批准值填入，选填项若不使用应删除对应键，不能保留 null。现场文件不填写 offline_only、configuration_source 或 execution_mode。示例采用平铺结构。沿用嵌套 safety 时，工作区、position_limits、规划参数、measured_ee_speed_limit_m_s、max_state_age_ns、watchdog_timeout_ns 从 safety 读取，其余表中字段放在根对象。
 
 | 参数 | 离线默认或有效值 | 实机要求及单位 |
 |---|---|---|
@@ -27,15 +27,41 @@
 | position_limits.translation_budget_m | 0.020 m | 单步、复位等必填。无复位的 Reach 连续控制和独立预览可省略，连续目标不受该值限制，m |
 | workspace_min_base_m、workspace_max_base_m | [0,0,0] 至 [1,1,1] | 必填，Robot Base XYZ 三轴下界严格小于上界，m |
 | existing_uniform_torque_threshold_nm、existing_uniform_force_threshold_n | 1、1 | 必填，现场已有统一碰撞设置，N·m、N |
-| approved_dynamics 下的 max_speed_m_s、max_acceleration_m_s2、max_jerk_m_s3 | 0.010、0.025、0.25 | Reach 运动必须完整提供，合量单位依次为 m/s、m/s²、m/s³ |
+| relative_dynamics_factor | 无默认值 | Franky 单个因子或按速度、加速度、Jerk 排列的三个因子 |
+| measured_ee_speed_limit_m_s | 无独立离线默认值 | 新格式和 lab-v3 实机任务均须显式指定，实测 EE 线速度合量上限，m/s |
+| approved_dynamics 下的 max_speed_m_s、max_acceleration_m_s2、max_jerk_m_s3 | 0.010、0.025、0.25 | 兼容旧配置，三项合量单位依次为 m/s、m/s²、m/s³，与新格式二选一 |
 | max_state_age_ns、watchdog_timeout_ns | 有效上限 100000000 ns | 可选，正整数，与已有 100 ms 上限一起取最小值 |
 | motion_timeout_s、position_tolerance_m | 60 s、0.00025 m | 普通模式可选，后者为预览容差，上限 0.25 mm |
 
 **所有离线数值都是研究参考，未经现场批准。** 离线 JSON 沿用 approved_dynamics 字段表达原研究的三项合量。实机不会从该文件继承任何数值。其他入口的 Legacy 换算与首次单轴诊断的独立 2 mm、5 s 上限保持原规则。复位路线、夹爪和验证器另用 `--reset-config`，见[静态模板](../configs/episode_reset.example.json)和[动态模板](../configs/episode_reset_dynamic.example.json)。
 
+## Franky 规划因子
+
+新文件使用 `relative_dynamics_factor`。统一值 `f` 表示三个因子都取 `f`。也可以写成数组 `[速度因子, 加速度因子, Jerk 因子]`。每项都是 (0, 1] 内的有限数，不能用字符串、布尔值或 null。这三个因子分别作用于不同的导数，和 XYZ 方向无关。控制器逐次向 CartesianMotion 传入 RelativeDynamicsFactor，不设置 Robot 全局倍率。
+
+**从现有文件等价迁移**。先用下方命令读取旧文件，复制输出的完整三项因子。在副本中删除整个 `approved_dynamics` 对象，填入 `relative_dynamics_factor`。保留原来的实测速度上限、工作区、位置监督、碰撞参数及超时。以下片段仅用于复现 MA20 的 64 步基线，不能代替完整现场文件。
+
+```json
+{
+  "relative_dynamics_factor": [0.008490445135141555, 0.009021097956087904, 0.0003469653060033809],
+  "measured_ee_speed_limit_m_s": 0.01
+}
+```
+
+```bash
+/usr/bin/python3 -B scripts/check_reach_motion.py --limits configs/local/ma20_review/limits.review.json --steps 64
+/usr/bin/python3 -B scripts/check_reach_motion.py --limits configs/local/ma20_review/limits.franky-equivalent.json --steps 64
+```
+
+核对两个文件的三项因子和实测上限。旧文件的三个因子不同，统一为一个数会改变响应。检查脚本只做静态校验，返回 1 表示有提示，2 表示阻塞。
+
+- 两个新字段同级。使用 `safety` 时都放在其中。不能同时填写新因子和旧 SI 规划字段。缺少显式实测速度上限时新格式拒绝加载。原有 SI 文件仍可使用，旧入口的回退规则不变。
+- Franky 0.9.1 在全局倍率为 1 时，平移单轴理论上限分别为因子乘以 (0.68, 1.6, 416)，对应合量由各单轴值乘以 √3 推算。改变因子不会跟着改变实测速度监督。实测 EE 线速度合量超过独立阈值时，仍执行原有停止流程。
+- 任务和独立运动测试使用同一个控制器。Cartesian Home 保留每项 0.05 的原上限。Joint Home 仍使用独立关节因子。首次单轴诊断必须使用原首动配置，不能传入新因子配置。
+
 ## 检查生效值
 
-控制器和单次运动工具启动时在标准错误输出配置摘要。核对 configuration_source、configuration_path、execution_mode、两项误差和预警的 m/mm 值。configured_* 为生效合量，relative_dynamics_factor 为换算因子，theoretical_planner_axis_limits_si 为理论单轴值。预警阈值供 Reach 连续监督使用。Episode 摘要也记录来源与路径。
+控制器和单次运动工具启动时在标准错误输出配置摘要。核对 configuration_source、configuration_path、execution_mode、两项误差和预警的 m/mm 值。configured_* 为生效合量，relative_dynamics_factor 为解析后的三个规划因子，theoretical_planner_axis_limits_si 为理论单轴值。预警阈值供 Reach 连续监督使用。Episode 摘要也记录来源与路径。
 
 在项目根目录只解析配置即可检查，不启动 ROS 或设备。以下默认检查离线配置，检查无复位 Reach 现场文件时，将第一行的 `python3 -` 替换为 `python3 - configs/local/panda_cartesian_move.json`。
 

@@ -283,3 +283,74 @@ def test_private_configuration_git_boundary():
     assert git("ls-files", "configs/local/").stdout == b""
     for name in ("defaults/simulation.json", "panda_cartesian_move.example.json"):
         assert git("check-ignore", "--no-index", "-q", "configs/" + name).returncode == 1
+
+
+def test_direct_motion_factors_preserve_site_behavior(tmp_path):
+    from panda_deployment.diagnostics import configuration_summary
+    from panda_deployment.cartesian_home import factors
+
+    cfg = dict(BASE, measured_ee_speed_limit_m_s=.010)
+    old = load(tmp_path, dict(cfg, approved_dynamics=APPROVED), require_approved_dynamics=True)
+    direct = load(tmp_path, dict(cfg, relative_dynamics_factor=APPROVED_FACTORS),
+                  require_approved_dynamics=True)
+    assert direct.validator_limits() == old.validator_limits()
+    assert direct.dynamics.planner_axis_limits == old.dynamics.planner_axis_limits
+    assert factors(direct) == factors(old)
+    assert direct.task_target_speed_m_s == pytest.approx(old.task_target_speed_m_s)
+    info = configuration_summary(direct, "action-task")
+    assert info["dynamics_source"] == "relative_dynamics_factor"
+    assert info["relative_dynamics_factor"] == APPROVED_FACTORS
+    assert info["measured_ee_speed_limit_m_s"] == .01
+    for hold in (False, True):
+        sdk = Mock()
+        fm.make_motion(sdk, (.25, .125, .5), (0.,0.,0.,1.), direct, hold=hold)
+        sdk.RelativeDynamicsFactor.assert_called_once_with(*APPROVED_FACTORS)
+        assert sdk.CartesianMotion.call_args.kwargs["return_when_finished"] is not hold
+
+
+def test_scalar_and_independent_measured_speed(tmp_path):
+    from panda_deployment.cartesian_home import factors
+
+    def site(factor, speed):
+        safety = dict(BASE, relative_dynamics_factor=factor, measured_ee_speed_limit_m_s=speed)
+        return load(tmp_path, dict(BASE, safety=safety), require_approved_dynamics=True, reach_only=True)
+    a, b, c = site(.01, .01), site(.01, .004), site([.1,.02,.003], .004)
+    assert a.dynamics.factors == b.dynamics.factors == (.01,)*3
+    assert c.dynamics.factors == (.1,.02,.003)
+    assert factors(c) == (.05,.02,.003)
+    assert b.max_speed == c.max_speed == .004
+    sample = Mock(robot_mode="Move", current_errors=(), ee_position_base_m=(.5,)*3)
+    sample.estimated_cartesian_velocity_base.linear_m_s = (.003, .003, 0)
+    raw = Mock(joint_contact=(0,)*7, joint_collision=(0,)*7, cartesian_contact=(0,)*6, cartesian_collision=(0,)*6)
+    fm.check_motion_safety(sample, raw, a, active=True)
+    for limits in (b,c):
+        with pytest.raises(RuntimeError, match="linear speed"):
+            fm.check_motion_safety(sample, raw, limits, active=True)
+
+
+@pytest.mark.parametrize("factor", [None, True, 0, -1, 1.001, "0.01", {}, [], [.1], [.1,.2],
+                                    [.1,0,.2], [.1,False,.2], [.2,float("nan"),.3],
+                                    [.1,.1,float("inf")], [.1,.2,.3,.4]])
+def test_bad_relative_factors(tmp_path, factor):
+    with pytest.raises(ValueError, match="relative_dynamics_factor"):
+        load(tmp_path, dict(BASE, relative_dynamics_factor=factor, measured_ee_speed_limit_m_s=.01))
+
+
+def test_direct_factors_require_one_planner_and_explicit_supervision(tmp_path):
+    cfg = dict(BASE, relative_dynamics_factor=1)
+    with pytest.raises(ValueError, match="measured_ee_speed_limit"):
+        load(tmp_path, cfg)
+    for bad in (None, False, 0, float('inf')):
+        with pytest.raises(ValueError, match="measured_ee_speed_limit"):
+            load(tmp_path, dict(cfg, measured_ee_speed_limit_m_s=bad))
+    cfg["measured_ee_speed_limit_m_s"] = .01
+    assert load(tmp_path, cfg).dynamics.factors == (1,1,1)
+    for key in ("approved_dynamics", *APPROVED):
+        with pytest.raises(ValueError, match="conflicts"):
+            load(tmp_path, dict(cfg, **{key: None}))
+    with pytest.raises(ValueError, match="inside safety"):
+        load(tmp_path, dict(cfg, safety=BASE))
+    with pytest.raises(ValueError, match="first_move"):
+        load(tmp_path, cfg, first_move=True)
+    with pytest.raises(ValueError, match="replace approved_dynamics"):
+        load(tmp_path, dict(BASE, approved_dynamics=dict(APPROVED, relative_dynamics_factor=.02)))

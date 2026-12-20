@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from check_reach import assess
-from panda_deployment.franky_motion import FRANKY_CARTESIAN_AXIS_LIMITS, Limits
+from panda_deployment.franky_motion import FRANKY_CARTESIAN_AXIS_LIMITS, Limits, ResolvedDynamics
 
 
 def evaluate(probe, limits, labels, axes):
@@ -23,8 +23,7 @@ def evaluate(probe, limits, labels, axes):
             for first, last in (("v0_x","v125_x"), ("a0_x","a125_x")):
                 if after[first] != before[last]:
                     raise ValueError("discontinuous state")
-    dyn = replace(limits.dynamics, velocity_m_s=axes[0]*math.sqrt(3),
-                  acceleration_m_s2=axes[1]*math.sqrt(3), jerk_m_s3=axes[2]*math.sqrt(3))
+    dyn = ResolvedDynamics("approved_dynamics", *(axis*math.sqrt(3) for axis in axes))
     # Freeze the original measured supervision even for legacy implicit limits.
     ref = replace(limits, dynamics=dyn, measured_ee_speed_limit_m_s=limits.max_speed)
     result = assess(ref, groups["diag"]+groups["reverse"])

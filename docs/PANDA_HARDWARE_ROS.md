@@ -444,26 +444,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 
 ### 私有动力学配置
 
-在现有的 `configs/local/panda_cartesian_move.json` 中填写 `approved_dynamics`。如果文件
-使用了 `safety` 对象，将这一项放进 `safety`，否则放在根对象。只合并这个字段，保留原工作区、
-位置监督和碰撞设置。下例是计算示例，三个数都须现场批准后才可使用。
-
-```json
-{
-  "approved_dynamics": {
-    "max_speed_m_s": 0.010,
-    "max_acceleration_m_s2": 0.025,
-    "max_jerk_m_s3": 0.25
-  }
-}
-```
-
-三项均为笛卡尔平移的合量上限。显式配置时用 Franky 0.9.1 Cartesian 规划器的单轴基准
-`(0.68 m/s, 1.6 m/s², 416 m/s³)` 换算，每个因子等于合量上限除以 `√3 × 单轴基准`。
-Reach Policy 实机执行须提供完整三项，并由现场负责人确认具体数值。读取
-`approved_dynamics` 时只校验数值和 Franky 动力学因子范围。只读预览不要求该对象。
-其他入口仍按各自原有规则读取已有配置，首次单轴诊断继续使用首动限制。
-[Franky 0.9.1 Cartesian 规划器](https://raw.githubusercontent.com/timschneider42/franky/5333929ee51cf27d54803399166aaa0ddbc75fd3/src/motion/cartesian_waypoint_motion.cpp)
+新配置使用 `relative_dynamics_factor` 指定 Franky 规划因子，支持统一数值或三项数组。实测 EE 线速度合量上限单独填写在同级的 `measured_ee_speed_limit_m_s`。旧版 `approved_dynamics` 三项 SI 配置继续兼容，两种规划格式不能混用。详见[配置和等价迁移](CONTROLLER_CONFIGURATION_CN.md#franky-规划因子)。
 
 ### Reach 目标提交
 

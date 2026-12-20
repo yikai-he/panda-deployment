@@ -23,7 +23,8 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
 ])
-def test_production_loop(case, reason, rig, monkeypatch, tmp_path):
+@pytest.mark.parametrize("direct", [False, True])
+def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     clock, ros, grants = Clock(), FakeRos(), deque()
     for module in (hc, fm, franky_readonly):
         monkeypatch.setattr(module, "time", clock)
@@ -46,6 +47,15 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path):
     adapter.diagnostic_goal_world_m = [.038, .595, .0697755]
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01,
                      target_error_limit_m=.045, timeout=.25 if case == "timeout" else 60.)
+    if direct:
+        config = json.loads(rig.site.read_text())
+        config.pop("approved_dynamics")
+        config.update(relative_dynamics_factor=limits.dynamics.factors,
+                      measured_ee_speed_limit_m_s=.01, workspace_min_base_m=limits.workspace_min,
+                      motion_timeout_s=limits.timeout, position_limits=dict(config["position_limits"],
+                                                                           target_error_limit_m=.045))
+        rig.site.write_text(json.dumps(config))
+        limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
     robot = rig.robot
     robot.active = False
     robot.poll_motion.side_effect = lambda: not robot.active

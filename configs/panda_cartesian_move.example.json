@@ -12,11 +12,7 @@
     "reset_entry_limit_m": null
   },
   "measured_ee_speed_limit_m_s": null,
-  "approved_dynamics": {
-    "max_speed_m_s": null,
-    "max_acceleration_m_s2": null,
-    "max_jerk_m_s3": null
-  },
+  "relative_dynamics_factor": [null, null, null],
   "max_state_age_ns": null,
   "watchdog_timeout_ns": null,
   "motion_timeout_s": null,

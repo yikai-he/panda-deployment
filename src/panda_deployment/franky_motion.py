@@ -29,6 +29,8 @@ LEGACY_REFERENCE_LIMITS = (1.7, 13.0, 6500.0)
 # Franky 0.9.1 CartesianWaypointMotion::getAbsoluteInputLimits(), per translation axis.
 # https://github.com/TimSchneider42/franky/blob/v0.9.1/src/motion/cartesian_waypoint_motion.cpp#L116-L134
 FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
+FACTOR_KEY = "relative_dynamics_factor"
+PLANNER_FIELDS = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
 PREVIEW_TOLERANCE_M = 0.00025
@@ -49,21 +51,45 @@ def capped(value, upper, name):
 
 @dataclass(frozen=True)
 class ResolvedDynamics:
-    """Configured translation norms after caps. Factors are resolved once during Limits.load."""
-    source: Literal["legacy", "approved_dynamics", "first_move"]
+    """Franky motion factors and the corresponding translation norms for diagnostics."""
+    source: Literal["legacy", "approved_dynamics", "first_move", "relative_dynamics_factor"]
     velocity_m_s: float
     acceleration_m_s2: float
     jerk_m_s3: float
+    input_factors: Optional[tuple] = None
+
+    @classmethod
+    def from_factors(cls, value):
+        """Keep SDK inputs exact. Derive SI norms for reporting and existing consumers."""
+        if not isinstance(value, (list, tuple)):
+            value = [value] * 3
+        factors = finite_vector(value, 3, FACTOR_KEY)
+        if any(not 0 < f <= 1 for f in factors):
+            raise ValueError(f"{FACTOR_KEY} components must be in (0, 1]")
+        norms = tuple(f * (axis * math.sqrt(3)) for f, axis in zip(factors, FRANKY_CARTESIAN_AXIS_LIMITS))
+        return cls(FACTOR_KEY, *norms, input_factors=factors)
 
     @classmethod
     def parse(cls, config, safety, first_move, require_approved):
+        for section in (config, safety):
+            approved = section.get("approved_dynamics")
+            if isinstance(approved, dict) and FACTOR_KEY in approved:
+                raise ValueError(f"{FACTOR_KEY} must replace approved_dynamics")
+        if safety is not config and FACTOR_KEY in config:
+            raise ValueError(f"{FACTOR_KEY} must be inside safety")
+        if FACTOR_KEY in safety:
+            if first_move:
+                raise ValueError(f"{FACTOR_KEY} is not supported for first_move")
+            if any(k in section for section in (config, safety)
+                   for k in ("approved_dynamics", *PLANNER_FIELDS)):
+                raise ValueError(f"{FACTOR_KEY} conflicts with SI planning limits")
+            return cls.from_factors(safety[FACTOR_KEY])
         if not first_move and "approved_dynamics" in safety:
             approved = safety["approved_dynamics"]
             if not isinstance(approved, dict):
                 raise ValueError("approved_dynamics must be an object")
-            fields = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
             return cls("approved_dynamics", *(capped(approved.get(k), math.inf, f"approved_dynamics.{k}")
-                                              for k in fields))
+                                              for k in PLANNER_FIELDS))
         if require_approved:
             raise ValueError("Reach execution requires explicit approved_dynamics in the hardware limits")
         return cls("first_move" if first_move else "legacy",
@@ -73,7 +99,7 @@ class ResolvedDynamics:
 
     @property
     def approved(self):
-        return self.source == "approved_dynamics"
+        return self.source in ("approved_dynamics", FACTOR_KEY)
 
     @property
     def reference(self):
@@ -81,6 +107,8 @@ class ResolvedDynamics:
 
     @cached_property
     def factors(self):
+        if self.input_factors is not None:
+            return self.input_factors
         norms = (self.velocity_m_s, self.acceleration_m_s2, self.jerk_m_s3)
         return tuple(value / (bound * math.sqrt(3)) for value, bound in zip(norms, self.reference))
 
@@ -150,6 +178,8 @@ class Limits:
     def max_speed(self):
         if self.measured_ee_speed_limit_m_s is not None:
             return self.measured_ee_speed_limit_m_s
+        if self.dynamics.source == FACTOR_KEY:
+            raise ValueError(f"{FACTOR_KEY} requires explicit measured_ee_speed_limit_m_s")
         return self.dynamics.velocity_m_s
 
     dynamics_factors = property(attrgetter("dynamics.factors"))
@@ -214,6 +244,8 @@ class Limits:
         if (safety is not config and key in config) or (isinstance(approved, dict) and key in approved):
             raise ValueError(f"{key} must be a sibling of approved_dynamics")
         speed = None
+        if dynamics.source == FACTOR_KEY and key not in safety:
+            raise ValueError(f"{FACTOR_KEY} requires explicit {key}")
         if key in safety:
             speed = capped(safety[key], math.inf, key)
             if first_move:

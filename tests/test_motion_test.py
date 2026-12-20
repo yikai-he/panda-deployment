@@ -37,11 +37,14 @@ def test_pattern(axis, first):
     assert seq[6:] == tool.pattern(axis, True) == [[0,0,0,-1]]*2
 
 
-@pytest.mark.parametrize("case", ["normal","zero","64","200","enter","disconnect","rejected","wrong_steps","no_reply","fault"])
+@pytest.mark.parametrize("case", ["normal","zero","64","200","probe","stalled","enter","disconnect","rejected","wrong_steps","no_reply","fault"])
 def test_stream(monkeypatch, case):
     clock, ros, log = Clock(), FakeRos(), io.StringIO()
     monkeypatch.setattr(tool, "time", clock)
     actions = tool.SpeedTest(int(case)) if case.isdigit() else tool.pattern("x", case == "zero")
+    if case in ("probe", "stalled"):
+        from scripts.panda_workspace_test import Probe
+        actions = Probe("front")
     sid = "a"*32
     seq = 0
     sent = []
@@ -55,7 +58,8 @@ def test_stream(monkeypatch, case):
         clock.ns += round(seconds*1e9)
         seq += 1
         status = "disarmed" if seq == 1 else "moving" if sent else "armed"
-        m = RobotMeasurement(clock.time_ns(),[.435,-.038,.149],[0,0,0,1],[0]*7,[0]*7,[0]*6,.08,robot_mode="Idle")
+        x = actions.point(len(sent)-1)[0] if case == "probe" and sent else .435
+        m = RobotMeasurement(clock.time_ns(),[x,-.038,.149],[0,0,0,1],[0]*7,[0]*7,[0]*6,.08,robot_mode="Idle")
         wire = tool.encode(tool.RobotState(sid,seq,clock.time_ns(),status,True,m))
         ros.subscribers[tool.HARDWARE_STATE_TOPIC](NS(data=wire))
     clock.sleep = tick
@@ -65,7 +69,9 @@ def test_stream(monkeypatch, case):
     def receive(msg):
         req = tool.decode(msg.data)
         assert req.policy_task == tool.LAB_REACH_TASK
-        if case.isdigit():
+        if case in ("probe", "stalled"):
+            assert req.action[0] == 0 and req.action[3] == -1
+        elif case.isdigit():
             assert req.action == pytest.approx((0, actions.offsets[len(sent)]/20, 0, -1))
         else:
             assert req.action == tuple(actions[len(sent)])
@@ -84,7 +90,7 @@ def test_stream(monkeypatch, case):
     ros.Subscriber(tool.ACTION_PREVIEW_TOPIC,str,receive,1)
     def run():
         return tool.stream(ros,str,actions,log,lambda: case=="enter" and bool(sent))
-    if case in ("normal","zero","64","200"):
+    if case in ("normal","zero","64","200","probe"):
         assert run() == 0
         assert len(sent)==len(actions)
         assert all(b-a >= 125_000_000 for (a,_),(b,_) in zip(sent,sent[1:]))
@@ -93,7 +99,7 @@ def test_stream(monkeypatch, case):
     else:
         with pytest.raises(KeyboardInterrupt if case == "enter" else RuntimeError):
             run()
-        assert len(sent)==1
+        assert len(sent) == (3 if case == "stalled" else 1)
         assert stop.call_count == int(case != "fault")
 
 

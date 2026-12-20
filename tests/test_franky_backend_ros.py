@@ -733,7 +733,7 @@ def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup
 def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reason, status):
     robot = FakeRobot()
     robot.poll_motion = Mock(return_value=False, side_effect=sdk_error)
-    limits = SimpleNamespace(contains=lambda _: True, state_age_ns=100_000_000, max_speed=0.005)
+    limits = SimpleNamespace(tcp_workspace=None, contains=lambda _: True, state_age_ns=100_000_000, max_speed=0.005)
     controller = hardware.Controller(None, robot, limits, Mock(), stop_gripper=lambda: (None, None))
     controller.read()
     controller.read()
@@ -1594,8 +1594,8 @@ def test_lab_reach_without_site_files(monkeypatch):
     assert limits.dynamics.factors == (.05,)*3
     assert limits.max_speed == .06 and limits.measured_ee_speed_warning_m_s == .04
     assert limits.planning_speed_warning is None
-    assert limits.workspace_min == (.415, -.058, .129)
-    assert limits.workspace_max == (.455, -.018, .169)
+    assert limits.workspace_min == (.235, -.238, .089)
+    assert limits.workspace_max == (.735, .162, .449)
     assert run.call_args.args[6] is limits
     adapter = run.call_args.kwargs["preview_adapter"]
     assert isinstance(adapter, ActionAdapter) and adapter.policy_task == hardware.LAB_REACH_TASK

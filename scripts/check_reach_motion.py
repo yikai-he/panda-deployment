@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from panda_deployment.cartesian_home import HOME, MA_START
 from panda_deployment.control_protocol import LAB_REACH_TASK
 from panda_deployment.franky_motion import Limits, POLL_S
-from panda_deployment.policy import task_control
+from panda_deployment.policy import TRAINING_TARGET_MIN_M, task_control
 
 
 def check(limits, steps):
@@ -71,6 +71,10 @@ def main():
     t = control.period_ns / 1e9
     d = limits.dynamics
     print(f"{control.policy_hz} Hz，每轴 {1000*control.xyz_scale_m:g} mm，三轴合长 {1000*math.sqrt(3)*control.xyz_scale_m:.3f} mm")
+    if limits.tcp_workspace is not None:
+        print("Base EE 范围 (m)", limits.workspace_min, limits.workspace_max)
+        print("Base TCP 范围 (m)", *[tuple(round(x, 9) for x in b) for b in limits.tcp_workspace])
+        print("训练目标 Z 下限 (m)", TRAINING_TARGET_MIN_M[2])
     print("Home EE (m)", HOME, "XYZ 最近边界余量 (mm)", [round(x*1000, 3) for x in margins])
     print("规划来源", d.source, "Franky 因子 (速度, 加速度, Jerk)", d.factors)
     print("理论单轴上限 (m/s, m/s², m/s³)", d.planner_axis_limits)

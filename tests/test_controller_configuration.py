@@ -384,3 +384,52 @@ def test_numeric_motion_and_speed_diagnostics(tmp_path):
         "planning_speed_norm_exceeds_measured_limit")
     with pytest.raises(ValueError, match="relative_dynamics_factor"):
         load(tmp_path, dict(cfg, relative_dynamics_factor="ma_normal"))
+
+
+def test_lab_workspace_faces_and_tcp_rotation():
+    limits = fm.Limits.lab_reach()
+    low, high = limits.tcp_workspace
+    assert low == pytest.approx((.235, -.238, .0097755))
+    assert high == pytest.approx((.735, .162, .3697755))
+    for bound, sign in ((limits.workspace_min, -1), (limits.workspace_max, 1)):
+        assert limits.contains(bound)
+        limits.check_tcp(bound, (0,0,0,1), "target")
+        for axis in range(3):
+            outside = list(bound)
+            outside[axis] += sign * 1e-6
+            assert not limits.contains(outside)
+            with pytest.raises(RuntimeError, match="target TCP"):
+                limits.check_tcp(outside, (0,0,0,1), "target")
+    # EE is inside, but a small pitch moves the TCP past the rear face.
+    inside = (.2351, -.038, .149)
+    assert limits.contains(inside)
+    with pytest.raises(RuntimeError, match="actual TCP"):
+        limits.check_tcp(inside, (0, math.sin(.002), 0, math.cos(.002)), "actual")
+
+
+def test_lab_rejects_rotated_tcp_at_submission_and_during_motion():
+    from types import SimpleNamespace
+    import numpy as np
+    from panda_deployment.perception.transforms import rotation_matrix_xyzw
+
+    limits = fm.Limits.lab_reach()
+    q = (0, math.sin(.002), 0, math.cos(.002))
+    pose = np.eye(4)
+    pose[:3, :3] = rotation_matrix_xyzw(q)
+    pose[:3, 3] = (.236, -.038, .149)
+    raw = SimpleNamespace(O_T_EE_c=pose.flatten(order="F").tolist(), joint_contact=[0]*7,
+                          joint_collision=[0]*7, cartesian_contact=[0]*6, cartesian_collision=[0]*6)
+    sample = SimpleNamespace(current_errors=(), robot_mode="Move", ee_position_base_m=tuple(pose[:3, 3]),
+                             ee_quaternion_base_xyzw=q)
+    fm.check_robot_interlocks(sample, raw, limits, active=True)
+    target = (.2351, -.038, .149)
+    cmd = SimpleNamespace(target_ee_position_base_m=target, target_ee_quaternion_base_xyzw=q)
+    with pytest.raises(RuntimeError, match="target TCP"):
+        fm.validate_cartesian_target(raw, sample, cmd, limits, origin=fm.LAB_HOME_EE, updating=True,
+                                     stream=True, reach_stream=True, requested_distance=.0009)
+    raw.O_T_EE_c[12:15] = target
+    with pytest.raises(RuntimeError, match="commanded TCP"):
+        fm.check_robot_interlocks(sample, raw, limits, active=True)
+    sample.ee_position_base_m = target
+    with pytest.raises(RuntimeError, match="actual TCP"):
+        fm.check_robot_interlocks(sample, raw, limits, active=True)

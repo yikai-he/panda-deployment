@@ -31,6 +31,9 @@ LEGACY_REFERENCE_LIMITS = (1.7, 13.0, 6500.0)
 FRANKY_CARTESIAN_AXIS_LIMITS = (0.68, 1.6, 416.0)
 FACTOR_KEY = "relative_dynamics_factor"
 LAB_REACH_FACTOR = 0.05
+LAB_HOME_EE = (.435, -.038, .149)  # Robot Base, identity EE rotation
+LAB_MIN_DELTA = (-.200, -.200, -.060)
+LAB_MAX_DELTA = (.300, .200, .300)
 PLANNER_FIELDS = ("max_speed_m_s", "max_acceleration_m_s2", "max_jerk_m_s3")
 FIRST_MOVE_TIMEOUT_S = 5.0
 MANUAL_TIMEOUT_S = 60.0
@@ -170,6 +173,24 @@ class Limits:
     configuration_path: str
     measured_ee_speed_limit_m_s: Optional[float] = None
     measured_ee_speed_warning_m_s: Optional[float] = None
+    tcp_offset_ee_m: Optional[tuple] = None
+
+    @cached_property
+    def tcp_workspace(self):
+        if self.tcp_offset_ee_m is None:
+            return None
+        # The fixed Base box is translated once at the nominal Home orientation.
+        return tuple(tuple(x + d for x, d in zip(bound, self.tcp_offset_ee_m))
+                     for bound in (self.workspace_min, self.workspace_max))
+
+    def check_tcp(self, position, quaternion, label):
+        if self.tcp_workspace is None:
+            return
+        from .perception.transforms import rotation_matrix_xyzw
+        rotated = rotation_matrix_xyzw(quaternion) @ self.tcp_offset_ee_m
+        low, high = self.tcp_workspace
+        if not all(a <= p + d <= b for a, p, d, b in zip(low, position, rotated, high)):
+            raise RuntimeError(f"{label} TCP is outside the approved workspace")
 
     @property
     def reset_segment_limit_m(self):
@@ -217,8 +238,13 @@ class Limits:
     @classmethod
     def lab_reach(cls):
         """Shared hardware limits for lab-v3 Reach, motion tests and Cartesian Home."""
-        config = dict(workspace_min_base_m=(.415, -.058, .129),
-                      workspace_max_base_m=(.455, -.018, .169),
+        from .policy import LAB_TCP_OFFSET_EE_M
+
+        def bound(delta):
+            return tuple(round(x + d, 9) for x, d in zip(LAB_HOME_EE, delta))
+
+        config = dict(workspace_min_base_m=bound(LAB_MIN_DELTA),
+                      workspace_max_base_m=bound(LAB_MAX_DELTA),
                       existing_uniform_torque_threshold_nm=20.,
                       existing_uniform_force_threshold_n=30.,
                       position_limits=dict.fromkeys(POSITION_FIELDS, .045),
@@ -226,7 +252,7 @@ class Limits:
                       relative_dynamics_factor=LAB_REACH_FACTOR)
         limits = cls._parse(config, "builtin://lab-v3/reach", "hardware_explicit",
                             require_approved_dynamics=True, reach_only=True)
-        return replace(limits, measured_ee_speed_warning_m_s=.040)
+        return replace(limits, measured_ee_speed_warning_m_s=.040, tcp_offset_ee_m=LAB_TCP_OFFSET_EE_M)
 
     @classmethod
     def load_offline(cls, path=None):
@@ -399,6 +425,12 @@ def check_robot_interlocks(sample, raw, limits, *, active=False):
             raise RuntimeError(f"robot reported {field}")
     if not limits.contains(sample.ee_position_base_m):
         raise RuntimeError("actual EE is outside the approved workspace")
+    if limits.tcp_workspace is not None:
+        limits.check_tcp(sample.ee_position_base_m, sample.ee_quaternion_base_xyzw, "actual")
+        command, orientation = commanded_pose(raw)
+        if not limits.contains(command):
+            raise RuntimeError("commanded EE is outside the approved workspace")
+        limits.check_tcp(command, orientation, "commanded")
 
 
 def check_motion_safety(sample, raw, limits, *, active=False):
@@ -489,6 +521,7 @@ def validate_cartesian_target(raw, sample, command, limits, *, origin, updating,
                               else planner_start(raw, sample, require_rest=not stream))
     if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
         raise ValueError("target must hold the current commanded EE orientation")
+    limits.check_tcp(target, command.target_ee_quaternion_base_xyzw, "target")
     if reach_stream:
         check_reach_target(sample.ee_position_base_m, commanded, target, limits)
     else:

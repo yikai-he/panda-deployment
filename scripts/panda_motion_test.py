@@ -57,6 +57,9 @@ class SpeedTest:
     def __len__(self):
         return len(self.offsets)
 
+    def reference(self, index):
+        return dict(base_x_offset_mm=self.offsets[index])
+
     def action(self, index, measurement):
         import numpy as np
 
@@ -232,9 +235,9 @@ def stream(ros, string, actions, log, cancel):
                 expected = "moving" if sent else "armed"
                 if (pending is None and accepted < len(actions) and now >= next_send
                         and state.controller_status == expected and state.sequence > max(sent, default=0)):
-                    if isinstance(actions, SpeedTest):
+                    if hasattr(actions, "action"):
                         action = actions.action(accepted, state.measurement)
-                        record("reference", dict(step=accepted+1, base_x_offset_mm=actions.offsets[accepted]))
+                        record("reference", dict(step=accepted+1, **actions.reference(accepted)))
                     else:
                         action = actions[accepted]
                     pending = ActionPreview(session, state.sequence, uuid.uuid4().hex,
@@ -273,6 +276,25 @@ def stream(ros, string, actions, log, cancel):
                 endpoint.unregister()
 
 
+def execute(actions):
+    if not sys.stdin.isatty() or not CHANNEL.is_socket():
+        raise RuntimeError("执行需要本机交互终端和已启动的 action-task 控制器")
+    import rospy
+    from std_msgs.msg import String
+    if any(rospy.resolve_name(topic) != topic for topic in (
+            ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC)):
+        raise RuntimeError("测试禁止重映射控制话题")
+    def interrupt(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupt)
+    rospy.init_node("panda_motion_test", anonymous=True, disable_signals=True)
+    path = Path(f"motion-test-{time.time_ns()}.jsonl")
+    print("日志", path.resolve())
+    with path.open("x", encoding="utf-8") as log:
+        code = stream(rospy, String, actions, log, lambda: bool(select.select([sys.stdin], [], [], 0)[0]))
+    return code, path
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -306,21 +328,7 @@ def main(argv=None):
         if not args.execute:
             print("仅预览，未连接设备。正反向请求不保证回到原点。")
             return 0
-        if not sys.stdin.isatty() or not CHANNEL.is_socket():
-            raise RuntimeError("执行需要本机交互终端和已启动的 action-task 控制器")
-        import rospy
-        from std_msgs.msg import String
-        if any(rospy.resolve_name(topic) != topic for topic in (
-                ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC)):
-            raise RuntimeError("测试禁止重映射控制话题")
-        def interrupt(*_):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGTERM, interrupt)
-        rospy.init_node("panda_motion_test", anonymous=True, disable_signals=True)
-        path = Path(f"motion-test-{time.time_ns()}.jsonl")
-        print("日志", path.resolve())
-        with path.open("x", encoding="utf-8") as log:
-            code = stream(rospy, String, actions, log, lambda: bool(select.select([sys.stdin], [], [], 0)[0]))
+        code, path = execute(actions)
         if args.speed_test and code == 0:
             analyze(path)
         return code

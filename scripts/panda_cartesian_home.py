@@ -32,6 +32,8 @@ def main(argv=None):
     preview = dict(home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=XYZW,
                    reference="Absolute", execution_disabled=not args.execute,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
+                   tcp_workspace_min_base_m=limits.tcp_workspace[0],
+                   tcp_workspace_max_base_m=limits.tcp_workspace[1],
                    dynamics_factors=factors(limits), measured_ee_speed_limit_m_s=limits.max_speed,
                    measured_ee_speed_warning_m_s=limits.measured_ee_speed_warning_m_s,
                    timeout_s=limits.timeout, tracking_error_limit_m=limits.tracking_error_limit_m,

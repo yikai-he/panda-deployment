@@ -10,7 +10,7 @@
 | 双机感知、推理与动作预览 | 第 5 节 | OptiPlex 发布状态，4090 运行 Reader 和 L515 |
 | 验证真实 Reach SAC 闭环 | 第 6 节 | 两机使用匹配的任务配置，单独授权 |
 
-**现场进度**　状态发布、两步零平移、八步 Base X 往返和旧低速配置下的近距离 Cartesian Home 已实测。统一配置下的复位仍待实测。完整 lab-v3 SAC 闭环、远距离复位和运动中紧急制动仍未验收。旧 MA Home 使用绝对 EE 位姿，不保证重复到相同的七关节构型。
+**现场进度**　状态发布、两步零平移、八步 Base X 往返和统一动力学下的近距离 Cartesian Home 已在原工作区实测。完整 lab-v3 SAC 闭环、远距离复位和运动中紧急制动仍未验收。旧 MA Home 使用绝对 EE 位姿，不保证重复到相同的七关节构型。
 
 ## 1. 分工与现场配置
 
@@ -23,7 +23,19 @@
 | 4090 | [lab.env 模板](../configs/lab_reach_l515.env.example) → `configs/local/lab.env` | 公共路径、相机序列号、ROS、Conda、FoundationPose |
 | 4090 | `configs/local/perception_l515.yaml` 和各任务独立 YAML | 权重、CAD、相机坐标、TCP、目标和模型。沿用已有 lab.env，切换任务时显式选 YAML |
 
-MA20 是以 Base 下的 EE 为中心、各轴 ±20 mm 的局部范围。**不要把它当成完整 Reach 工作区**。现场原任务文件曾使用 Z 下限 200 mm，会排除 Z 为 149 mm 的 Home。遇到阻塞应核对使用的文件和实际范围，不要复制旧关节复位边界或降低保护阈值来通过检查。
+## lab-v3 固定工作区
+
+正式 Reach、独立运动测试及 Cartesian Home 共用代码内置范围，不读取现场工作区文件。Robot Base 坐标，单位 mm。前方为 +X，上方为 +Z，左右沿 Y 轴各 200 mm。
+
+| 轴 | 相对 Home | EE 绝对范围 | 虚拟 TCP 绝对范围 |
+|---|---:|---:|---:|
+| X | −200 至 +300 | 235 至 735 | 235 至 735 |
+| Y | −200 至 +200 | −238 至 +162 | −238 至 +162 |
+| Z | −60 至 +300 | 89 至 449 | 9.7755 至 369.7755 |
+
+控制器根据实测、指令及目标姿态分别旋转 EE 局部偏移 [0, 0, −79.2245] mm，检查 EE 和虚拟 TCP 两个范围。任一越界即拒绝目标或触发运动监督。SAC 仍按训练目标范围裁剪，最低目标 Z 为 19 mm。
+
+虚拟 TCP 高度无法证明指尖、夹具或整臂净空。扩大后的范围未实测，不能据此判断任意起点都能直接复位。使用前核实全路径、制动余量与实际工具几何。
 
 开机前核对实际夹爪、转接件、质量、质心、惯量、工具坐标和 Desk 参数。现场曾用 Panda Hand 配置搭配 2F-85，历史运行记录无法证明两者等效。确认人员与障碍物远离整臂和工具扫掠区，检查线缆、停止余量和物理急停。遇险立即按现场急停流程处置，不等待 ROS 或终端响应。参见 [Franka 停止装置](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=84)和[末端配置](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=123)。
 

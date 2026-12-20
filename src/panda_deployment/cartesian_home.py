@@ -5,12 +5,12 @@ from dataclasses import dataclass
 
 from .control_protocol import finite_vector
 from .franky_motion import (
-    LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_state, commanded_pose,
+    LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_state, commanded_pose,
     confirm_home_stop, orientation_error, planner_at_rest, stationary_issue,
 )
 from .franky_readonly import FrankyReadOnlyBackend
 
-HOME = (0.435, -0.038, 0.149)
+HOME = LAB_HOME_EE
 XYZW = (0.0, 0.0, 0.0, 1.0)
 # Recorded old MA flange-to-EE frame in libfranka column-major order.
 C = math.sqrt(0.5)

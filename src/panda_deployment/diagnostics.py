@@ -31,6 +31,8 @@ def configuration_summary(limits, execution_mode):
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
         relative_dynamics_factor=d.factors, theoretical_planner_axis_limits_si=d.planner_axis_limits,
     )
+    if limits.tcp_workspace is not None:
+        values["tcp_workspace_min_base_m"], values["tcp_workspace_max_base_m"] = limits.tcp_workspace
     if limits.measured_ee_speed_warning_m_s is not None:
         values["measured_ee_speed_warning_m_s"] = limits.measured_ee_speed_warning_m_s
     if limits.planning_speed_warning:

@@ -248,10 +248,12 @@ def test_lab_reach_speed_warning_recovery_and_stop():
     c.status = "moving"
     c.deadline_ns = hc.time.monotonic_ns() + 10**9
     c.raw = Mock(joint_contact=(0,)*7, joint_collision=(0,)*7, cartesian_contact=(0,)*6, cartesian_collision=(0,)*6)
+    c.raw.O_T_EE_c = [1,0,0,0, 0,1,0,0, 0,0,1,0, *hc.HOME,1]
     c.stop = Mock()
     def observe(x, y=0):
         c.sample = SimpleNamespace(estimated_cartesian_velocity_base=SimpleNamespace(linear_m_s=(x,y,0.)),
                                    robot_mode="Move", current_errors=(), ee_position_base_m=hc.HOME,
+                                   ee_quaternion_base_xyzw=(0,0,0,1),
                                    host_observed_monotonic_ns=hc.time.monotonic_ns())
         c.diagnostics.observe_command(None, None, c.sample, limits.measured_ee_speed_warning_m_s)
     for x,y in ((.040,0), (.029,.029), (.041,0), (.060,0), (.040,0)):

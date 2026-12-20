@@ -63,6 +63,8 @@ ROBOTIQ_POSITION_TOLERANCE = 3  # Encoder counts, including the observed open en
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
 SEND_WAIT_S = 3.0
+MOTION_TEST_RSP = 255
+MOTION_TEST_RFR = 5
 XYZ_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock"
 XYZ_HEARTBEAT_TIMEOUT_NS = 500_000_000
 TASK_HZ = 8.0
@@ -1851,6 +1853,8 @@ def main(argv=None):
     access = modes.add_parser("xyz-access", help="authorize or stop Policy execution locally")
     operation = access.add_mutually_exclusive_group(required=True)
     operation.add_argument("--authorize-xyz", action="store_true", help="confirm site approval for this XYZ trial")
+    operation.add_argument("--authorize-motion-test", type=int, choices=(2, 8),
+                           help=f"authorize one motion test with Robotiq rSP={MOTION_TEST_RSP}, rFR={MOTION_TEST_RFR}")
     operation.add_argument("--authorize-task", type=int, nargs=3, metavar=("STEPS", "SPEED", "FORCE"),
                            help="authorize one bounded 4D task with approved Robotiq byte settings")
     operation.add_argument("--stop", action="store_true", help="request a stop and revoke the authorization")
@@ -1918,6 +1922,9 @@ def main(argv=None):
         if args.mode == "xyz-access":
             private_directory(XYZ_SOCKET.parent)
             task = args.authorize_task or []
+            if args.authorize_motion_test is not None:
+                task = [args.authorize_motion_test, MOTION_TEST_RSP, MOTION_TEST_RFR]
+                print(f"运动测试授权 {task[0]} 步，Robotiq rSP={task[1]}，rFR={task[2]}", flush=True)
             if task and (task[0] <= 0 or any(not 0 <= value <= 255 for value in task[1:])):
                 parser.error("task needs positive STEPS and SPEED/FORCE bytes in [0, 255]")
             data = b"stop" if args.stop else " ".join(map(str, [time.monotonic_ns(), *task])).encode("ascii")

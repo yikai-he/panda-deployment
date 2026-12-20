@@ -48,13 +48,12 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 /usr/bin/python3 -B scripts/panda_motion_test.py --zero --execute
 ```
 
-终端三填写现场批准的夹爪速度和力寄存器值。
+终端三使用独立测试授权入口，固定 Robotiq 寄存器 rSP=255、rFR=5。确认这两个值符合现场要求、只有本次测试发送动作且仍在等待两步授权后执行。等待超时后不要补发授权。授权报文沿用通用任务协议，不校验发送端身份。
 
 ```bash
-read -r -p '现场批准的 rSP 和 rFR ' SPEED FORCE
-/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-task 2 "$SPEED" "$FORCE"
+/usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-motion-test 2
 ```
 
-仅在两步正常结束、回到 disarmed、再次满足 Home 与现场条件后，才考虑单轴测试。终端二使用 `--axis x --execute` 替代 `--zero --execute`，终端三对应使用 `--authorize-task 8`。每次单独授权。控制器在首条接纳回执中才返回剩余步数，填错步数可能已经提交了第一步，脚本检测到会请求停止。
+仅在两步正常结束、回到 disarmed、再次满足 Home 与现场条件后，才考虑单轴测试。终端二使用 `--axis x --execute` 替代 `--zero --execute`，终端三对应使用 `--authorize-motion-test 8`。每次单独授权。控制器在首条接纳回执中才返回剩余步数，填错步数可能已经提交了第一步，脚本检测到会请求停止。
 
 测试日志位于工作目录的 motion-test-*.jsonl。state 为实测 EE、速度和关节状态，request 为动作，receipt 为提交时测量与指令 TCP、目标和误差，result 为运动结果。正常结束应为 stopped / task_step_limit。采样峰速与接纳时的跟踪误差只能用于初步诊断，不能覆盖 SDK 阻塞期间的峰值，也无法据此确认满幅动作兼容性。

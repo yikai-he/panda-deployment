@@ -76,7 +76,7 @@ def test_last_window(case, rig, monkeypatch):
         if event in ("window_end", "manual_stop"):
             ctrl.stop()
             break
-        if event == "submit":
+        if event == "submit" and not (ctrl.status == "armed" and ctrl.waiting_for_rest(clock.ns)):
             sign = 0 if case == "idle" else 1
             if progress.remaining == 1 and case in ("zero", "reverse"):
                 sign = 0 if case == "zero" else -1

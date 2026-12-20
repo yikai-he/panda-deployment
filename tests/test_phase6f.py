@@ -17,6 +17,8 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
 
 
 @pytest.mark.parametrize("case,reason", [
+    ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "lab_reach_not_stationary"),
+    ("planner", "lab_reach_not_stationary"),
     ("two", "task_step_limit"), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
     ("manual", "stop_requested"), ("late_stop", "stop_requested"),
     ("disconnect", "xyz_action_sender_disconnected"), ("grip", "robotiq_stop_unconfirmed"),
@@ -79,10 +81,17 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         return case != "join"
     robot.join_motion.side_effect = join
 
+    waiting_samples = []
     def state(_):
         raw = frame(0, angle=0)
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
+        if old and not receipts and case in ("spike", "unstable", "planner", "cancel_wait"):
+            waiting_samples.append(clock.ns)
+            if case == "planner":
+                raw.O_ddP_EE_c[1] = .01
+            elif case == "unstable" or len(waiting_samples) == 1:
+                raw.dq[5] = .0068
         if case == "moving" and switches:
             raw.dq[0] = .02
         if case == "contact" and len(receipts) == 2:
@@ -97,7 +106,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ros.Subscriber(hc.RESULT, str, lambda m: results.append(hc.decode(m.data)), 1)
     def receipt(m):
         r = json.loads(m.data)
-        assert r["accepted"], r
+        if reason == "lab_reach_not_stationary":
+            assert not r["accepted"] and r["rejection_reason"] == reason
+            assert r["rejected_before_motion"] and r["final_controller_state"] == "fault"
+            assert ("joint 6" if case == "unstable" else "commanded Cartesian") in r["failed_check"]
+        else:
+            assert r["accepted"], r
         receipts.append((r, clock.ns))
         if case == "manual" and not r["task_steps_remaining"]:
             grants.append(b"stop")
@@ -113,6 +127,17 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if s.sequence == 2:
             steps = 200 if case == "two" else 2
             grants.append(f"{clock.ns} {steps} 20 5".encode())
+        if case == "cancel_wait" and waiting_samples:
+            if s.controller_status == "stopped":
+                ros.closed = True
+            else:
+                grants.append(b"stop")
+            return
+        if reason == "lab_reach_not_stationary" and receipts and s.controller_status == "fault":
+            ros.closed = True
+            return
+        if old and not receipts and case in ("spike", "unstable", "planner"):
+            return  # One request, as sent by the standalone test.
         if results and s.controller_status in ("fault","disarmed","stopped"):
             if case == "two" and not retried:
                 assert s.controller_status == "disarmed" and s.measurement.robot_mode == "Idle"
@@ -136,6 +161,18 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ros.Subscriber(hc.STATE, str, publish, 1)
     hc.run_controller(ros, str, object, object, rig.sdk, robot, limits, robotiq_message_type=NS,
                       preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS)
+    if case == "cancel_wait":
+        assert not robot.move.called and not receipts and not results and not commands
+        assert rows[0]["final_controller_state"] == "stopped"
+        return
+    if reason == "lab_reach_not_stationary":
+        assert len(rows) == len(receipts) == 1 and not results
+        assert not robot.move.called and not commands
+        assert rows[0]["termination_category"] == "start_not_stationary"
+        assert rows[0]["arm_submission_count"] == 0 and rows[0]["stop_confirmed"] is None
+        return
+    if case == "spike":
+        assert len(waiting_samples) == 4
     assert len(rows) == len(results) == (2 if case == "two" else 1)
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)

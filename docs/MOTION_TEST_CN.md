@@ -32,6 +32,12 @@ OptiPlex 单机测试无需限值 JSON、Policy YAML 或 lab.env。控制器从�
 
 检查返回 2 表示阻塞，1 表示有提示需复核，0 仅表示未发现静态冲突。默认预览不连接设备。正反向测试按 Robot Base 轴依次请求 +2 mm 三次、−2 mm 三次、零平移两次，每步都以最新实测位置为参考。该序列不保证返回 Home，2 mm 也不是实际运动范围上限。零平移仍会进入授权控制流程并请求夹爪张开。
 
+## 首步静止检查和拒绝回执
+
+lab-v3 在授权时检查当前状态，首步提交前要求连续 3 帧新鲜反馈均满足关节静止和规划器静止条件。授权当帧计入，任一关节速度绝对值超过 0.005 rad/s 或规划器未静止即重新计数。首个请求等待窗口为 125 ms。等待期间继续轮询停止、状态和夹爪，提交前仍检查原有时效。已经开始运动的回合不使用此等待机制。
+
+首步静止检查失败时，保留 `lab_reach_not_stationary` 和 fault 锁定，诊断分类为 `start_not_stationary`，详见 `failed_check`。只有收到匹配的首条拒绝回执并明确标记 `rejected_before_motion=true`、`arm_submitted=false`、`final_controller_state=fault` 时，测试端才直接以失败退出。该回执只说明本回合没有提交运动。停稳仍需现场核实。回执缺失、SDK 提交异常或已有接纳记录时保留原停止处理。不可重复授权或自动重试。
+
 ## 现场执行
 
 仅在现场已核验工具配置、Home、整个路径净空、FCI 独占、碰撞设置和物理停止装置后使用。先处理历史夹爪异常，确认当前反馈正常。加载现场 Noetic 与 Robotiq 工作空间，按[部署总流程第 2 至 3 节](REAL_DEPLOYMENT_CN.md) 设置网络、PANDA_ROBOT_ADDRESS 和 ROS_PACKAGE_PATH。

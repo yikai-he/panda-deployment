@@ -176,6 +176,13 @@ def stream(ros, string, actions, log, cancel):
                         or row.get("state_sequence") != pending.state_sequence):
                     continue
                 record("receipt", row)
+                if (accepted == 0 and row.get("xyz_receipt") is True and row.get("accepted") is False
+                        and row.get("rejected_before_motion") is True and row.get("arm_submitted") is False
+                        and row.get("final_controller_state") == "fault"):
+                    terminal = True
+                    print("首步在运动提交前被拒绝，控制器已锁定 fault。", row.get("rejection_reason"),
+                          row.get("failed_check") or "", file=sys.stderr)
+                    return 2
                 if row.get("xyz_receipt") is not True or row.get("accepted") is not True:
                     raise RuntimeError(f"动作未接纳 {row.get('rejection_reason')}")
                 gap = row.get("measured_to_commanded_ee_m")

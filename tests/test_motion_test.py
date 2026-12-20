@@ -37,7 +37,7 @@ def test_pattern(axis, first):
     assert seq[6:] == tool.pattern(axis, True) == [[0,0,0,-1]]*2
 
 
-@pytest.mark.parametrize("case", ["normal","zero","64","200","probe","stalled","enter","disconnect","rejected","wrong_steps","no_reply","fault"])
+@pytest.mark.parametrize("case", ["normal","zero","64","200","probe","stalled","enter","disconnect","rejected","before_motion","wrong_steps","no_reply","fault"])
 def test_stream(monkeypatch, case):
     clock, ros, log = Clock(), FakeRos(), io.StringIO()
     monkeypatch.setattr(tool, "time", clock)
@@ -82,6 +82,9 @@ def test_stream(monkeypatch, case):
             return
         reply = dict(session_id=sid, state_sequence=req.state_sequence, request_id=req.request_id, xyz_receipt=True,
                      measured_to_commanded_ee_m=.0001, accepted=case != "rejected", task_steps_remaining=0 if case == "wrong_steps" else len(actions)-len(sent))
+        if case == "before_motion":
+            reply.update(accepted=False, arm_submitted=False, rejected_before_motion=True,
+                         final_controller_state="fault", rejection_reason="lab_reach_not_stationary")
         ros.subscribers[tool.ACTION_PREVIEW_RESULT_TOPIC](NS(data=json.dumps(reply)))
         if case == "fault":
             result("failed","controlled_stop_failed")
@@ -90,6 +93,10 @@ def test_stream(monkeypatch, case):
     ros.Subscriber(tool.ACTION_PREVIEW_TOPIC,str,receive,1)
     def run():
         return tool.stream(ros,str,actions,log,lambda: case=="enter" and bool(sent))
+    if case == "before_motion":
+        assert run() == 2 and len(sent) == 1
+        stop.assert_not_called()
+        return
     if case in ("normal","zero","64","200","probe"):
         assert run() == 0
         assert len(sent)==len(actions)

@@ -24,9 +24,9 @@ class HomePoseLimits:
     home_tolerance_m: float
     home_tolerance_rad: float
 
-    def at_home(self, sample, command, orientation):
+    def at_home(self, sample, command, orientation, *, expected_xyzw=XYZW):
         return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
-                and max(orientation_error(q, XYZW) for q in (sample.ee_quaternion_base_xyzw, orientation))
+                and max(orientation_error(q, expected_xyzw) for q in (sample.ee_quaternion_base_xyzw, orientation))
                 <= self.home_tolerance_rad)
 
 # Candidate thresholds, not measured hardware capabilities.

@@ -129,7 +129,7 @@ def main(argv=None):
         parser.error("--start 必须是预览中的方向和距离，例如 front:100")
     if args.max_only:
         print("六方向最大预设行程，跳过分段测试，距边界 20 mm。每次回到 Home 后等待下一轮本地授权。")
-    print("Robot Base 虚拟 TCP 目标 (mm)，每轮 200 步，夹爪请求张开，返回 Home")
+    print("Robot Base 闭合指垫中心 TCP 目标 (mm)，每轮 200 步，要求夹爪已闭合，返回 Home")
     for face, mm in steps:
         probe = Probe(face, mm)
         print(f"{face}:{mm}", [round(x*1000, 4) for x in probe.point(HALF-1)])

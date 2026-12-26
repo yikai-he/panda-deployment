@@ -1,0 +1,13 @@
+# Paths relative to the deployment repository. Single-class segmentation weights.
+foundationpose_config: configs/local/foundationpose.yaml
+nail_axis_config: configs/local/nail_axis.yaml
+registry: configs/lab_yolo_registry.json
+device: cuda:0
+confidence: 0.30
+objects:
+  cube: {class: red_cube, checkpoint: models/red_cube_yoloseg_best.pt}
+  cuboid: {class: cuboid, nms_iou: 0.50, checkpoint: models/cuboid_yoloseg_best.pt}
+  button_cap: {class: red_button, checkpoint: models/red_button_yoloseg_best.pt}
+  window_handle_marker: {class: window_handle_marker, checkpoint: models/window_handle_marker_yoloseg_best.pt}
+  hammer_body: {class: hammer_body, checkpoint: models/hammer_body_yoloseg_best.pt}
+  nail_disk: {class: nail, checkpoint: models/nail_yoloseg_best.pt}

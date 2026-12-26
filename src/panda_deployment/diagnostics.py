@@ -9,6 +9,7 @@ from typing import Optional, TYPE_CHECKING
 from .task_progress import episode_outcome
 from .perception.transforms import transform_point
 from .reach_warnings import NEAR_FRACTION, ReachWarnings
+from .lab_tasks import LAB_REACH_RADIUS_M, STREAM_POLICIES
 from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ
 from .franky_motion import ActiveTargetError, ee_distances, translation_delta
 
@@ -103,7 +104,7 @@ def event_category(code):
         return "tracking_error"
     if code == "motion_completion_timeout":
         return "motion_timeout"
-    if code in ("task_step_limit", "completed"):
+    if code in ("task_step_limit", "task_success", "completed"):
         return "normal_completion"
     if code == "stop_requested":
         return "controlled_stop"
@@ -196,7 +197,7 @@ class EpisodeDiagnostics:
         self.final_submitted = self.final_joined = self.final_idle = self.endpoint_geometry = None
         self.first_inside_step = self.final_timeout_phase = None
         self.dropped_events = self.diagnostic_errors = 0
-        self.warnings = (ReachWarnings(self.event, .035 if policy == LAB_REACH_TASK else .05)
+        self.warnings = (ReachWarnings(self.event, LAB_REACH_RADIUS_M if policy == LAB_REACH_TASK else .05)
                          if mode == "action-task" and policy in REACH_TASKS else None)
         if self.warnings:
             self.event("INFO", "authorized", steps=authorized)
@@ -426,7 +427,7 @@ class EpisodeDiagnostics:
             measured = getattr(sample, "ee_position_base_m", None)
             velocity = getattr(sample, "estimated_cartesian_velocity_base", None)
             registers = gripper.get("registers", {}) if isinstance(gripper, dict) else {}
-            budget_limit = (None if self.mode == "action-task" and self.policy in REACH_TASKS
+            budget_limit = (None if self.mode == "action-task" and self.policy in (*REACH_TASKS, *STREAM_POLICIES)
                             else getattr(limits, "translation_budget_m", None))
             dynamics = getattr(limits, "dynamics", None)
             age = _seconds(now, getattr(sample, "host_observed_monotonic_ns", None))

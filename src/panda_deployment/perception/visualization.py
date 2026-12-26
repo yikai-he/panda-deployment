@@ -112,6 +112,8 @@ def draw_cad_overlay(
     distortion: npt.ArrayLike | None = None,
     axis_length_m: float = 0.03,
     line_width: int = 2,
+    box_color: tuple[int, int, int] | None = (0, 255, 0),
+    show_axes: bool = True,
 ) -> np.ndarray:
     """Draw a CAD bounding box and object-frame axes on an RGB uint8 image."""
     if rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3:
@@ -122,9 +124,18 @@ def draw_cad_overlay(
     if corners.shape != (8, 3):
         raise ValueError("corners_object must have shape (8,3)")
 
-    projected = project_object_points(corners, T_camera_object, K, distortion)
-    if projected is None:
-        return rgb.copy()
+    import cv2
+
+    result = rgb.copy(order="C")
+    if box_color is not None:
+        projected = project_object_points(corners, T_camera_object, K, distortion)
+        if projected is None or not np.all(np.abs(projected) <= np.iinfo(np.int32).max):
+            return result
+        pixels = np.rint(projected).astype(np.int32)
+        for start, end in BOX_EDGES:
+            cv2.line(result, tuple(pixels[start]), tuple(pixels[end]), box_color, line_width, cv2.LINE_AA)
+    if not show_axes:
+        return result
     axis_points = np.array(
         [
             [0, 0, 0],
@@ -137,26 +148,8 @@ def draw_cad_overlay(
     projected_axes = project_object_points(
         axis_points, T_camera_object, K, distortion
     )
-    if projected_axes is None:
-        return rgb.copy()
-
-    # OpenCV clips off-image lines, but its line endpoints must fit signed int32.
-    points = np.vstack((projected, projected_axes))
-    if not np.all(np.isfinite(points) & (np.abs(points) <= np.iinfo(np.int32).max)):
-        return rgb.copy()
-    import cv2
-
-    result = np.ascontiguousarray(rgb.copy())
-    pixels = np.rint(projected).astype(np.int32)
-    for start, end in BOX_EDGES:
-        cv2.line(
-            result,
-            tuple(pixels[start]),
-            tuple(pixels[end]),
-            (0, 255, 0),
-            line_width,
-            cv2.LINE_AA,
-        )
+    if projected_axes is None or not np.all(np.abs(projected_axes) <= np.iinfo(np.int32).max):
+        return result
     axes = np.rint(projected_axes).astype(np.int32)
     origin = tuple(axes[0])
     for endpoint, color in zip(

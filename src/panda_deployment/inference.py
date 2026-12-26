@@ -1,4 +1,4 @@
-"""Perception-to-policy observation assembly and per-session validity checks."""
+"""Legacy single-cube diagnostics. Lab-v3 deployment uses lab_async and lab_episode."""
 
 from __future__ import annotations
 
@@ -10,27 +10,13 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from .control_protocol import PUSH_TASK, LAB_REACH_TASK, REACH_TASKS, finite_vector
+from .control_protocol import PUSH_TASK, LAB_REACH_TASK, REACH_TASKS
+from .lab_tasks import CONTROL, LAB_REACH_RADIUS_M, GoalStreak, HorizonMetrics
 from .perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
-from .perception.transforms import compose, rotation_matrix_xyzw, rotation_xyzw, transform_point, validate_transform
+from .perception.transforms import compose, rotation_xyzw, validate_transform
+from .lab_policy import LabPolicy
 from .policy import CubePolicy, check_lab_reach_frames, checked_action, checked_observation, task_control
-from .robot_state import HARDWARE_STATE_TOPIC, TOPIC, gripper_ratio, read_snapshot
-
-
-def _position(value, name: str) -> np.ndarray:
-    if np.asarray(value).dtype.kind not in "iuf":
-        raise ValueError(f"{name} must be a finite XYZ vector in metres")
-    with np.errstate(over="ignore"):
-        xyz = np.asarray(value, dtype=np.float32)
-    if xyz.shape != (3,) or not np.isfinite(xyz).all():
-        raise ValueError(f"{name} must be a finite XYZ vector in metres")
-    return xyz
-
-
-def _positive_seconds(value, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be finite and positive")
-    return float(value)
+from .policy_state import RosPolicyState, _position, _positive_seconds
 
 
 def _cube_rotations() -> np.ndarray:
@@ -122,190 +108,22 @@ class PolicyInputs:
         return current
 
 
-class RosPolicyState:
-    """Sample the latest local ROS snapshot and evaluate its diagnostic assumptions."""
-
-    def __init__(self, config: dict, config_dir: Path, world_from_base: np.ndarray) -> None:
-        if config["frame"] != "robot_base" or config["frame_validation_status"] != "unverified":
-            raise ValueError("ROS1 requires an explicit unverified robot_base frame assumption")
-        self.tcp_reference = config.get("tcp_reference", "unavailable")
-        if self.tcp_reference not in ("unavailable", "ee_proxy"):
-            raise ValueError("ROS1 tcp_reference must be unavailable or ee_proxy")
-        if not isinstance(config["ipc_directory"], str) or not config["ipc_directory"].strip():
-            raise ValueError("robot_state.ipc_directory must name a private local directory")
-        self.directory = (config_dir / Path(config["ipc_directory"]).expanduser()).resolve()
-        self.topic = config.get("topic", TOPIC)
-        if self.topic not in (TOPIC, HARDWARE_STATE_TOPIC):
-            raise ValueError(f"unsupported robot state topic: {self.topic}")
-        self.tcp_offset_ee_m = None
-        if self.topic == HARDWARE_STATE_TOPIC and self.tcp_reference == "ee_proxy":
-            offset = config.get("tcp_offset_ee_m")
-            if offset is not None:
-                self.tcp_offset_ee_m = finite_vector(offset, 3, "robot_state.tcp_offset_ee_m")
-                self.tcp_reference = "ee_offset"
-        self.tcp_offset_source = "historical_estimate" if self.tcp_offset_ee_m is not None else None
-        self.gripper_source = "robotiq_encoder_estimate" if self.topic == HARDWARE_STATE_TOPIC else "controller_reported_estimate"
-        self.max_age_s = _positive_seconds(config["max_age_s"], "robot_state.max_age_s")
-        self.max_skew_s = _positive_seconds(config["max_receive_skew_s"], "robot_state.max_receive_skew_s")
-        self.world_from_base = world_from_base
-        self.sessions: dict[str, dict] = {}
-        self.last_identity: tuple[str, int] | None = None
-        self.was_receiving = False
-        self.ever_received = False
-        self.disconnects = self.reconnects = 0
-        self.valid_frames = self.invalid_frames = self.stale_rejections = 0
-        self.age_count = 0
-        self.age_total_ms = self.age_max_ms = 0.0
-
-    def settings(self) -> dict:
-        return {"source": "ros1", "topic": self.topic, "ipc_directory": str(self.directory),
-                "frame": "robot_base", "frame_validation_status": "unverified",
-                "tcp_reference": self.tcp_reference, "tcp_validation_status": "unverified",
-                "tcp_offset_ee_m": self.tcp_offset_ee_m, "tcp_offset_source": self.tcp_offset_source,
-                "gripper_width_source": self.gripper_source,
-                "max_age_s": self.max_age_s, "max_receive_skew_s": self.max_skew_s}
-
-    def metrics(self) -> dict:
-        return {
-            "received_messages": sum(row["sequence"] for row in self.sessions.values()),
-            "valid_messages": sum(row["valid_messages"] for row in self.sessions.values()),
-            "invalid_messages": sum(row["invalid_messages"] for row in self.sessions.values()),
-            "valid_state_frames": self.valid_frames, "invalid_state_frames": self.invalid_frames,
-            "policy_stale_rejections": self.stale_rejections, "reader_disconnects": self.disconnects,
-            "reader_reconnects": self.reconnects,
-            "state_age_ms": {"samples": self.age_count,
-                             "mean": self.age_total_ms / self.age_count if self.age_count else None,
-                             "max": self.age_max_ms if self.age_count else None},
-            "reader_sessions": self.sessions,
-        }
-
-    def sample(self, perception_ns: int | None) -> tuple[dict, str | None]:
-        row = {"frame": "robot_base", "frame_validation_status": "unverified",
-               "tcp_reference": self.tcp_reference, "tcp_validation_status": "unverified",
-               "tcp_offset_ee_m": self.tcp_offset_ee_m, "tcp_offset_source": self.tcp_offset_source,
-               "gripper_width_source": self.gripper_source,
-               "status": "unavailable", "connection": "unavailable", "reader_session_id": None,
-               "robot_state_sequence": None, "robot_state_receive_monotonic_ns": None,
-               "perception_receive_monotonic_ns": perception_ns, "robot_state_age_ms": None,
-               "state_perception_receive_skew_ms": None, "raw_pose7": None,
-               "ee_position_base_m": None, "tcp_position_base_m": None, "tcp_world_m": None,
-               "gripper_width_m": None, "gripper_opening_ratio": None,
-               "failure_code": None, "failure_reason": None}
-        reset = None
-        receiving = False
-        try:
-            snapshot = read_snapshot(self.directory)
-            if snapshot["topic"] != self.topic:
-                raise ValueError(f"Reader topic mismatch: expected {self.topic}, received {snapshot['topic']}")
-        except FileNotFoundError:
-            row.update(failure_code="robot_state_unavailable", failure_reason="waiting for the first IPC snapshot")
-        except (OSError, ValueError, OverflowError) as exc:
-            row.update(status="invalid", failure_code="robot_state_invalid", failure_reason=str(exc))
-        else:
-            session = snapshot["session_id"]
-            identity = session, snapshot["continuity"]
-            if self.last_identity is not None and identity != self.last_identity:
-                reset = ("robot_state_reader_restarted" if session != self.last_identity[0]
-                         else "robot_state_continuity_changed")
-            self.last_identity = identity
-            self.sessions[session] = {key: snapshot[key] for key in (
-                "sequence", "valid_messages", "invalid_messages", "receive_hz", "mean_interval_ms",
-                "min_interval_ms", "max_interval_ms",
-            )}
-            receiving = self._evaluate(row, snapshot, perception_ns)
-        restarted = reset == "robot_state_reader_restarted"
-        self.disconnects += int(self.was_receiving and (not receiving or restarted))
-        self.reconnects += int(receiving and self.ever_received and (not self.was_receiving or restarted))
-        self.was_receiving = receiving
-        self.ever_received |= receiving
-        if row["failure_code"] is None:
-            self.valid_frames += 1
-        else:
-            self.invalid_frames += 1
-        return row, reset
-
-    def _evaluate(self, row: dict, snapshot: dict, perception_ns: int | None) -> bool:
-        raw, stamp = snapshot["raw_pose7"], snapshot["received_monotonic_ns"]
-        controller = snapshot.get("controller_state")
-        measurement = controller["measurement"] if controller is not None else None
-        xyz = raw[:3] if raw is not None else None
-        width = raw[6] if raw is not None else None
-        ee_quaternion = None
-        if self.topic == HARDWARE_STATE_TOPIC:
-            if measurement is not None:
-                xyz, width = measurement["ee_position_base_m"], measurement["gripper_width_m"]
-                ee_quaternion = measurement["ee_quaternion_base_xyzw"]
-            row.update(ee_quaternion_base_xyzw=ee_quaternion,
-                       controller_status=None if controller is None else controller["controller_status"],
-                       controller_session_id=None if controller is None else controller["session_id"],
-                       controller_sequence=None if controller is None else controller["sequence"])
-        status = snapshot["reader_status"]
-        age_ns = None if stamp is None else time.monotonic_ns() - stamp
-        age_ms = None if age_ns is None else age_ns / 1e6
-        if age_ns is not None and age_ns >= 0:
-            self.age_count += 1
-            self.age_total_ms += age_ms
-            self.age_max_ms = max(self.age_max_ms, age_ms)
-        skew_ns = None if stamp is None or perception_ns is None else stamp - perception_ns
-        row.update(connection=status, reader_session_id=snapshot["session_id"],
-                   robot_state_sequence=snapshot["sequence"], raw_pose7=raw, ee_position_base_m=xyz,
-                   robot_state_receive_monotonic_ns=stamp, robot_state_age_ms=age_ms,
-                   state_perception_receive_skew_ms=None if skew_ns is None else skew_ns / 1e6,
-                   gripper_width_m=width)
-        code, reason = None, None
-        if status != "receiving":
-            code, reason = "robot_state_unavailable", f"reader status is {status}"
-        elif not 0 <= age_ns <= self.max_age_s * 1e9:
-            status = "stale"
-            row["connection"] = status
-            code, reason = "robot_state_stale", "ROS receive age is outside the configured limit"
-        else:
-            try:
-                if snapshot["message_error"] is not None:
-                    raise ValueError(snapshot["message_error"])
-                if width is not None:
-                    row["gripper_opening_ratio"] = gripper_ratio(width)
-                if controller is not None and controller["controller_status"] in ("fault", "stopped", "closed"):
-                    raise ValueError(f"hardware controller is {controller['controller_status']}")
-                if skew_ns is None or abs(skew_ns) > self.max_skew_s * 1e9:
-                    status = "skew"
-                    code, reason = "robot_state_skew", "missing or excessive local state/camera receive skew"
-                elif self.tcp_reference == "unavailable":
-                    status = "tcp_unverified"
-                    code, reason = "robot_tcp_unverified", "enable the explicit EE proxy for diagnostic inference"
-                else:
-                    tcp_base = np.asarray(xyz, dtype=np.float64)
-                    if self.tcp_offset_ee_m is not None:
-                        if ee_quaternion is None:
-                            raise ValueError("measured EE XYZW quaternion is required for the TCP offset")
-                        tcp_base = tcp_base + rotation_matrix_xyzw(ee_quaternion) @ self.tcp_offset_ee_m
-                    point = transform_point(self.world_from_base, tcp_base)
-                    row["tcp_position_base_m"] = tcp_base.tolist()
-                    row["tcp_world_m"] = _position(point, "policy world TCP").tolist()
-                    if width is None:
-                        status = "gripper_unavailable"
-                        code, reason = "robot_gripper_unavailable", "hardware controller does not report gripper width"
-                    else:
-                        status = "ok"
-            except ValueError as exc:
-                status = "invalid"
-                code, reason = "robot_state_invalid", str(exc)
-        row.update(status=status, failure_code=code, failure_reason=reason)
-        return row["connection"] == "receiving"
-
-
 class PolicySession:
     """One observation history, with inference-only outputs and no actuation."""
 
     def __init__(self, path: Path, *, live: bool) -> None:
         self.live = live
         self.inputs: PolicyInputs | None = None
-        self.policy: CubePolicy | None = None
+        self.policy: CubePolicy | LabPolicy | None = None
         self.ros_state: RosPolicyState | None = None
         self.processed_frames = 0
         self.setup_error: str | None = None
         self.artifact: Path | None = None
         self.valid_actions = 0
+        self.goal_streak = GoalStreak()
+        self.evaluation = HorizonMetrics()
+        self.evaluation_id = self.stop_sample = None
+        self.offline_steps = 0
         self.previous: np.ndarray | None = None
         self.reset_reason: str | None = "first_policy_step"
         self.stream: tuple[str, int] | None = None
@@ -319,19 +137,24 @@ class PolicySession:
             task_control(config["task"])
             self.task = config["task"]
             if config.get("task_id") is not None:
-                raise ValueError("the single-task SAC actor has no task_id")
+                raise ValueError("task_id is selected from the policy checkpoint")
             inputs = PolicyInputs.from_config(config)
             if inputs.manual_state is None:
                 if not live:
                     raise ValueError("ROS1 robot state is live only; use manual inputs for recorded RGB-D")
                 self.ros_state = RosPolicyState(config["robot_state"], path.resolve().parent, inputs.world_from_base)
                 if self.task == LAB_REACH_TASK:
-                    self.ros_state.tcp_offset_source = "lab_v3_ma_virtual_tcp"
+                    self.ros_state.tcp_offset_source = "lab_v3_closed_pad_midpoint_estimate"
                 if self.task in REACH_TASKS and self.ros_state.tcp_offset_ee_m is None:
                     raise ValueError("Reach ROS requires hardware state with an explicit EE-to-TCP offset")
             self.inputs = inputs
             self.artifact = (path.resolve().parent / Path(config["artifact"]).expanduser()).resolve()
-            self.policy = CubePolicy(self.artifact, expected_task=self.task)
+            if self.task == LAB_REACH_TASK and self.artifact.is_file():
+                if live and inputs.calibration_status != "calibrated":
+                    raise ValueError("Live Lab-v3 checkpoint requires calibrated camera")
+                self.policy = LabPolicy("reach", checkpoint=self.artifact)
+            else:
+                self.policy = CubePolicy(self.artifact, expected_task=self.task)
         except Exception as exc:
             self.setup_error = f"{type(exc).__name__}: {exc}"
 
@@ -345,9 +168,11 @@ class PolicySession:
             state_settings = {"source": "manual", "frame": "policy_world",
                               "tcp_m": tcp_m.tolist(), "gripper_opening_ratio": opening}
         return {
-            "execution_mode": "inference_only", "task": self.task, "task_id": None,
+            "execution_mode": "inference_only", "task": self.task,
+            "task_id": getattr(self.policy, "task_id", None),
             "policy_loaded": self.policy is not None, "setup_error": self.setup_error,
             "valid_actions": self.valid_actions,
+            **({"evaluation": self.evaluation.report()} if self.task == LAB_REACH_TASK else {}),
             "valid_action_ratio": self.valid_actions / self.processed_frames if self.processed_frames else None,
             **({"ros_state": self.ros_state.metrics()} if self.ros_state is not None else {}),
             "artifact_path": str(self.artifact) if self.artifact else None,
@@ -369,11 +194,13 @@ class PolicySession:
 
     def reset(self, reason: str) -> None:
         self.previous = None
+        self.goal_streak.reset()
         self.reset_reason = reason
 
     def process(self, frame: RGBDFrame, pose: ObjectPoseEstimate) -> dict:
         self.processed_frames += 1
-        data = {"execution_mode": "inference_only", "task": self.task, "task_id": None,
+        data = {"execution_mode": "inference_only", "task": self.task,
+                "task_id": getattr(self.policy, "task_id", None),
                 "policy_loaded": self.policy is not None,
                 "calibration_status": self.inputs.calibration_status if self.inputs else "unavailable",
                 "robot_state_source": "ros1" if self.ros_state else "manual" if self.inputs else "unavailable",
@@ -389,6 +216,11 @@ class PolicySession:
             if self.ros_state is not None:
                 state, state_reset = self.ros_state.sample(frame.acquisition_monotonic_ns)
                 data["robot_state"] = state
+                if self.task == LAB_REACH_TASK and frame.acquisition_monotonic_ns is not None:
+                    stamp = state.get("robot_state_receive_monotonic_ns")
+                    if stamp is not None:
+                        data["sample_ns"] = min(stamp, frame.acquisition_monotonic_ns)
+                        data["source"] = getattr(self.policy, "source", "native_sac")
                 if state_reset:
                     self.reset(state_reset)
             if self.inputs is None or self.policy is None:
@@ -435,6 +267,9 @@ class PolicySession:
                         self.ros_state.stale_rejections += 1
                     raise ValueError(state["failure_reason"])
                 tcp_m, opening = state["tcp_world_m"], state["gripper_opening_ratio"]
+            if self.task == LAB_REACH_TASK and opening != 0:
+                failure_stage = "lab_reach_gripper_not_closed"
+                raise ValueError("lab-v3 Reach requires a closed gripper width")
             failure_stage = "invalid_observation"
             world_pose = inputs.object_pose(pose.T_frame_object)
             with np.errstate(over="ignore"):
@@ -464,8 +299,42 @@ class PolicySession:
                 distance = np.linalg.norm(observation[:3] - observation[36:39])
                 data["tcp_goal_distance_m"] = float(distance)
                 if self.task == LAB_REACH_TASK:
-                    # Physical success also requires contact evidence unavailable here.
-                    data["inside_goal_radius"] = bool(distance <= np.float32(.035))
+                    inside = bool(distance <= LAB_REACH_RADIUS_M + 1e-7)
+                    step = self.offline_steps if not self.live else None
+                    if state and state.get("task_steps") is not None:
+                        identity = (state["controller_session_id"], state["task_start_sequence"])
+                        if identity != self.evaluation_id:
+                            self.evaluation = HorizonMetrics()
+                            self.evaluation_id = identity
+                            self.stop_sample = None
+                            self.goal_streak.reset()
+                        step = state["task_steps"]
+                        if state["controller_status"] == "disarmed":
+                            if step != CONTROL["horizon"]:
+                                data.update(status="short_authorization", **self.evaluation.report())
+                                return data
+                            # Require a camera exposure after the first post-stop state.
+                            if self.stop_sample is None:
+                                self.stop_sample = state["robot_state_receive_monotonic_ns"]
+                            if frame.acquisition_monotonic_ns < self.stop_sample:
+                                data.update(decision_skipped=True)
+                                return data
+                        elif step == CONTROL["horizon"]:
+                            data.update(decision_skipped=True)
+                            return data
+                    if step == CONTROL["horizon"] and self.evaluation.final is not None:
+                        data.update(decision_skipped=True)
+                        return data
+                    if step is not None:
+                        self.evaluation.record(step, inside)
+                        data.update(completed_intervals=step, **self.evaluation.report())
+                    confirmed = self.goal_streak.update(inside)
+                    data.update(inside_goal_radius=inside, geometry_reached=inside,
+                                success_confirmed=confirmed, task_success=confirmed,
+                                success_streak=self.goal_streak.count, success_frames=self.goal_streak.required)
+                    if step == CONTROL["horizon"]:
+                        data.update(status="horizon", task_success=self.evaluation.first is not None)
+                        return data
                 else:
                     data["task_success"] = bool(distance <= np.float32(0.05))
             failure_stage = "policy_inference_failed"
@@ -478,6 +347,8 @@ class PolicySession:
                 ready_ns = time.monotonic_ns()
                 data["policy_inference_ms"] = (ready_ns - started) / 1e6
             data.update(action=action.tolist(), action_valid=True, action_ready_monotonic_ns=ready_ns)
+            if self.task == LAB_REACH_TASK and not self.live:
+                self.offline_steps += 1
             self.valid_actions += 1
             self.previous = current
             self.reset_reason = None

@@ -12,14 +12,31 @@ import yaml
 from panda_deployment import franky_motion as fm
 from panda_deployment.control_protocol import ActionPreview, LAB_REACH_TASK, REACH_TASK, decode, encode
 from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary
-from panda_deployment.policy import task_control, verify_artifact_contract
+from panda_deployment.policy import reach_environment, task_control, verify_artifact_contract
 from scripts import panda_hardware_controller as hc
-from test_cartesian_home import frame, rig
-from test_controller_configuration import BASE, APPROVED, load
-from test_franky_backend_ros import reach_submission_fixture
+
+from helpers.cartesian import frame
+from helpers.hardware import reach_submission_fixture
+from helpers.limits import BASE, APPROVED, load
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs/policy_reach_lab_v3.example.yaml"
+
+
+def test_closed_pad_midpoint_home_and_target():
+    from panda_deployment.policy import check_lab_reach_frames
+    config = yaml.safe_load(CONFIG.read_text())
+    check_lab_reach_frames(config)
+    config["robot_state"]["tcp_offset_ee_m"] = [0, 0, -.0792245]
+    with pytest.raises(ValueError, match="pad midpoint"):
+        check_lab_reach_frames(config)
+    adapter = hc.load_preview_adapter(CONFIG)
+    q = (0, 0, 0, 1)
+    assert adapter.tcp_position_base(fm.LAB_HOME_EE, q) == pytest.approx((.435, -.038, .07486837))
+    target = adapter.preview([0, 0, 1, 1], seed_tcp_world_m=(.038, .595, .07486837),
+                             commanded_orientation=q)
+    assert target.candidate_target_base_m == pytest.approx((.435, -.038, .09486837))
+    assert target.candidate_ee_target_base_m == pytest.approx((.435, -.038, .169))
 
 
 def test_reach_wire_and_measured_target():
@@ -28,32 +45,48 @@ def test_reach_wire_and_measured_target():
     assert adapter.control.period_ns == 125_000_000
     _, controller, anchor = reach_submission_fixture()
     controller.status = "moving"
-    request = ActionPreview(controller.session_id, 2, '0'*32, [1, 1, 1, -1], True, True, LAB_REACH_TASK)
+    request = ActionPreview(controller.session_id, 2, '0'*32, [1, 1, 1, 1], True, True, LAB_REACH_TASK)
     assert decode(encode(request)) == request
     recent = [(2, time.monotonic_ns(), anchor)]
     def submit(r):
         return hc.submit_xyz_action(controller, adapter, r, recent, 1, lambda: False)
     assert submit(replace(request, policy_task=REACH_TASK))[0]["rejection_reason"] == "policy_task_mismatch"
-    assert submit(replace(request, action=[1, 1, 1, 1]))[1] is None
+    assert submit(replace(request, action=[1, 1, 1, -1]))[1] is None
     controller.submit.assert_not_called()
     reply, candidate = submit(request)
     assert candidate.delta_policy_world_m == pytest.approx((.02, .02, .02))
-    assert candidate.candidate_robotiq_rpr == 0
+    assert candidate.candidate_robotiq_rpr == 255
     x, y, z = controller.measurement.ee_position_base_m
     assert reply["target_ee_position_base_m"] == pytest.approx([x+.02, y-.02, z+.02])
 
 
 def test_old_checkpoint_cannot_be_relabelled(tmp_path):
-    m = json.loads((ROOT / "artifacts/panda-reach-red-cube-1040384/manifest.json").read_text())
-    assert verify_artifact_contract(m) == REACH_TASK
-    m["environment"].update(task=LAB_REACH_TASK, action_scale=.02)
-    with pytest.raises(ValueError):
-        verify_artifact_contract(m)
+    # Keep the legacy schema check runnable without a private checkpoint.
+    contract = dict(
+        schema=1, robot="Franka Panda", gripper="Robotiq 2F-85", simulator="ManiSkill-PhysX",
+        task=REACH_TASK, object_variant="red-cube", object_model="40mm-box-50g",
+        reward="reach-v3-tanh-success", reference="measured", action_scale=.1,
+        observation="world-pad-midpoint-m,width/0.085,obj1-xyz-xyzw,zero7,previous18,goal3",
+        action="world-xyz-delta,absolute-gripper-minus-open-plus-close",
+        control_freq=8, sim_freq=96, horizon=200, workspace=[[-.5, .35, .019], [.5, 1., .5]],
+        fixed_palm_wxyz=[0, 1, 0, 0], benchmark="tcp-xyz<=50mm",
+    )
+    manifests = [dict(format="panda-sac-npz-v1", inference="tanh_mean", policy_hz=8,
+                      controller="maniskill-pad-delta", source_contract=contract,
+                      environment=reach_environment(contract))]
+    path = ROOT / "artifacts/panda-reach-red-cube-1040384/manifest.json"
+    if path.is_file():
+        manifests.append(json.loads(path.read_text()))
+    for manifest in manifests:
+        assert verify_artifact_contract(manifest) == REACH_TASK
+        manifest["environment"].update(task=LAB_REACH_TASK, action_scale=.02)
+        with pytest.raises(ValueError, match="disagrees with its source contract"):
+            verify_artifact_contract(manifest)
     cfg = yaml.safe_load(CONFIG.read_text())
     cfg["robot_state"]["tcp_offset_ee_m"] = [0, 0, .099]
     bad = tmp_path / "bad.yaml"
     bad.write_text(yaml.safe_dump(cfg))
-    with pytest.raises(ValueError, match="virtual TCP"):
+    with pytest.raises(ValueError, match="pad midpoint"):
         hc.load_preview_adapter(bad)
 
 
@@ -87,8 +120,8 @@ def test_start_requires_reviewed_task_workspace_and_rest(rig):
     ctrl.read()
     robot.state = frame(1, angle=0)
     ctrl.read()
-    assert ctrl.arm(policy=LAB_REACH_TASK) == "lab_reach_gripper_not_open"
-    ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(), registers={"gPO": 0})
+    assert ctrl.arm(policy=LAB_REACH_TASK) == "lab_reach_gripper_not_closed"
+    ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(), registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=255))
     ctrl.raw.O_ddP_EE_c[0] = .01
     assert ctrl.arm(policy=LAB_REACH_TASK) == "lab_reach_not_stationary"
     ctrl.raw.O_ddP_EE_c[0] = 0.
@@ -117,26 +150,28 @@ def test_reversal_still_stops_at_target_limit(tmp_path):
 
 
 def test_lab_contract_is_bound_to_physical_layout():
-    from panda_deployment.policy import reach_environment
     palm = [0, -.3826834323650898, .9238795325112867, 0]
-    home = dict(id="ma-cartesian-open-070", ee_base=[.435,-.038,.149], ee_xyzw=[0,0,0,1],
-                tcp=[.435,-.038,.0697755], palm_world_wxyz=palm)
+    home = dict(id="sim-pad-tip70-v3", ee_base=[.435,-.038,.1679745], ee_xyzw=[0,0,0,1],
+                tcp=[.435,-.038,.07486837], palm_world_wxyz=palm)
     control = dict(sim_freq=200, control_freq=8, scale=.02, horizon=200, reference="measured")
-    contract = dict(schema="lab-v3", physical_contract="lab-v3-ma-cartesian-1", task="reach",
-                    layout=dict(home=home, control=control, layouts=dict(reach=dict(radius=.035)),
-                                gripper_mode=dict(reach="fixed_open")),
+    contract = dict(schema="lab-v3", physical_contract="lab-v3-tip70-pad-5", task="reach",
+                    layout=dict(home=home, control=control, layouts=dict(reach=dict(radius=.05)),
+                                gripper_mode=dict(reach="fixed_closed")),
                     home=home["id"], palm_world_wxyz=palm, robot="Panda+Robotiq-2F85",
                     simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
                     reference="measured", action_scale=.02, control_freq=8, sim_freq=200, substeps=25,
-                    horizon=200, normalization="none", policy_tcp="fixed-open", task_tcp="fixed-open",
-                    policy_tcp_parent="robotiq_arg2f_base_link", policy_tcp_offset_m=[0,0,.130324],
+                    horizon=200, normalization="none", policy_tcp="pad-midpoint", task_tcp="pad-midpoint",
+                    policy_tcp_parent="robotiq_arg2f_base_link", policy_tcp_offset_m=None, offset_update="each_decision",
                     dynamic_compensation=False, observation="lab-world-18,previous18,goal3",
-                    frame="world-virtual-xyz,width/0.085,obj1-xyz-xyzw,obj2-xyz-xyzw",
-                    action="normalized-world-delta-masked-gripper-v1", gripper_mode="fixed_open",
-                    action_mask=[1,1,1,0], fixed_action=[0,0,0,-1])
+                    frame="world-pad-xyz,width/0.085,obj1-xyz-xyzw,obj2-xyz-xyzw",
+                    action="normalized-world-delta-masked-gripper-v1", gripper_mode="fixed_closed",
+                    action_mask=[1,1,1,0], fixed_action=[0,0,0,1])
     assert reach_environment(contract)["task"] == LAB_REACH_TASK
-    for change in (dict(action_scale=.1), dict(control_freq=20), dict(schema="lab-v2"),
-                   dict(fixed_action=[0,0,0,1]), dict(policy_tcp_offset_m=[0,0,.099])):
+    for change in (dict(policy_tcp="fixed-open"), dict(task_tcp="fixed-open"),
+                   dict(gripper_mode="fixed_open", fixed_action=[0,0,0,1]),
+                   dict(physical_contract="lab-v3-ma-cartesian-1"), dict(offset_update="fixed"),
+                   dict(action_scale=.1), dict(control_freq=20), dict(schema="lab-v2"),
+                   dict(fixed_action=[0,0,0,-1]), dict(policy_tcp_offset_m=[0,0,.099])):
         with pytest.raises(ValueError):
             reach_environment(dict(contract, **change))
 
@@ -175,3 +210,34 @@ def test_route_free_start_still_checks_pose(rig, dx, angle, change, reason):
     robot.state = frame(1, angle + change, dx)
     ctrl.read()
     assert reason in ctrl.arm(policy=LAB_REACH_TASK)
+
+@pytest.mark.parametrize("change", [
+    {"gPR": 0, "gPO": 3}, {"gGTO": 0}, {"gPO": 229}, {"gOBJ": 0},
+    {"gOBJ": 2}, {"gOBJ": 1}, {"gFLT": 80}, {"gSTA": 1}, {"gACT": 0},
+])
+def test_closed_feedback_requires_fresh_no_contact_endpoint(change):
+    now = time.monotonic_ns()
+    regs = dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=252)
+    sample = dict(host_observed_monotonic_ns=now, registers=regs)
+    assert hc.lab_closed(sample, now)
+    assert not hc.lab_closed(sample, now + hc.ROBOTIQ_MAX_AGE_NS + 1)
+    regs.update(change)
+    assert not hc.lab_closed(sample, now)
+
+
+def test_dynamic_tasks_require_open_feedback_and_correct_wrist(rig):
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS, HAMMER_POLICY
+
+    limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)
+    robot = SimpleNamespace(state=frame(0, angle=0), poll_motion=Mock(return_value=True))
+    ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
+    ctrl.read()
+    robot.state = frame(1, angle=0)
+    ctrl.read()
+    ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
+                               registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=255))
+    for task in ("button", "window_close", "push_cuboid"):
+        assert ctrl.arm(policy=LAB_POLICY_IDS[task]) == "dynamic_start_requires_open_gripper"
+    ctrl.gripper_sample["registers"].update(gPR=0, gPO=0)
+    assert ctrl.arm(policy=HAMMER_POLICY) == "lab_reach_not_at_home"
+    assert ctrl.status == "disarmed"

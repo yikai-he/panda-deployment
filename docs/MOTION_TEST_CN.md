@@ -1,5 +1,7 @@
 # OptiPlex 独立运动测试
 
+**闭合前提**　先核对[闭合夹爪反馈和指垫净空](REAL_DEPLOYMENT_CN.md)。仅在独立确认空载闭合且反馈为 `ready_closed` 后授权。测试与正式 Reach 共用第四维 +1，控制器不自动夹紧。历史张开日志只供对照。
+
 只适用于 Phase 6F 的 lab-v3 Reach。无需 4090、SAC 权重、相机、FoundationPose 或 ROS Reader。正式执行仍需本机 ROS Master、已就绪的 Robotiq、Hardware Controller、现场授权及批准的参数。不要同时运行其他控制器、复位或动作发送端。
 
 [实机部署与环境](REAL_DEPLOYMENT_CN.md) · [回合间复位](CARTESIAN_HOME_CN.md)
@@ -18,7 +20,7 @@
 
 ## 固定运动参数与预检
 
-OptiPlex 单机测试无需限值 JSON、Policy YAML 或 lab.env。控制器从环境读取 PANDA_ROBOT_ADDRESS，沿用现场 ROS 网络和 Robotiq 驱动。控制器与速度测试共用 lab-v3 的 Base 到 World 变换、EE 局部 TCP 偏移 [0, 0, −0.0792245] m、8 Hz 和每轴 20 mm。
+OptiPlex 单机测试无需限值 JSON、Policy YAML 或 lab.env。控制器从环境读取 PANDA_ROBOT_ADDRESS，沿用现场 ROS 网络和 Robotiq 驱动。控制器与速度测试共用 lab-v3 的 Base 到 World 变换、EE 局部 TCP 偏移 [0, 0, −0.07413163] m、8 Hz 和每轴 20 mm。
 
 控制器固定使用 Franky 速度、加速度和 Jerk 因子 (0.05, 0.05, 0.05)。在授权回合内按相邻实测 EE 位置与机器人时间差估算三轴线速度合量。超过 40 mm/s 时记录 `measured_ee_speed_m_s` WARNING，持续超限时每 5 秒提醒，回落到 40 mm/s 或以下记录恢复。超过 60 mm/s 时触发已有停止及停稳确认流程。恰好 60 mm/s 时只告警。单轴规划上限 34 mm/s，三轴理论合速上限约 58.89 mm/s，距停止阈值约 1.11 mm/s。是否触发停止取决于实测合速度。采样监督不能保证瞬时速度或制动距离。
 
@@ -30,7 +32,7 @@ OptiPlex 单机测试无需限值 JSON、Policy YAML 或 lab.env。控制器从�
 /usr/bin/python3 -B scripts/panda_motion_test.py --axis x
 ```
 
-检查返回 2 表示阻塞，1 表示有提示需复核，0 仅表示未发现静态冲突。默认预览不连接设备。正反向测试按 Robot Base 轴依次请求 +2 mm 三次、−2 mm 三次、零平移两次，每步都以最新实测位置为参考。该序列不保证返回 Home，2 mm 也不是实际运动范围上限。零平移仍会进入授权控制流程并请求夹爪张开。
+检查返回 2 表示阻塞，1 表示有提示需复核，0 仅表示未发现静态冲突。默认预览不连接设备。正反向测试按 Robot Base 轴依次请求 +2 mm 三次、−2 mm 三次、零平移两次，每步都以最新实测位置为参考。该序列不保证返回 Home，2 mm 也不是实际运动范围上限。零平移仍会进入授权控制流程，要求夹爪预先闭合。
 
 ## 首步静止检查和拒绝回执
 
@@ -57,7 +59,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 /usr/bin/python3 -B scripts/panda_motion_test.py --zero --execute
 ```
 
-终端三使用独立测试授权入口，固定 Robotiq 寄存器 rSP=255、rFR=5。确认这两个值符合现场要求、只有本次测试发送动作且仍在等待两步授权后执行。等待超时后不要补发授权。授权报文沿用通用任务协议，不校验发送端身份。
+终端三使用独立测试授权入口，授权报文保留 rSP=255、rFR=5。固定闭合 Reach 只监测夹爪反馈，不向驱动发送这些寄存器。确认只有本次测试发送动作且仍在等待两步授权后执行。等待超时后不要补发授权。授权报文沿用通用任务协议，不校验发送端身份。
 
 ```bash
 /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --authorize-motion-test 2

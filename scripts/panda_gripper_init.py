@@ -25,6 +25,8 @@ def inspect(sample):
         return "reset"
     if (r["gACT"], r["gSTA"]) == (1, 1):
         return "activating"
+    if hc.lab_closed(sample, time.monotonic_ns()):
+        return "ready_closed"
     if hc.robotiq_ready(r):
         if r["gGTO"] and r["gOBJ"] != 3:
             return "busy_or_contact"
@@ -56,12 +58,15 @@ def run(ros, input_type, output_type, activate):
                 print(json.dumps(dict(status=status, raw_hex=f"0x{r['gFLT']:02X}",
                                       high=r["gFLT"] >> 4, low=r["gFLT"] & 15, **r)), flush=True)
                 last = r
-            if status == "ready_open":
+            if status == "ready_open" or (not activate and status == "ready_closed"):
                 return 0
             if not activate:
                 return 1
             if sent:
                 if status in ("reset", "activating"):
+                    continue
+                # gSTA may reach 3 before the fingers return to the open endpoint.
+                if status == "active_not_open" and r["gGTO"] == 0 and r["gOBJ"] == 0:
                     continue
                 raise RuntimeError(f"未确认激活并张开 {status}，请核实现场状态")
             if status != "reset":

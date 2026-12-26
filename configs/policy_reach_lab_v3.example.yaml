@@ -1,4 +1,4 @@
-# 放在 configs/local/。模型路径相对于此 YAML。lab-v3 固定张开夹爪。实机须复核 MA 工具坐标和相机标定。
+# 放在 configs/local/。模型路径相对于此 YAML。lab-v3 固定闭合夹爪。实机须复核 MA 工具坐标和相机标定。
 task: panda-reach-lab-v3
 artifact: ../../artifacts/panda-reach-lab-v3
 canonicalize_cube_orientation: false
@@ -33,7 +33,7 @@ robot_state:
   frame: robot_base
   frame_validation_status: unverified
   tcp_reference: ee_proxy
-  tcp_offset_ee_m: [0, 0, -0.0792245]  # MA EE 到模型虚拟 TCP，单位 m，非实测指尖
+  tcp_offset_ee_m: [0, 0, -0.07413163]  # MA EE 到闭合指垫中心的标称估算，单位 m，需现场复核
   max_age_s: 0.2
   max_receive_skew_s: 0.2
 goal:

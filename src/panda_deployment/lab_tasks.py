@@ -1,0 +1,186 @@
+"""lab-v3 deployment contracts. No ROS, SDK or training imports."""
+from pathlib import Path
+
+TASKS = ("reach", "push_cube", "push_cuboid", "button", "window_open", "window_close", "hammer")
+DYNAMIC_TASKS = ("push_cuboid", "button", "window_close", "hammer")
+# Reject mixed controller/sender revisions, especially the previous Hammer Home.
+LAB_POLICY_IDS = {
+    task: "panda-" + task.replace("_", "-") + "-lab-v3" + ("-sim" if task in DYNAMIC_TASKS else "")
+    for task in TASKS
+}
+DYNAMIC_POLICIES = tuple(LAB_POLICY_IDS[t] for t in DYNAMIC_TASKS)
+# World and Base share Z. A -45 degree world yaw left-multiplies the MA EE Home.
+HAMMER_START_XYZW = (0., 0., -.3826834323650898, .9238795325112867)
+OBJECT_TASKS = ("push_cube", "push_cuboid", "button", "window_open", "window_close")
+OBJECT_POLICIES = tuple(LAB_POLICY_IDS[t] for t in OBJECT_TASKS)
+FIXED_POLICIES = tuple(LAB_POLICY_IDS[t] for t in TASKS if t not in DYNAMIC_TASKS)
+HAMMER_POLICY = LAB_POLICY_IDS["hammer"]
+SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")
+STREAM_POLICIES = (*OBJECT_POLICIES, HAMMER_POLICY)
+CONTROL = dict(sim_freq=200, control_freq=8, scale=.020, horizon=200, reference="measured")
+LAB_REACH_RADIUS_M = .05
+CLOSED_Z = .07486837
+CLOSED_OFFSET = (0, 0, CLOSED_Z - .149)
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class GoalStreak:
+    """Count consecutive valid decisions inside the geometric goal."""
+    def __init__(self, required=3):
+        if type(required) is not int or not 1 <= required <= CONTROL["horizon"]:
+            raise ValueError("success_frames must be an integer from 1 to 200")
+        self.required = required
+        self.reset()
+
+    def reset(self):
+        self.count = 0
+
+    def update(self, inside):
+        self.count = self.count + 1 if inside else 0
+        return self.count >= self.required
+
+
+class HorizonMetrics:
+    """Score one valid post-action observation per step. Step zero is the reset state."""
+    def __init__(self):
+        self.last = self.observed = self.successes = 0
+        self.first = self.final = None
+
+    def record(self, step, inside):
+        if inside is None or step <= self.last:
+            return
+        self.observed += 1
+        self.last = step
+        if inside:
+            self.successes += 1
+            if self.first is None:
+                self.first = step
+        if step == CONTROL["horizon"]:
+            self.final = bool(inside)
+
+    def report(self):
+        return dict(episode_success=self.first is not None, final_success=self.final,
+                    first_success_step=self.first, success_steps=self.successes,
+                    observed_steps=self.observed, evaluation_complete=self.final is not None,
+                    success_ratio=self.successes / self.observed if self.observed else None,
+                    horizon=CONTROL["horizon"])
+
+
+def mode(task):
+    if task not in TASKS:
+        raise ValueError(f"Unknown lab-v3 task: {task}")
+    return "policy_controlled" if task in DYNAMIC_TASKS else "fixed_closed"
+
+
+def home_tcp(task):
+    return [.435, -.038, .08875 if mode(task) == "policy_controlled" else CLOSED_Z]
+
+
+def load_task(task, root=ROOT):
+    """Only model paths and site measurements may override the task contract."""
+    import yaml
+
+    expected_mode = mode(task)
+    local = root / "configs/local/tasks" / (task + ".yaml")
+    path = root / "configs/tasks" / local.name
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(cfg, dict) or cfg.get("task") != task or cfg.get("gripper_mode") != expected_mode:
+        raise ValueError(f"{path}: expected {task} / {expected_mode}")
+    fields = {"training_goal", "task", "artifact", "gripper_mode", "observation_targets", "goal", "success"}
+    if task == "reach":
+        fields.update(("goal_world_m", "T_cad_task_object"))
+    targets = cfg.get("observation_targets")
+    if (set(cfg) != fields or not isinstance(targets, list)
+            or len(targets) != (2 if task == "hammer" else 1)
+            or not all(isinstance(s, str) and s.strip() for s in
+                       [*targets, cfg["artifact"], cfg["goal"], cfg["success"]])):
+        raise ValueError(f"Invalid task fields in {path}")
+    if local.exists():
+        overrides = yaml.safe_load(local.read_text(encoding="utf-8"))
+        allowed = {"artifact", "goal_world_m", "T_cad_task_object"} if task == "reach" else {"artifact"}
+        if not isinstance(overrides, dict):
+            raise ValueError(f"Invalid task overrides in {local}")
+        for key, value in overrides.items():
+            if key not in cfg or (key not in allowed and value != cfg[key]):
+                raise ValueError(f"{local}: incompatible {key}")
+        cfg.update(overrides)
+        if not isinstance(cfg["artifact"], str) or not cfg["artifact"].strip():
+            raise ValueError(f"{local}: invalid artifact")
+    cfg["artifact"] = str((root / cfg["artifact"]).resolve())
+    return cfg
+
+
+def training_goal(task, layout):
+    """Report simulation geometry in metres, never as hardware movement commands."""
+    if task.startswith("window_"):
+        stroke = layout["estimated"]["window_stroke"]
+        return dict(stroke_m=stroke, endpoint_m=stroke if task == "window_open" else 0)
+    if task == "hammer":
+        return dict(nail_target_m=layout["unconfirmed"]["nail"]["target"])
+    spec = layout["layouts"][task]
+    if task == "button":
+        return dict(activation_depth_m=spec["activation_depth"])
+    if task == "reach":
+        return dict(radius_m=spec["radius"])
+    x, y = spec["direction"]
+    return dict(delta_base_m=[x * spec["distance"], y * spec["distance"], 0], radius_m=spec["radius"])
+
+
+def validate_contract(task, contract):
+    """Check native SAC metadata without loading any weights or unpickling checkpoints."""
+    grip = mode(task)
+    free = grip == "policy_controlled"
+    home_id = "pad-tip70"
+    # Existing deployment artifacts used this ID for the same verified geometry.
+    if task != "push_cube" and isinstance(contract, dict) and contract.get("home") == "sim-pad-tip70-v3":
+        home_id = "sim-pad-tip70-v3"
+    expected = dict(
+        schema="lab-v3", physical_contract="lab-v3-tip70-pad-5", task=task, home=home_id,
+        robot="Panda+Robotiq-2F85", simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
+        reference=CONTROL["reference"], action_scale=CONTROL["scale"], control_freq=CONTROL["control_freq"],
+        sim_freq=CONTROL["sim_freq"], substeps=25, horizon=CONTROL["horizon"], normalization="none",
+        policy_tcp="pad-midpoint", task_tcp="pad-midpoint", policy_tcp_parent="robotiq_arg2f_base_link",
+        policy_tcp_offset_m=None, offset_update="each_decision", dynamic_compensation=False,
+        observation="lab-world-18,previous18,goal3",
+        frame="world-pad-xyz,width/0.085,obj1-xyz-xyzw,obj2-xyz-xyzw",
+        action="normalized-world-delta-masked-gripper-v1", gripper_mode=grip,
+        action_mask=[1, 1, 1, int(free)], fixed_action=[0, 0, 0, 1],
+    )
+    if not isinstance(contract, dict):
+        raise ValueError("Expected a lab-v3 contract object")
+    for key, value in expected.items():
+        if key not in contract or contract[key] != value:
+            raise ValueError(f"lab-v3 {task}: expected {key}={value!r}")
+    layout = contract.get("layout")
+    if not isinstance(layout, dict) or layout.get("control") != CONTROL:
+        raise ValueError("Invalid lab-v3 layout or control")
+    home = layout.get("home", {})
+    palm = [0, -.3826834323650898, .9238795325112867, 0]
+    policy_palm = palm
+    if task == "hammer":
+        alignment = layout.get("hammer_alignment")
+        if not isinstance(alignment, dict) or alignment.get("yaw_deg") != -45:
+            raise ValueError("Hammer requires the simulated -45 degree wrist alignment")
+        policy_palm = [0, 0, 1, 0]
+    if (not isinstance(home, dict) or home.get("id") != expected["home"]
+            or home.get("tcp") != home_tcp(task) or home.get("ee_base") != [.435, -.038, .1679745]
+            or home.get("ee_xyzw") != [0, 0, 0, 1] or home.get("palm_world_wxyz") != palm
+            or contract.get("palm_world_wxyz") != policy_palm
+            or not isinstance(layout.get("gripper_mode"), dict) or layout["gripper_mode"].get(task) != grip):
+        raise ValueError(f"Invalid lab-v3 {task} Home or gripper")
+    layouts = layout.get("layouts")
+    key = "window" if task == "window_close" else task
+    if not isinstance(layouts, dict) or not isinstance(layouts.get(key), dict):
+        raise ValueError(f"Missing layout for {task}")
+    if task == "reach" and layouts[key].get("radius") != LAB_REACH_RADIUS_M:
+        raise ValueError("Invalid Reach success radius")
+    return layout["control"]
+
+
+def check_training(cfg, contract):
+    """Match the selected task, including its goal, before using a checkpoint."""
+    task = cfg["task"]
+    control = validate_contract(task, contract)
+    if training_goal(task, contract["layout"]) != cfg["training_goal"]:
+        raise ValueError(f"{task}: training_goal 与模型不一致")
+    return control

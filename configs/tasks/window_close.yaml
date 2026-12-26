@@ -1,0 +1,7 @@
+task: window_close
+artifact: experts/window_close/best.pt
+gripper_mode: policy_controlled
+observation_targets: [window_handle_marker]
+goal: window_closed_endpoint
+success: handle_at_closed_endpoint
+training_goal: {stroke_m: 0.22, endpoint_m: 0}

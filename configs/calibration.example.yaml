@@ -1,0 +1,9 @@
+# 复制到 configs/local/calibration.yaml。T_base_camera 将彩色光学坐标变到 Robot Base，平移单位 m。
+status: uncalibrated
+reference: null  # 填写标定来源和复核记录
+camera_frame: l515_color_optical_frame
+T_base_camera:
+  - [null, null, null, null]
+  - [null, null, null, null]
+  - [null, null, null, null]
+  - [0, 0, 0, 1]

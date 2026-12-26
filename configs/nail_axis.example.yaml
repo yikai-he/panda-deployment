@@ -1,0 +1,10 @@
+# Copy to configs/local/nail_axis.yaml. Measure again if the fixture or camera moves.
+status: uncalibrated
+camera_frame: l515_color_optical_frame
+# Disk frame at zero insertion -> color optical frame. Metres, disk center (not face).
+# Rotation columns = outward normal (+X), local +Y, local +Z from fixture orientation.
+T_camera_disk_zero:
+  - [null, null, null, null]
+  - [null, null, null, null]
+  - [null, null, null, null]
+  - [0, 0, 0, 1]

@@ -15,6 +15,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
+from panda_deployment.policy import LAB_GRIPPER_ACTION
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     LAB_REACH_TASK, ActionPreview, MotionResult, RobotState, decode, encode,
@@ -32,10 +33,10 @@ def request_stop():
 
 
 def pattern(axis, zero):
-    # Base +X -> world +Y, Base +Y -> world -X. Keep the gripper open.
+    # Base +X -> world +Y, Base +Y -> world -X. Require a pre-closed gripper.
     direction = {"x": (0, .1, 0), "y": (-.1, 0, 0), "z": (0, 0, .1)}[axis]
     signs = [0, 0] if zero else [1, 1, 1, -1, -1, -1, 0, 0]
-    return [[*(sign * x for x in direction), -1] for sign in signs]
+    return [[*(sign * x for x in direction), LAB_GRIPPER_ACTION] for sign in signs]
 
 
 # (Base X offset from first measured TCP in mm, number of decisions).
@@ -58,7 +59,8 @@ class SpeedTest:
         return len(self.offsets)
 
     def reference(self, index):
-        return dict(base_x_offset_mm=self.offsets[index])
+        return dict(base_x_offset_mm=self.offsets[index],
+                    tcp_offset_ee_m=self.adapter.tcp_offset_in_ee.tolist())
 
     def action(self, index, measurement):
         import numpy as np
@@ -69,7 +71,7 @@ class SpeedTest:
             self.origin = np.array(tcp)
         goal = self.origin + [self.offsets[index] / 1000, 0, 0]
         delta = self.adapter.world_from_base[:3, :3] @ (goal - tcp)
-        return [*np.clip(delta / self.scale, -1, 1).tolist(), -1]
+        return [*np.clip(delta / self.scale, -1, 1).tolist(), LAB_GRIPPER_ACTION]
 
 
 def analyze(path):
@@ -310,7 +312,7 @@ def main(argv=None):
     mode.add_argument("--analyze", type=Path, help="离线统计已有 JSONL 日志")
     parser.add_argument("--speed-test", type=int, choices=tuple(PROFILES), help="Base X 闭环往返步数")
     parser.add_argument("--axis", choices=("x","y","z"), help="Robot Base 轴")
-    parser.add_argument("--zero", action="store_true", help="仅两个零平移动作，夹爪仍请求张开")
+    parser.add_argument("--zero", action="store_true", help="仅两个零平移动作，要求夹爪已闭合")
     args = parser.parse_args(argv)
     try:
         if args.stop:
@@ -326,7 +328,7 @@ def main(argv=None):
             parser.error("--speed-test 独立使用，不与 --axis 或 --zero 混用")
         actions = SpeedTest(args.speed_test) if args.speed_test else pattern(axis, args.zero)
         print(f"lab-v3 Reach，{control.policy_hz} Hz，每轴满幅 {control.xyz_scale_m*1000:g} mm，"
-              f"Base {axis.upper()}，{len(actions)} 步，理想 {len(actions)/control.policy_hz:g} s，夹爪请求张开")
+              f"Base {axis.upper()}，{len(actions)} 步，理想 {len(actions)/control.policy_hz:g} s，要求夹爪已闭合")
         if args.speed_test:
             print("相对首次实测 TCP 的 Base X 参考 (mm, 步数)", PROFILES[args.speed_test])
             print("每步按实时 TCP 计算动作，Y/Z 纠偏。运动限制由运行中的控制器加载。")

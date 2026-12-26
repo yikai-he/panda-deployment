@@ -1,0 +1,26 @@
+{
+  "lab_task": "hammer",
+  "workspace_min_base_m": [null, null, null],
+  "workspace_max_base_m": [null, null, null],
+  "existing_uniform_torque_threshold_nm": null,
+  "existing_uniform_force_threshold_n": null,
+  "position_limits": {
+    "initial_displacement_limit_m": null,
+    "motion_displacement_limit_m": null,
+    "tracking_error_limit_m": null,
+    "target_error_limit_m": null,
+    "reset_entry_limit_m": null
+  },
+  "approved_dynamics": {
+    "max_speed_m_s": null,
+    "max_acceleration_m_s2": null,
+    "max_jerk_m_s3": null
+  },
+  "measured_ee_speed_limit_m_s": null,
+  "motion_timeout_s": null,
+  "pad_offsets_by_width_m": [[null, null, null, null], [null, null, null, null], [null, null, null, null]],
+  "tcp_workspace_min_base_m": [null, null, null],
+  "tcp_workspace_max_base_m": [null, null, null],
+  "robotiq_max_speed": null,
+  "robotiq_max_force": null
+}

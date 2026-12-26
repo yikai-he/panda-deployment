@@ -18,6 +18,7 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
     HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, ActionPreview, MotionResult, decode, encode,
 )
+from panda_deployment.lab_tasks import LAB_POLICY_IDS, STREAM_POLICIES
 from panda_deployment.task_progress import episode_outcome
 from panda_deployment.robot_state import TOPIC, TOPIC_TYPES, LatestStateWriter, read_snapshot
 
@@ -58,8 +59,14 @@ def run_reader(directory, topic=TOPIC):
             subscriber.unregister()
 
 
-def live_policy_rows(path, *, latest=False):
+def live_policy_rows(path, *, latest=False, preview_only=False):
     """Tail complete rows written after opening, including rows invalidating an observation."""
+    def extract(line):
+        row = json.loads(line)
+        if preview_only and row.get("execution_disabled") is True and row.get("scheduler") == "tracking":
+            return row.get("controller_preview") or {}
+        return row.get("policy") or {}
+
     with path.open("rb") as stream:
         end = stream.seek(0, 2)
         if end:
@@ -77,10 +84,10 @@ def live_policy_rows(path, *, latest=False):
             if partial:
                 partial = False  # Ignore a row whose write began before invocation.
                 continue
-            policy = json.loads(line).get("policy") or {}
+            policy = extract(line)
             if policy.get("decision_skipped") is True:
                 policy = None
-            if latest:
+            if latest or (preview_only and policy and policy.get("execution_disabled") is True):
                 # Consume the latest complete row at this decision tick, including invalidation rows.
                 while True:
                     start = stream.tell()
@@ -88,7 +95,7 @@ def live_policy_rows(path, *, latest=False):
                     if not newer.endswith(b"\n"):
                         stream.seek(start)
                         break
-                    next_policy = json.loads(newer).get("policy") or {}
+                    next_policy = extract(newer)
                     if next_policy.get("decision_skipped") is not True:
                         policy = next_policy
             yield policy
@@ -102,12 +109,17 @@ def valid_policy(policy, max_age_ns=ACTION_PREVIEW_TTL_NS):
 
 def wait_for_policy_action(path, ros, *, require_armed=False):
     deadline = time.monotonic() + 10
-    with_policy = live_policy_rows(path)
+    with_policy = live_policy_rows(path, preview_only=not require_armed)
     try:
         while time.monotonic() < deadline and not ros.is_shutdown():
             policy = next(with_policy)
             if policy is None:
                 time.sleep(0.01)
+            elif not require_armed and policy.get("execution_disabled") is True:
+                stamp = policy.get("sample_ns")
+                if (type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= 200_000_000
+                        and (policy.get("robot_state") or {}).get("controller_status") == "disarmed"):
+                    return policy
             elif valid_policy(policy) and (not require_armed or
                                           (policy.get("robot_state") or {}).get("controller_status") == "armed"):
                 return policy
@@ -171,7 +183,18 @@ def wait_for_action_receipt(ros, replies, request):
     raise RuntimeError("no XYZ submission receipt received" if request.execute_xyz else "no action preview result received")
 
 
-def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, initial):
+def fresh_task_decision(policy, now):
+    if not policy or policy.get("finish") is not None or policy.get("observation_valid") is not True:
+        return False
+    if policy.get("task") not in LAB_POLICY_IDS.values():
+        return valid_policy(policy, max_age_ns=PERIOD_NS * 5)
+    sample, ready = policy.get("sample_ns"), policy.get("action_ready_monotonic_ns")
+    return (policy.get("execution_mode") == "inference_only" and policy.get("source") in ("native_sac", "bc")
+            and type(sample) is int and type(ready) is int and sample <= ready <= now
+            and now - sample <= 200_000_000 and policy.get("action_valid") is True)
+
+
+def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, initial, *, rows=None, record=None):
     """Stream distinct live decisions and return the single terminal task result."""
     snapshot = initial["controller_state"]
     session = snapshot["session_id"]
@@ -182,7 +205,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
     draining = False
     deadline = time.monotonic() + 10
     next_read_ns = 0
-    rows = live_policy_rows(live_log, latest=True)
+    if rows is None:
+        rows = live_policy_rows(live_log, latest=True)
     while time.monotonic() < deadline and not ros.is_shutdown():
         while replies:
             try:
@@ -196,6 +220,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                     or (reply["accepted"] and (type(reply.get("task_steps_remaining")) is not int
                                                or reply["task_steps_remaining"] < 0))):
                 continue
+            if record:
+                record("receipt", reply)
             print(json.dumps(reply), flush=True)
             if reply["accepted"]:
                 last_reply = reply
@@ -216,14 +242,14 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                 receipt = last_reply if last_reply and last_reply["state_sequence"] == result.command_sequence else {}
                 return {**receipt, "motion_result": asdict(result),
                         "episode_outcome": episode_outcome(result.status, result.reason),
-                        "task_success": None}
+                        "task_success": True if result.status == "stopped" and result.reason == "task_success" else None}
         if any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
             raise RuntimeError("ROS disconnected during SAC task")
         now = time.monotonic_ns()
         if not draining and now >= next_read_ns:
             next_read_ns = now + PERIOD_NS
             policy = next(rows)
-            if policy and valid_policy(policy, max_age_ns=PERIOD_NS * 5) and policy.get("observation_valid") is True:
+            if fresh_task_decision(policy, time.monotonic_ns()):
                 state = fresh_controller_snapshot(directory, "armed", "moving")
                 if state is not None:
                     observed = policy.get("robot_state") or {}
@@ -232,17 +258,24 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                             and observed.get("reader_session_id") == initial["session_id"] == state["session_id"]
                             and observed.get("controller_session_id") == session == state["controller_state"]["session_id"]
                             and type(sequence) is int and last_sequence < sequence <= state["controller_state"]["sequence"]):
-                        request = ActionPreview(session, sequence, uuid.uuid4().hex, policy["action"],
+                        request = ActionPreview(session, sequence, uuid.uuid4().hex,
+                                                policy["action"],
                                                 execute_xyz=True, task=True,
+                                                pad_calibration_id=policy.get("pad_calibration_id"),
+                                                tcp_offset_ee_m=policy.get("tcp_offset_ee_m") if policy.get("task") in STREAM_POLICIES else None,
                                                 policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))
                         sent[sequence] = request.request_id
                         pub.publish(encode(request))
+                        if record:
+                            record("sent", dict(session_id=session, state_sequence=sequence,
+                                                request_id=request.request_id, task=policy.get("task"),
+                                                action=request.action, sample_ns=policy.get("sample_ns")))
                         last_sequence = sequence
         time.sleep(0.01)
     raise RuntimeError("no fresh SAC actions or terminal task result received within 10 s")
 
 
-def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False):
+def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False, record=None):
     if execute_xyz and live_log is None:
         raise ValueError("XYZ execution requires a fresh live Policy action")
     replies, results = deque(maxlen=8), deque(maxlen=8)
@@ -262,6 +295,9 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
             time.sleep(0.01)
         status = "armed" if execute_xyz else "disarmed"
         if execute_xyz:
+            if task:
+                rows = live_policy_rows(live_log, latest=True)
+                next(rows)  # Seek to EOF before authorization, including a possible first-frame success.
             print("Waiting for one local Policy authorization on the control computer", file=sys.stderr, flush=True)
             deadline = time.monotonic() + 10
             while True:
@@ -272,7 +308,7 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
                     raise RuntimeError("no fresh armed state received within 10 s")
                 time.sleep(0.01)
             if task:
-                return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready)
+                return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready, rows=rows, record=record)
         policy = wait_for_policy_action(live_log, ros, require_armed=execute_xyz) if live_log is not None else None
         snapshot = fresh_controller_snapshot(directory, status)
         if snapshot is None:
@@ -314,7 +350,7 @@ def main(argv=None):
     mode.add_argument("--inspect", action="store_true", help="print the latest IPC snapshot without ROS")
     mode.add_argument("--preview-action", type=float, nargs=4, metavar=("X", "Y", "Z", "GRIPPER"),
                       help="send four normalized values for a single preview")
-    mode.add_argument("--preview-log", type=Path, help="send the next valid inference-only action from live_results.jsonl")
+    mode.add_argument("--preview-log", type=Path, help="preview a fresh live_results.jsonl action or async Lab-v3 frames.jsonl candidate")
     mode.add_argument("--execute-xyz-log", type=Path, help="submit the next live Policy action after local XYZ authorization")
     mode.add_argument("--execute-task-log", type=Path, help="run the locally authorized bounded 4D task")
     args = parser.parse_args(argv)
@@ -331,14 +367,22 @@ def main(argv=None):
             rospy.init_node("panda_action_preview", argv=[sys.argv[0]], anonymous=True,
                             disable_rosout=True, disable_rostime=True)
             execute_xyz = args.execute_xyz_log is not None or args.execute_task_log is not None
-            result = send_action_preview(rospy, String, args.state_dir, action=args.preview_action,
-                                         live_log=args.preview_log or args.execute_xyz_log or args.execute_task_log,
-                                         execute_xyz=execute_xyz, task=args.execute_task_log is not None)
+
+            def send(record=None):
+                return send_action_preview(rospy, String, args.state_dir, action=args.preview_action,
+                                           live_log=args.preview_log or args.execute_xyz_log or args.execute_task_log,
+                                           execute_xyz=execute_xyz, task=args.execute_task_log is not None, record=record)
+
+            if args.execute_task_log:
+                from panda_deployment.experiment_log import log_execution
+                result = log_execution(args.execute_task_log, send)
+            else:
+                result = send()
             print(json.dumps(result, indent=2))
             if execute_xyz:
                 motion = result.get("motion_result", {})
                 if args.execute_task_log is not None:
-                    return int(episode_outcome(motion.get("status"), motion.get("reason")) != "horizon")
+                    return int(result.get("episode_outcome") not in ("horizon", "success"))
                 return int(motion.get("status") != "completed")
             return int(not result["preview_accepted"])
         else:

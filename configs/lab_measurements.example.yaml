@@ -1,0 +1,31 @@
+# All XYZ positions in metres. Delete sections you are not measuring.
+l515:
+  reference: null  # measurement date and fixture
+  # Omit fit entirely to check the existing transform with --compare.
+  # Each row is [color optical XYZ, matching Robot Base XYZ].
+  # Use at least three non-collinear pairs spread across the workspace.
+  fit:
+    - [[null, null, null], [null, null, null]]
+    - [[null, null, null], [null, null, null]]
+    - [[null, null, null], [null, null, null]]
+  # Independent pairs for evaluating both the candidate and current extrinsic.
+  check:
+    - [[null, null, null], [null, null, null]]
+nail:
+  # Centers of the visible front face, in the L515 color optical frame.
+  unloaded_face_m: [null, null, null]
+  inserted_face_m: [null, null, null]
+  insertion_m: null  # independently measured travel
+  fixture_up: [null, null, null]  # direction toward the top of the fixture, camera frame
+  half_thickness_m: 0.005
+pads:
+  # One row per opening. Width uses the same convention as ROS gripper_width_m.
+  # T_base_ee maps controller EE coordinates to Robot Base. Both pad centers in Base.
+  - width_m: null
+    T_base_ee: null
+    left_base_m: [null, null, null]
+    right_base_m: [null, null, null]
+  - width_m: null
+    T_base_ee: null
+    left_base_m: [null, null, null]
+    right_base_m: [null, null, null]

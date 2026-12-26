@@ -10,8 +10,11 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
-from .control_protocol import Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
+from .controller import COMMAND_TTL_NS
+from .gripper import gripper_fresh
+from .control_protocol import RobotCommand, encode, Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
 from .franky_motion import (
+    STOP_WAIT_S, check_motion_safety, commanded_pose, landing_tolerance_m, planner_at_rest, planner_start, stationary_issue,
     MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error, translation_budget_m,
 )
 
@@ -312,3 +315,199 @@ class ResetPlan:
             result["reset_workspace_base_m"] = dict(min=self.workspace.bounds.low, max=self.workspace.bounds.high,
                                                     review=self.workspace.review)
         return result
+
+
+def reset_state(controller, commanded, orientation):
+    sample = controller.sample
+    with controller.gripper_lock:
+        gripper = controller.gripper_sample
+    if not gripper_fresh(gripper, time.monotonic_ns()):
+        raise RuntimeError("dynamic reset requires fresh Robotiq feedback")
+    return ResetState(sample.ee_position_base_m, commanded, sample.ee_quaternion_base_xyzw, orientation,
+                      sample.joint_positions_rad, gripper["registers"]["gPO"], sample.host_observed_unix_ns)
+
+
+def read_reset_state(controller, interrupted, publish_state):
+    time.sleep(POLL_S)
+    if interrupted():
+        raise RuntimeError("episode reset interrupted")
+    controller.read()
+    publish_state(controller.state())
+    if controller.sample is None or controller.fault_reason is not None:
+        raise RuntimeError(controller.fault_reason or "no fresh robot measurement during reset")
+
+
+def settled_reset_pose(controller, plan):
+    sample = controller.sample
+    check_motion_safety(sample, controller.raw, controller.limits, active=True)
+    commanded, orientation = planner_start(controller.raw, sample, require_rest=False)
+    if orientation_error(orientation, plan.orientation) > RESET_ORIENTATION_TOLERANCE_RAD:
+        raise RuntimeError("commanded EE orientation differs from the approved reset orientation")
+    if (controller.measurement.cartesian_velocity_base is None or sample.robot_mode != "Idle"
+            or stationary_issue(sample.joint_velocities_rad_s) is not None
+            or not planner_at_rest(controller.raw, sample)):
+        return None
+    return commanded, orientation
+
+
+def wait_for_reset_settling(controller, plan, read, deadline_ns, ready):
+    settled = False
+    while time.monotonic_ns() < deadline_ns:
+        read()
+        pose = settled_reset_pose(controller, plan)
+        if ready() and pose is not None:
+            if settled and time.monotonic_ns() < deadline_ns:
+                return pose
+            settled = True
+        else:
+            settled = False
+    raise RuntimeError("episode reset settling exceeded the motion deadline")
+
+
+def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_idle, restore_gripper, prepared=None):
+    """Run each return waypoint with the existing one-shot supervision."""
+    def read_stopped():
+        read_reset_state(controller, interrupted, publish_state)
+
+    def stationary():
+        read_stopped()
+        pose = settled_reset_pose(controller, plan)
+        if pose is None:
+            raise RuntimeError("robot moved during reset validation or gripper restore")
+        return pose
+
+    task_limits = controller.limits
+    try:
+        controller.limits = plan.limits_for_reset(task_limits)
+        controller.resetting = True
+        controller.sample = None  # Start a new velocity estimate after stopping the policy.
+        deadline = time.monotonic_ns() + int(STOP_WAIT_S * 1e9)
+        commanded, orientation = wait_for_reset_settling(controller, plan, read_stopped, deadline, gripper_idle)
+        dynamic = plan.dynamic is not None
+        targets = plan.targets
+        home = targets[-1]
+        home_tolerance = plan.landing_tolerance_m or landing_tolerance_m(0.0)
+        if dynamic:
+            start = reset_state(controller, commanded, orientation)
+
+            def monitor_validation():
+                stationary()
+                if not gripper_idle():
+                    raise RuntimeError("Robotiq became active during reset validation")
+
+            if prepared is None:
+                targets, _, windows, motion_windows = plan.prepare_dynamic(start, controller.limits, monitor_validation)
+                commanded, orientation = stationary()
+            else:
+                start, (targets, _, windows, motion_windows) = prepared
+            plan.dynamic.check_start(reset_state(controller, commanded, orientation))
+        else:
+            plan.validate(controller.sample.ee_position_base_m, commanded, orientation, controller.limits)
+
+        def verify_window(window, commanded, orientation, *, check_gripper=True):
+            state = reset_state(controller, commanded, orientation)
+            window.check(state)
+            if check_gripper and state.gripper_position != start.gripper_position:
+                raise RuntimeError("Robotiq position changed during the validated return")
+
+        # The local reset grant owns the controller until all segments have settled.
+        controller.status = "disarmed"
+        for index, target in enumerate(targets):
+            actual = controller.sample.ee_position_base_m
+            distance = math.dist(actual, target)
+            tolerance = plan.landing_tolerance_m or landing_tolerance_m(distance)
+            if index == len(targets) - 1:
+                home_tolerance = tolerance
+            if not gripper_idle():
+                raise RuntimeError("Robotiq became active during reset")
+            if dynamic:
+                verify_window(windows[index], commanded, orientation)
+                verify_window(motion_windows[index], commanded, orientation)
+            if max(distance, math.dist(commanded, target)) < MIN_OBSERVED_M:
+                check_translation(actual, commanded, target, controller.limits, allow_zero=True)
+                continue
+            issue = controller.arm()
+            if issue is not None:
+                raise RuntimeError(issue)
+            command = RobotCommand(controller.session_id, controller.sequence, time.time_ns(), COMMAND_TTL_NS,
+                                   target, plan.orientation)
+            receipt = controller.submit(encode(command), interrupted)
+            if not receipt.accepted:
+                raise RuntimeError(receipt.reason)
+
+            def check_pending_waypoint():
+                if not gripper_idle():
+                    raise RuntimeError("Robotiq became active during reset waypoint")
+                if dynamic:
+                    verify_window(motion_windows[index], *commanded_pose(controller.raw))
+                return True
+
+            while controller.status == "moving":
+                read_stopped()
+                check_pending_waypoint()
+                controller.supervise(reset_waypoint=index + 1, reset_landing_tolerance_m=tolerance)
+            if controller.status != "disarmed":
+                raise RuntimeError(controller.fault_reason or "reset waypoint did not complete")
+            commanded, orientation = wait_for_reset_settling(
+                controller, plan, read_stopped, controller.deadline_ns, check_pending_waypoint,
+            )
+
+        def monitor_gripper_restore(submitted):
+            commanded, orientation = stationary()
+            if dynamic:
+                verify_window(windows[-1], commanded, orientation, check_gripper=not submitted)
+            # Fresh feedback must remain within the same accepted home region.
+            if math.dist(controller.sample.ee_position_base_m, home) > home_tolerance:
+                raise RuntimeError("EE drifted from the reset endpoint")
+
+        return restore_gripper(monitor_gripper_restore)
+    except BaseException:
+        if controller.status in ("armed", "moving"):
+            controller.stop(None if interrupted() else "episode_reset_failed")
+        if controller.status != "fault":
+            controller.status = "stopped"
+        raise
+    finally:
+        controller.limits = task_limits
+        controller.resetting = False
+
+
+def prepare_reset_preview(controller, reset_plan, interactive, read, reset_gripper_idle):
+    task_limits = controller.limits
+    try:
+        controller.limits = reset_plan.limits_for_reset(task_limits)
+        return _preview_route(controller, reset_plan, interactive, read, reset_gripper_idle)
+    finally:
+        controller.limits = task_limits
+
+
+def _preview_route(controller, reset_plan, interactive, read, reset_gripper_idle):
+    if interactive:
+        deadline = time.monotonic_ns() + int(STOP_WAIT_S * 1e9)
+        commanded, orientation = wait_for_reset_settling(controller, reset_plan, read, deadline, reset_gripper_idle)
+    else:
+        issue = controller._admission_issue()
+        if issue is None:
+            issue = stationary_issue(controller.sample.joint_velocities_rad_s)
+        if issue is not None:
+            raise ValueError(issue)
+        commanded, orientation = planner_start(controller.raw, controller.sample)
+    if reset_plan.dynamic is None:
+        result = reset_plan.preview(controller.sample.ee_position_base_m, commanded, orientation, controller.limits)
+        if interactive:
+            result.update(mode="fixed", route_validated=False)
+        return result, None
+    if not reset_gripper_idle():
+        raise ValueError("dynamic reset preview requires a stationary Robotiq")
+    snapshot = reset_state(controller, commanded, orientation)
+
+    def monitor():
+        read()
+        if settled_reset_pose(controller, reset_plan) is None or not reset_gripper_idle():
+            raise RuntimeError("robot moved during reset preview")
+
+    route = reset_plan.prepare_dynamic(snapshot, controller.limits, monitor)
+    _, segments, _, _ = route
+    result = reset_plan.preview_segments(segments, reset_plan.orientation)
+    result.update(mode="dynamic", start=asdict(snapshot), route_validated=True)
+    return result, (snapshot, route)

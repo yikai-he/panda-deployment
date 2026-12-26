@@ -44,6 +44,8 @@ class TaskProgress:
 
 def episode_outcome(status, reason):
     """Classify controller termination only. Physical task success needs separate evidence."""
+    if status == "stopped" and reason == "task_success":
+        return "success"
     if status == "stopped" and reason == "task_step_limit":
         return "horizon"
     if status == "stopped" and reason == "stop_requested":

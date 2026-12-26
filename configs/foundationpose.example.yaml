@@ -1,0 +1,5 @@
+# Set the GPU host paths in configs/local/foundationpose.yaml.
+repository: /path/to/FoundationPose
+cpp_build: /path/to/FoundationPose/mycpp/build
+conda_env: metaworld
+weights: null  # Defaults to repository/weights. Verify both models on the GPU host.

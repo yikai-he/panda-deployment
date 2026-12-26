@@ -9,7 +9,8 @@ import pytest
 
 from scripts import panda_motion_test as tool
 from panda_deployment.control_protocol import RobotMeasurement
-from test_controller_replay import Clock, FakeRos
+
+from helpers.hardware import Clock, FakeRos
 
 
 def test_preview_and_local_stop(tmp_path, monkeypatch):
@@ -32,9 +33,9 @@ def test_preview_and_local_stop(tmp_path, monkeypatch):
 @pytest.mark.parametrize("axis,first", [("x",[0,.1,0]), ("y",[-.1,0,0]), ("z",[0,0,.1])])
 def test_pattern(axis, first):
     seq = tool.pattern(axis, False)
-    assert seq[:3] == [first+[-1]]*3
-    assert seq[3:6] == [[-x for x in first]+[-1]]*3
-    assert seq[6:] == tool.pattern(axis, True) == [[0,0,0,-1]]*2
+    assert seq[:3] == [first+[1]]*3
+    assert seq[3:6] == [[-x for x in first]+[1]]*3
+    assert seq[6:] == tool.pattern(axis, True) == [[0,0,0,1]]*2
 
 
 @pytest.mark.parametrize("case", ["normal","zero","64","200","probe","stalled","enter","disconnect","rejected","before_motion","wrong_steps","no_reply","fault"])
@@ -70,9 +71,9 @@ def test_stream(monkeypatch, case):
         req = tool.decode(msg.data)
         assert req.policy_task == tool.LAB_REACH_TASK
         if case in ("probe", "stalled"):
-            assert req.action[0] == 0 and req.action[3] == -1
+            assert req.action[0] == 0 and req.action[3] == 1
         elif case.isdigit():
-            assert req.action == pytest.approx((0, actions.offsets[len(sent)]/20, 0, -1))
+            assert req.action == pytest.approx((0, actions.offsets[len(sent)]/20, 0, 1))
         else:
             assert req.action == tuple(actions[len(sent)])
         sent.append((clock.ns,req.state_sequence))
@@ -146,17 +147,17 @@ def test_feedback_via_deployed_adapter(steps):
     assert len(profile) == steps
     def measured(x, y=-.038, z=.149):
         return RobotMeasurement(10**18, [x, y, z], [0,0,0,1], [0]*7, [0]*7, [0]*6, .08, robot_mode="Idle")
-    assert profile.action(0, measured(.435)) == [0,0,0,-1]
-    assert profile.action(2, measured(.440)) == pytest.approx([0,.25,0,-1])
+    assert profile.action(0, measured(.435)) == [0,0,0,1]
+    assert profile.action(2, measured(.440)) == pytest.approx([0,.25,0,1])
     i = profile.offsets.index(-10)
     m = measured(.445, -.037, .148)
     action = profile.action(i, m)
-    assert action == pytest.approx([.05,-1,.05,-1])
+    assert action == pytest.approx([.05,-1,.05,1])
     candidate = profile.adapter.preview(action, measurement=m, commanded_orientation=(0,0,0,1))
     assert candidate.candidate_ee_target_base_m == pytest.approx((.425,-.038,.149))
     assert not candidate.training_target_clipped
     assert profile.action(i, measured(.447))[1] == -1
-    assert profile.action(steps-1, measured(.430)) == pytest.approx([0,.25,0,-1])
+    assert profile.action(steps-1, measured(.430)) == pytest.approx([0,.25,0,1])
 
 
 def test_analyze(tmp_path, capsys):

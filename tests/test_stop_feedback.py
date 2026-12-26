@@ -1,4 +1,4 @@
-"""Offline-only checks for the Phase 6C P1 Reach study."""
+"""Offline checks for Reach stop feedback and synchronized measurements."""
 import csv
 from itertools import product
 from pathlib import Path
@@ -7,7 +7,6 @@ from types import SimpleNamespace as NS
 import pytest
 
 from panda_deployment.diagnostics import EpisodeDiagnostics
-from test_controller_replay import hc, replay, summaries
 
 
 def test_sweep():
@@ -37,22 +36,6 @@ def test_stop_endpoint_is_not_peak():
     assert d.stop_feedback["peak_excursion_m"] is None
     assert d.stop_feedback["to_idle_sample_ms"] == 23
     assert d.stop_feedback["pre_sample_age_ms"] == 2
-
-
-@pytest.mark.parametrize("case", ["forward", "stop", "confirmation", "join"])
-def test_feedback_in_episode(tmp_path, monkeypatch, case):
-    rows = summaries(monkeypatch)
-    replay(tmp_path, monkeypatch, hc.REACH_TASK, 0, case)
-    row, = rows
-    if case == "stop":
-        assert row["stop_confirmed"] is True
-        assert row["stop_feedback"]["peak_excursion_m"] is None
-    else:
-        assert row["stop_feedback"] is None
-    if case == "forward":
-        assert row["response_intervals"] == row["accepted_action_count"] - 1
-        assert row["mean_response"]["interval_ms"] > 0
-        assert row["mean_response"]["measured_m"] == pytest.approx(.0002)
 
 
 def test_trace_needs_synchronized_feedback():

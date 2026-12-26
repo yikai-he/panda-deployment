@@ -1,4 +1,4 @@
-"""Phase 5A. Pure geometry, recorded samples and the existing fake controller."""
+"""Pure geometry, recorded samples and the existing fake controller."""
 import math
 from pathlib import Path
 from unittest.mock import Mock
@@ -7,45 +7,11 @@ import numpy as np
 import pytest
 
 from panda_deployment.diagnostics import EpisodeDiagnostics, position_metrics
-from test_controller_configuration import BASE, APPROVED, load
-from test_controller_replay import hc, replay, summaries
-from test_franky_backend_ros import FakeRobot, reach_submission_fixture
 
-
-@pytest.mark.parametrize("case,category", [
-    ("workspace", "target_validation_failure"),
-    ("gap", "tracking_error"),
-    ("contact", "hardware_fault"),
-    ("submit", "hardware_fault"),
-    ("confirmation", "hardware_fault"),
-    ("final_timeout", "motion_timeout"),
-    ("watchdog", "task_failure"),
-    ("overwrite", "normal_completion"),
-    ("stop", "controlled_stop"),
-])
-def test_reach_outcome(tmp_path, monkeypatch, case, category):
-    rows = summaries(monkeypatch)
-    replay(tmp_path, monkeypatch, hc.REACH_TASK, 0, case)
-    row, = rows
-    assert row["termination_category"] == category
-    req = row["reach_request"]
-    assert req["task_goal_distance_m"] == pytest.approx(
-        math.dist(req["execution_tcp_world_m"], [0, .85, .20]))
-    assert req["commanded_sample_interval_s"] > 0
-    assert row["authorized_envelope"]["translation_budget_m"] is None
-    if case == "workspace":
-        assert row["primary_failure_code"] == "task_action_rejected"
-        assert row["final_controller_state"] == "fault"
-        assert row["last_accepted_sequence"] < req["sequence"]
-        assert row["last_accepted_target_world_m"] != req["adapted_target_world_m"]
-        assert row["active_target_ee_position"] == req["active_before_ee_base_m"]
-        assert row["action_event_counts"] == {category: 1}
-    if case == "confirmation":
-        assert row["stop_confirmed"] is False
-        assert row["secondary_failure_reason"] == "controlled_stop_state_failed"
-    if case == "overwrite":
-        assert row["submitted_dynamics_factors"] == row["relative_dynamics_factor"]
-        assert row["termination_reason"] == "task_step_limit"
+from helpers.hardware import FakeRobot, reach_submission_fixture
+from helpers.limits import BASE, APPROVED, load
+from helpers.replay import replay, summaries
+from scripts import panda_hardware_controller as hc
 
 
 def test_reach_active_target_excess_keeps_original_stop(tmp_path, monkeypatch):

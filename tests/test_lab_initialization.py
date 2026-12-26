@@ -1,0 +1,187 @@
+"""Pre-authorization checks with synthetic camera and controller timestamps."""
+import json
+from panda_deployment.lab_tasks import DYNAMIC_TASKS
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from helpers.perception import CAL, T, frame, poses, state
+from panda_deployment import lab_async
+from panda_deployment.lab_episode import Decisions
+from panda_deployment.lab_initialization import Initialization, stable_center, TIMEOUT_NS
+from scripts.lab_perception import run_perception
+
+
+def test_stability_rejects_drift_outliers_and_short_windows():
+    stamps = np.arange(30) * 125000000
+    xyz = np.zeros((30, 3))
+    xyz[:3] = 1
+    result = stable_center(xyz, stamps)
+    assert result["inliers"] == 27 and result["position_base_m"] == [0]*3
+    assert stable_center(xyz, stamps // 2) is None
+    xyz[3] = 1
+    assert stable_center(xyz, stamps) is None
+    xyz[:] = 0
+    xyz[:, 0] = np.linspace(0, .005, 30)
+    assert stable_center(xyz, stamps) is None
+    xyz[:, 0] = [.003, -.003]*15
+    assert stable_center(xyz, stamps) is None
+
+
+class Scene:
+    def __init__(self, path, task="push_cube", **settings):
+        path.mkdir(exist_ok=True)
+        self.n = 0
+        self.calls = []
+        self.task = task
+        (path / "site").write_text(json.dumps(CAL))
+        config = dict(task=task, goal_world_m="auto", ipc_directory="ipc",
+                      tcp_offset_ee_m=[0, 0, -.07], table_z_base_m=.1,
+                      closed_marker_base_m=[.1, 0, 2], opening_axis_base=[1, 0, 0])
+        nail = None
+        if task == "reach":
+            del config["tcp_offset_ee_m"]
+        if task == "hammer":
+            nail = SimpleNamespace(camera="camera", zero=T(1))
+        if task in DYNAMIC_TASKS:
+            config.update(tcp_offset_ee_m=None, pad_offsets_by_width_m=[[0,0,0,-.07], [.08,0,0,-.05]])
+        config.update(settings)
+        (path / "ep").write_text(json.dumps(config))
+        policy = SimpleNamespace(task=task, source="bc", task_id=0,
+                                 act=lambda obs: self.calls.append(obs.copy()) or np.zeros(4))
+        d = Decisions(task, path / "ep", path / "site", None, preview=policy, nail=nail, task_stream=True)
+        self.history = lab_async.StateHistory(d.pads)
+        self.latest = lab_async.Latest(d.builder.targets)
+        self.setup = Initialization(d, path)
+        self.clock = lab_async.DecisionClock(d, task_stream=True, setup=self.setup)
+
+    def tick(self, x=0, status="disarmed", epoch=0):
+        self.n += 1
+        stamp = self.n * 125000000
+        self.history.add(dict(state(stamp), status="ok", controller_sequence=self.n,
+                              controller_status=status, task_steps=0, task_start_sequence=0))
+        f = replace(frame(self.n), acquisition_monotonic_ns=stamp, stream_epoch=epoch)
+        tracked = {k: replace(v, T_frame_object=T(x+i)) for i, (k,v) in enumerate(poses(self.task, self.n).items())}
+        self.latest.publish(f, tracked, 1)
+        return self.clock.tick(self.latest.read(), self.history, stamp)
+
+    def hold(self, **kw):
+        for _ in range(31):
+            assert "policy" not in self.tick(**kw)
+        assert not self.calls and self.setup.episode.steps == 0
+
+
+@pytest.mark.parametrize("task,goal", [
+    ("push_cube", [.1,.11,2]), ("push_cuboid", [.3,0,2]), ("reach", [.1,0,.25]),
+    ("button", [.1,0,1.985]), ("window_open", [.32,0,2]), ("window_close", [.1,0,2]),
+    ("hammer", [1.066,0,2])])
+def test_auto_before_authorization(tmp_path, task, goal):
+    scene = Scene(tmp_path, task)
+    scene.hold()
+    data = json.loads((tmp_path / "setup.json").read_text())
+    assert data["setup_valid"] and data["goal_source"] == "auto"
+    assert (tmp_path / "setup.png").stat().st_size
+    np.testing.assert_allclose(data["goal_base_m"], goal)
+
+
+def test_capture_and_reference(tmp_path, monkeypatch):
+    s = Scene(tmp_path, goal_mode="capture")
+    s.hold(x=.2)
+    assert s.setup.phase == "placement" and not (tmp_path / "setup.json").exists()
+    (tmp_path / "initial.ready").touch()
+    s.hold()
+    data = json.loads((tmp_path / "setup.json").read_text())
+    np.testing.assert_allclose(data["goal_world_m"], [0,.46,2])
+    monkeypatch.setattr(lab_async.time, "monotonic_ns", lambda: s.n * 125000000)
+    assert "policy" in s.tick(.001, "armed")
+    assert s.calls[0].shape == (39,)
+    np.testing.assert_allclose(s.calls[0][36:], data["goal_world_m"])
+    ref = Scene(tmp_path / "next", setup_from="../setup.json")
+    ref.hold(x=.002)
+    np.testing.assert_allclose(ref.setup.episode.goal, data["goal_world_m"])
+    with pytest.raises(ValueError, match="5 mm"):
+        Scene(tmp_path / "far", setup_from="../setup.json").hold(x=.007)
+    with pytest.raises(ValueError, match="different task"):
+        Scene(tmp_path / "other", "button", setup_from="../setup.json")
+
+
+def test_abort_or_restart(tmp_path):
+    s = Scene(tmp_path)
+    for _ in range(20):
+        s.tick()
+    s.tick(epoch=1)
+    s.tick(epoch=1)
+    assert len(s.setup.samples) == 1
+    with pytest.raises(TimeoutError):
+        s.clock.tick(None, s.history, TIMEOUT_NS * 2)
+    with pytest.raises(RuntimeError, match="Authorization"):
+        s.tick(status="armed")
+    assert not s.calls and not (tmp_path / "setup.json").exists()
+
+
+def test_fixed_and_scene_change(tmp_path):
+    s = Scene(tmp_path, goal_world_m=[.2,.3,.4])
+    s.hold()
+    np.testing.assert_allclose(s.setup.episode.goal, [.2,.3,.4])
+    with pytest.raises(RuntimeError, match="moved"):
+        s.tick(x=.02, status="armed")
+    assert not s.calls
+
+
+def test_setup_only_rejects_policy(tmp_path):
+    with pytest.raises(ValueError, match="setup-only"):
+        run_perception("reach", episode=tmp_path, output=tmp_path, live=tmp_path,
+                       mock_policy=True, setup_only=True)
+
+
+def test_setup_only_live_threads(tmp_path, monkeypatch):
+    import time
+    from scripts import lab_perception
+    from panda_deployment.policy_state import RosPolicyState
+
+    class Camera:
+        dropped_frames = 0
+        stopped = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def request_stop(self):
+            self.stopped = True
+
+        def __iter__(self):
+            for i in range(300):
+                if self.stopped:
+                    break
+                time.sleep(.025)
+                yield replace(frame(i), acquisition_monotonic_ns=time.monotonic_ns() - 30000000)
+
+    def sample(self, stamp):
+        return dict(state(stamp), status="ok", controller_sequence=stamp,
+                    controller_status="disarmed", task_steps=0), None
+
+    def process(f):
+        return {k: replace(v, T_frame_object=T()) for k, v in poses("push_cube", f.frame_number).items()}
+
+    camera = Camera()
+    monkeypatch.setattr(RosPolicyState, "sample", sample)
+    monkeypatch.setattr(lab_perception, "validate_camera", lambda options: camera)
+    monkeypatch.setattr(lab_perception, "LiveFrameSource", lambda backend, *, no_frame_timeout_s: backend)
+    monkeypatch.setattr(lab_perception.LabPipeline, "build", lambda *args: SimpleNamespace(process_frame=process))
+    (tmp_path / "site").write_text(json.dumps(CAL))
+    (tmp_path / "camera").write_text("live: {camera: {frame_id: camera}}")
+    (tmp_path / "ep").write_text(json.dumps(dict(task="push_cube", goal_world_m="auto",
+                                                 ipc_directory="ipc", tcp_offset_ee_m=[0,0,-.07])))
+    output = tmp_path / "out"
+    assert run_perception("push_cube", live=tmp_path / "camera", episode=tmp_path / "ep",
+                          calibration=tmp_path / "site", output=output, setup_only=True) == 0
+    assert camera.stopped and (output / "setup.json").exists()
+    assert json.loads((output / "episode.json").read_text())["status"] == "setup_complete"
+    assert not (tmp_path / "summary.csv").exists()
+    for line in (output / "frames.jsonl").read_text().splitlines():
+        assert not {"policy", "preview", "action", "observation"}.intersection(json.loads(line))

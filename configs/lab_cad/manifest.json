@@ -1,0 +1,48 @@
+{
+  "tasks_sha256": "37c4eb6b02394593dee75d55417c50474fbd3efed14f99a089333d80bce05f70",
+  "units": "m",
+  "objects": {
+    "cube": {
+      "parts": [
+        "cube"
+      ],
+      "sha256": "36e617da2c1645751e741de1357ed8e1b83ea48679b1bcdbdffba58214deac7b"
+    },
+    "cuboid": {
+      "parts": [
+        "cuboid"
+      ],
+      "sha256": "efdcdc22c9dba1d5d924c362ece8303dd2c31e1a7ba0637c708ba7b00e7fe256"
+    },
+    "button_cap": {
+      "parts": [
+        "cap"
+      ],
+      "sha256": "2f139b5c50330aa8afca4509f52f24dbc81f6f38b84a0451f23dc6993587c118"
+    },
+    "window_handle_marker": {
+      "parts": [
+        "mark"
+      ],
+      "sha256": "ec493148c106dcd47a2c6d15f8060c77912624e91a197daa21ba10d2f824a80e"
+    },
+    "hammer_body": {
+      "parts": [
+        "shaft",
+        "red",
+        "end",
+        "head",
+        "face",
+        "tail0",
+        "tail1"
+      ],
+      "sha256": "e68eb8baf77631dd21934dc4b3fdefce5c99ce6e0d8998f9dc501b6c64dd04bc"
+    },
+    "nail_disk": {
+      "parts": [
+        "disk"
+      ],
+      "sha256": "1be53d4df73606617cc8d0524e56b9f7fc147c9e9c8ef00cd1ac88519e35456f"
+    }
+  }
+}

@@ -10,15 +10,16 @@ import pytest
 import yaml
 
 from panda_deployment import inference
-from panda_deployment.control_protocol import PUSH_TASK, REACH_TASK
+from panda_deployment.control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_TASK
 from panda_deployment.inference import PolicyInputs, PolicySession
-from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
+from panda_deployment.perception.interfaces import TrackingStatus
 from panda_deployment.perception.transforms import rotation_matrix_xyzw, rotation_xyzw
 from panda_deployment.policy import CubePolicy, PARITY_TOLERANCE, sha256_file
 from scripts import replay_perception
 
+from helpers.perception import pair, TEMPLATE
+
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / "configs" / "policy_push_cube_smoke.yaml"
 ARTIFACT = ROOT / "artifacts" / "panda-push-cube-1000448"
 REACH_ARTIFACT = ROOT / "artifacts" / "panda-reach-red-cube-1040384"
 ACTION = np.array([0.125, -0.5, 0.75, -1.0], dtype=np.float32)
@@ -32,7 +33,7 @@ def diagnostic_policy(tmp_path, monkeypatch):
         metadata = {"model_sha256": "mock"}
 
         def __init__(self, _artifact, *, expected_task):
-            assert expected_task in (PUSH_TASK, REACH_TASK)
+            assert expected_task in (PUSH_TASK, REACH_TASK, LAB_REACH_TASK)
 
         def act(self, observation):
             calls.append(observation.copy())
@@ -43,17 +44,6 @@ def diagnostic_policy(tmp_path, monkeypatch):
     path = tmp_path / "policy.yaml"
     path.write_text(yaml.safe_dump(config))
     return SimpleNamespace(path=path, config=config, calls=calls, actor=MockPolicy)
-
-
-def pair(number=1, *, x=0.1, status=TrackingStatus.TRACKED, epoch=0):
-    frame = RGBDFrame(np.zeros((10, 10, 3), np.uint8), np.ones((10, 10), np.float32),
-                      np.eye(3), number, number * 100, "camera_color_optical_frame", stream_epoch=epoch)
-    T = np.eye(4)
-    T[:3, 3] = [x, 0.2, 1.0]
-    valid = status not in {TrackingStatus.DETECTION_FAILED, TrackingStatus.TRACKING_FAILED}
-    pose = ObjectPoseEstimate("red_cube", frame.timestamp_ns, frame.frame_id,
-                              T if valid else None, valid, status, number)
-    return frame, pose
 
 
 def test_observation_geometry_float32_layout_and_history(diagnostic_policy):
@@ -601,3 +591,59 @@ def test_ros_state_real_checkpoint_produces_repeatable_action(tmp_path):
         assert np.isfinite(record["action"]).all() and np.max(np.abs(record["action"])) <= 1
         observation = np.asarray(record["observation"], dtype=np.float32)
         assert record["action"] == session.policy.act(observation).tolist()
+
+
+def test_lab_reach_reports_geometric_success_on_decisions(diagnostic_policy):
+    config = diagnostic_policy.config
+    config["task"] = LAB_REACH_TASK
+    config["robot_state"]["gripper_opening_ratio"] = 0
+    config["goal"]["position_m"] = config["robot_state"]["tcp_m"]
+    config["calibration"]["T_policy_world_base"] = [[0,-1,0,0],[1,0,0,.16],[0,0,1,0],[0,0,0,1]]
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+    assert session.setup_error is None
+    for i, count in enumerate([1, 2, 1, 2, 3]):
+        frame, pose = pair(i, epoch=int(i >= 2))
+        stamp = i * 125_000_000
+        result = session.process(replace(frame, timestamp_ns=stamp), replace(pose, timestamp_ns=stamp))
+        assert result["success_streak"] == count
+        assert result["task_success"] is (count == 3)
+
+
+def test_lab_reach_horizon_and_post_stop_feedback(diagnostic_policy, monkeypatch):
+    from types import SimpleNamespace
+    config = diagnostic_policy.config
+    config["task"] = LAB_REACH_TASK
+    config["robot_state"]["gripper_opening_ratio"] = 0
+    tcp = config["robot_state"]["tcp_m"]
+    config["goal"]["position_m"] = tcp
+    config["calibration"]["T_policy_world_base"] = [[0,-1,0,0],[1,0,0,.16],[0,0,1,0],[0,0,0,1]]
+    diagnostic_policy.path.write_text(yaml.safe_dump(config))
+    session = PolicySession(diagnostic_policy.path, live=False)
+    for i in range(201):
+        frame, pose = pair(i)
+        stamp = i * 125_000_000
+        row = session.process(replace(frame, timestamp_ns=stamp), replace(pose, timestamp_ns=stamp))
+        assert row["action_valid"] is (i < 200)
+    assert row["status"] == "horizon" and row["success_steps"] == 200
+    assert row["first_success_step"] == 1 and row["final_success"]
+    assert len(diagnostic_policy.calls) == 200
+
+    session = PolicySession(diagnostic_policy.path, live=False)
+    session.live = True
+    state = dict(controller_session_id="a", task_start_sequence=3, gripper_opening_ratio=0.,
+                 tcp_world_m=tcp, failure_code=None)
+    session.ros_state = SimpleNamespace(sample=lambda stamp: (state, None))
+    for i, (status, step) in enumerate([("armed", 0), ("moving", 1), ("moving", 1),
+                                        ("moving", 200), ("disarmed", 200), ("disarmed", 200)]):
+        stamp = (i+1) * 125_000_000
+        monkeypatch.setattr(inference.time, "monotonic_ns", lambda: stamp+10)
+        state.update(controller_status=status, task_steps=step, robot_state_receive_monotonic_ns=stamp+1)
+        if step == 200:
+            state["tcp_world_m"] = [tcp[0]+.1, *tcp[1:]]
+        frame, pose = pair(i)
+        row = session.process(replace(frame, acquisition_monotonic_ns=stamp), pose)
+        assert row["failure_code"] is None
+        assert row["action_valid"] is (step < 200)
+    assert row["episode_success"] and row["final_success"] is False
+    assert row["observed_steps"] == 2 and row["success_steps"] == 1

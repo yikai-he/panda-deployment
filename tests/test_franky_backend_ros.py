@@ -15,8 +15,9 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from panda_deployment import controller as motion_controller, gripper
 
-from position_limits import equal_positions
+from helpers.limits import equal_positions
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt,
@@ -33,143 +34,7 @@ from scripts.panda_hardware_controller import (
     send_gripper, send_target,
 )
 
-
-class FakeRobot:
-    def __init__(self):
-        self.x = 0.25
-        self.ms = 0
-        self.target = None
-        self.moves = []
-        self.stops = 0
-        self.controlled_stops = 0
-        self.online_updates = 0
-        self.finish_flags = []
-        self.stream = False
-        self.contact = False
-        self.hold = False
-        self.next_state_error = None
-        self.move_error = None
-        self.finish_error = None
-        self.reflex = False
-        self.finishing_step = 0.00015
-        self.joint_speed = 0.0
-        self.joint_position = 0.0
-        self.commanded_offset = 0.0
-        self.command_velocity = 0.0
-        self.settle_speed = 0.0
-        self.stop_settle_speed = 0.0
-        self.stale_clock = False
-        self.state_threads = set()
-
-    @property
-    def state(self):
-        self.state_threads.add(threading.get_ident())
-        if self.next_state_error is not None:
-            error, self.next_state_error = self.next_state_error, None
-            raise error
-        if not self.stale_clock:
-            self.ms += 50
-        pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, self.x, 0.125, 0.5, 1]
-        commanded = pose.copy()
-        commanded[12] += self.commanded_offset
-        return SimpleNamespace(
-            O_T_EE=pose, O_T_EE_c=commanded, O_dP_EE_c=[self.command_velocity, 0, 0, 0, 0, 0],
-            O_ddP_EE_c=[0] * 6,
-            q=[self.joint_position] + [0] * 6, dq=[0, 0, self.joint_speed, 0, 0, 0, 0],
-            robot_mode=SimpleNamespace(name="Reflex" if self.reflex else "Move" if self.target else "Idle"),
-            time=SimpleNamespace(to_msec=lambda: self.ms), current_errors=[],
-            last_motion_errors=["cartesian_motion_generator_joint_acceleration_discontinuity"] if self.reflex else [],
-            joint_contact=[0] * 7, cartesian_contact=[int(self.contact), 0, 0, 0, 0, 0],
-            joint_collision=[0] * 7, cartesian_collision=[0] * 6,
-        )
-
-    def move(self, motion, *, asynchronous):
-        assert asynchronous
-        if motion == "controlled_stop":
-            self.controlled_stops += 1
-            self.target = None
-            self.joint_speed = self.stop_settle_speed
-            self.command_velocity = 0
-            return
-        if self.target is not None:
-            assert self.stream
-            self.online_updates += 1
-        self.target = motion
-        self.moves.append(motion)
-        if self.move_error is not None:
-            raise self.move_error
-
-    def poll_motion(self):
-        if self.target is None:
-            return True
-        finite_stream = self.stream and self.finish_flags and self.finish_flags[-1]
-        if finite_stream and self.finish_error is not None:
-            self.reflex = True
-            self.target = None
-            raise self.finish_error
-        if self.hold and not finite_stream:
-            return False
-        step = self.finishing_step if finite_stream else 0.00015
-        if abs(self.target[0] - self.x) <= step:
-            self.x, self.target = self.target[0], None
-            self.joint_speed = self.settle_speed
-            if finite_stream:
-                self.command_velocity = self.commanded_offset = 0.0
-            return True
-        self.x += step if self.target[0] > self.x else -step
-        return False
-
-    def stop(self):
-        self.stops += 1
-        self.target = None
-        self.joint_speed = self.stop_settle_speed
-        self.command_velocity = 0.0
-
-    def join_motion(self, *, timeout):
-        return self.target is None
-
-
-class FakeRos:
-    def __init__(self):
-        self.messages = []
-        self.subscribers = {}
-        self.services = {}
-        self.closed = False
-        self.warnings = []
-        self.subscriptions = []
-        self.publishers = []
-
-    def resolve_name(self, name):
-        return name
-
-    def Publisher(self, name, typ, queue_size):
-        self.publishers.append(name)
-        def publish(data):
-            if name in self.subscribers:
-                self.subscribers[name](SimpleNamespace(data=data))
-            self.messages.append((name, data))
-        return SimpleNamespace(
-            publish=publish, get_num_connections=lambda: int(name in self.subscribers), unregister=lambda: None,
-        )
-
-    def Subscriber(self, name, typ, callback, queue_size):
-        self.subscriptions.append(name)
-        self.subscribers[name] = callback
-        return SimpleNamespace(get_num_connections=lambda: int(name in self.publishers),
-                               unregister=lambda: self.subscribers.pop(name))
-
-    def Service(self, name, typ, callback):
-        self.services[name] = callback
-        return SimpleNamespace(shutdown=lambda: self.services.pop(name))
-
-    def on_shutdown(self, callback):
-        self.shutdown = callback
-
-    def is_shutdown(self):
-        return self.closed
-
-    def logwarn(self, message):
-        self.warnings.append(message)
+from helpers.hardware import FakeRobot, FakeRos, reach_submission_fixture
 
 
 def wait(get, timeout=2):
@@ -195,7 +60,7 @@ def matching(ros, topic, predicate):
 def setup(tmp_path, monkeypatch, request):
     param = getattr(request, "param", None)
     if isinstance(param, int):
-        monkeypatch.setattr(hardware, "ARM_WINDOW_NS", param)
+        monkeypatch.setattr(motion_controller, "ARM_WINDOW_NS", param)
     path = tmp_path / "synthetic.json"
     config = {
         "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.02),
@@ -251,6 +116,9 @@ def setup(tmp_path, monkeypatch, request):
                         clearance_z_base_m=0.5)
         ros.reset_config.write_text(json.dumps(data))
         reset_options["reset_plan"] = hardware.ResetPlan.load(ros.reset_config, limits)
+    if param == "hammer-preview":
+        from panda_deployment.action_adapter import ActionAdapter
+        preview_adapter = ActionAdapter.lab_task("hammer", pad_offsets_by_width_m=[[0,0,0,-.08], [.08,0,0,-.06]])
     if param in ("preview", "reach-preview") or execute_xyz:
         config_name = ("policy_reach_cube_ros_smoke.yaml" if param == "reach-preview" or reach_task
                        else "policy_push_cube_ros_smoke.yaml")
@@ -294,8 +162,8 @@ def setup(tmp_path, monkeypatch, request):
     def serve():
         try:
             run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "reach-preview") or execute_xyz,
-                           robotiq_message_type=SimpleNamespace if param == "robotiq" or task_mode else None,
+                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "reach-preview", "hammer-preview") or execute_xyz,
+                           robotiq_message_type=SimpleNamespace if param in ("robotiq", "hammer-preview") or task_mode else None,
                            preview_adapter=preview_adapter, execute_xyz=execute_xyz,
                            robotiq_output_type=SimpleNamespace if task_mode else None, **reset_options)
         except Exception as exc:
@@ -490,11 +358,11 @@ def test_action_preview_rejects_wrong_session_old_state_invalid_action_and_step_
     assert request(session, initial.sequence, [2, 0, 0, 0])["rejection_reason"] == \
         "expected a finite action of shape (4,) within [-1, 1]"
     assert request(session, initial.sequence, [0] * 4)["rejection_reason"] == "duplicate_or_old_preview"
-    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", 0)
+    monkeypatch.setattr(motion_controller, "ACTION_PREVIEW_TTL_NS", 0)
     state = matching(ros, STATE, lambda state: state.valid)
     expired = request(session, state.sequence, [0] * 4)
     assert expired["rejection_reason"] == "expired_or_unknown_preview_state"
-    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
+    monkeypatch.setattr(motion_controller, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
     for _ in range(4):
         state = wait(lambda: matching(ros, STATE, lambda value: value.sequence > state.sequence))
         assert request(session, state.sequence, [0.9, 0, 0, 0])["preview_accepted"]
@@ -616,23 +484,6 @@ def test_reach_submission_uses_latest_tcp_and_preserves_observation_checks(actio
     assert not reply["target_limit_reasons"]
 
 
-def reach_submission_fixture(*, pitch=0.0):
-    config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_reach_cube_ros_smoke.yaml"
-    adapter = hardware.load_preview_adapter(config)
-    associated = hardware.RobotMeasurement(time.time_ns(), (0.42378154, -0.03720713, 0.20778079), (0, 0, 0, 1),
-                                           (0,) * 7, (0,) * 7, (0,) * 6, 0.04)
-    current = replace(associated, timestamp_ns=associated.timestamp_ns + 80_000_000,
-                      ee_position_base_m=(0.42438154, -0.03720713, 0.20838079),
-                      commanded_ee_quaternion_base_xyzw=(0, math.sin(pitch / 2), 0, math.cos(pitch / 2)))
-    c, s = math.cos(pitch), math.sin(pitch)
-    raw = SimpleNamespace(O_T_EE_c=[c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0.4245, -0.0373, 0.2085, 1])
-    controller = SimpleNamespace(session_id="test-controller", status="disarmed", measurement=current, raw=raw,
-                                 submitted_target_ee_base_m=None,
-                                 submit=Mock(return_value=SimpleNamespace(accepted=True, reason=None,
-                                             motion_completion="not_reported", tracking_error_m=0.005)))
-    return adapter, controller, associated
-
-
 @pytest.mark.parametrize("pending", [False, True])
 def test_reach_zero_xyz_targets_measured_tcp_even_with_pending_motion(pending):
     adapter, controller, associated = reach_submission_fixture()
@@ -703,10 +554,10 @@ def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup
     xyz_access("--authorize-xyz")
     fresh = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "armed"))
     request = ActionPreview(fresh.session_id, fresh.sequence, uuid.uuid4().hex, [0, 0.4, 0, 1], execute_xyz=True)
-    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", 0)
+    monkeypatch.setattr(motion_controller, "ACTION_PREVIEW_TTL_NS", 0)
     assert publish_action_request(ros, request)["rejection_reason"] == "expired_or_unknown_xyz_state"
     assert not robot.moves
-    monkeypatch.setattr(hardware, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
+    monkeypatch.setattr(motion_controller, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
     robot.hold = True
     request = replace(request, request_id=uuid.uuid4().hex)
     assert publish_action_request(ros, request)["accepted"]
@@ -821,7 +672,7 @@ def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch,
         robot.joint_speed = 0.006
         robot.command_velocity = 1e-5
         if end == "unconfirmed_stop":
-            monkeypatch.setattr(hardware, "STOP_WAIT_S", 0.4)
+            monkeypatch.setattr(motion_controller, "STOP_WAIT_S", 0.4)
             allow_idle = threading.Event()
             read_state = FakeRobot.state.fget
 
@@ -1009,6 +860,7 @@ def gripper_bus(monkeypatch):
 
     clock = SimpleNamespace(monotonic_ns=lambda: bus.now_ns, monotonic=lambda: bus.now_ns / 1e9, sleep=sleep)
     monkeypatch.setattr(hardware, "time", clock)
+    monkeypatch.setattr(gripper, "time", clock)
     monkeypatch.setattr(franky_readonly, "time", clock)
     return bus
 
@@ -1252,7 +1104,7 @@ def test_manual_gripper_reports_unconfirmed_motion_without_retry(gripper_bus, fe
 def test_manual_gripper_requires_encoder_agreement_even_when_echoed(gripper_bus, monkeypatch):
     bus = gripper_bus
     bus.after = [dict(bus.initial, gPR=50, gPO=39)]
-    monkeypatch.setattr(hardware, "ROBOTIQ_MOVE_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(gripper, "ROBOTIQ_MOVE_TIMEOUT_S", 0.1)
     with pytest.raises(RuntimeError, match="unconfirmed.*gPO=39"):
         send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 50, 20, 5)
     assert bus.publisher.publish.call_count == 1
@@ -1610,3 +1462,42 @@ def test_lab_reach_without_site_files(monkeypatch):
     connect.assert_not_called()
     assert hardware.main(policy) == 0
     connect.assert_called_once_with(limits, "mock-address")
+
+@pytest.mark.parametrize("setup", ["hammer-preview"], indirect=True)
+def test_hammer_preview_through_reader_and_state_only_controller(setup, tmp_path, monkeypatch):
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS
+
+    ros, robot, _ = setup
+    log = tmp_path / "frames.jsonl"
+    log.touch()
+    with LatestStateWriter(tmp_path, topic=STATE) as writer:
+        sub = ros.Subscriber(STATE, str, lambda msg: writer.receive(msg.data), queue_size=1)
+        original = ros_state_reader.live_policy_rows
+
+        def stream(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            assert next(rows) is None
+            ros.subscribers[ROBOTIQ_INPUT](SimpleNamespace(gACT=1, gGTO=1, gSTA=3, gOBJ=3,
+                                                          gFLT=0, gPR=116, gPO=116, gCU=0))
+            wait(lambda: matching(ros, STATE, lambda state: state.measurement.gripper_width_m == .04))
+            snapshot = read_snapshot(tmp_path)
+            ctrl = snapshot["controller_state"]
+            state = dict(reader_session_id=snapshot["session_id"], controller_status="disarmed",
+                         controller_session_id=ctrl["session_id"], controller_sequence=ctrl["sequence"], status="ok")
+            candidate = dict(execution_disabled=True, task=LAB_POLICY_IDS["hammer"], robot_state=state,
+                             action=[.1, 0, 0, -.5], sample_ns=time.monotonic_ns())
+            log.write_text(json.dumps(dict(execution_disabled=True, scheduler="tracking",
+                                           controller_preview=candidate)) + "\n")
+            return rows
+
+        monkeypatch.setattr(ros_state_reader, "live_policy_rows", stream)
+        try:
+            wait(lambda: read_snapshot(tmp_path)["controller_state"])
+            result = send_action_preview(ros, str, tmp_path, live_log=log)
+            assert result["preview_accepted"] and result["execution_disabled"], result
+            assert result["candidate_robotiq_rpr"] == 64
+            assert result["candidate_ee_target_base_m"] == pytest.approx([.25, .123, .5])
+        finally:
+            sub.unregister()
+    assert not ros.services and not robot.moves and not robot.stops
+    assert ROBOTIQ_OUTPUT not in ros.publishers

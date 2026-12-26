@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .lab_tasks import CLOSED_OFFSET, CONTROL, LAB_POLICY_IDS, validate_contract
 from .control_protocol import POLICY_HZ, PUSH_TASK, REACH_TASK, LAB_REACH_TASK, REACH_TASKS
 
 TASK = PUSH_TASK
@@ -43,7 +44,7 @@ class TaskControl:
 
 _TASK_CONTROLS = {
     PUSH_TASK: TaskControl(POLICY_HZ, NATIVE_CONTRACT["action"]["xyz_scale_m"], "previous_target"),
-    LAB_REACH_TASK: TaskControl(8, 0.020, "measured"),
+    **dict.fromkeys(LAB_POLICY_IDS.values(), TaskControl(CONTROL["control_freq"], CONTROL["scale"], CONTROL["reference"])),
     REACH_TASK: TaskControl(8, 0.1, "measured"),
 }
 
@@ -55,7 +56,9 @@ def task_control(task: str) -> TaskControl:
 
 
 LAB_WORLD_FROM_BASE = ((0, -1, 0, 0), (1, 0, 0, .16), (0, 0, 1, 0), (0, 0, 0, 1))
-LAB_TCP_OFFSET_EE_M = (0, 0, -.0792245)
+# Nominal closed pad midpoint at MA Home. Verify on site before use.
+LAB_TCP_OFFSET_EE_M = CLOSED_OFFSET
+LAB_GRIPPER_ACTION = 1.0
 
 
 def check_lab_reach_frames(config):
@@ -67,7 +70,7 @@ def check_lab_reach_frames(config):
     if state["source"] == "ros1":
         offset = np.asarray(state.get("tcp_offset_ee_m"), dtype=float)
         if offset.shape != (3,) or not np.allclose(offset, LAB_TCP_OFFSET_EE_M, atol=1e-8, rtol=0):
-            raise ValueError("lab-v3 requires the MA virtual TCP in EE coordinates")
+            raise ValueError("lab-v3 requires the closed pad midpoint offset in EE coordinates")
     if config.get("canonicalize_cube_orientation", False) is not False:
         raise ValueError("lab-v3 preserves cube orientation")
 
@@ -90,35 +93,10 @@ def verify_native_contract(contract: dict, environment: dict) -> None:
 def reach_environment(contract: dict) -> dict:
     if isinstance(contract, dict) and contract.get("schema") == "lab-v3":
         control = task_control(LAB_REACH_TASK)
-        expected = dict(
-            physical_contract="lab-v3-ma-cartesian-1", task="reach", home="ma-cartesian-open-070",
-            robot="Panda+Robotiq-2F85", simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
-            reference=control.reference, action_scale=control.xyz_scale_m, control_freq=control.policy_hz,
-            sim_freq=200, substeps=25, horizon=200, normalization="none",
-            policy_tcp="fixed-open", task_tcp="fixed-open", policy_tcp_parent="robotiq_arg2f_base_link",
-            policy_tcp_offset_m=[0, 0, .130324], dynamic_compensation=False,
-            observation="lab-world-18,previous18,goal3",
-            frame="world-virtual-xyz,width/0.085,obj1-xyz-xyzw,obj2-xyz-xyzw",
-            action="normalized-world-delta-masked-gripper-v1", gripper_mode="fixed_open",
-            action_mask=[1, 1, 1, 0], fixed_action=[0, 0, 0, -1],
-        )
-        layout = contract.get("layout")
-        if not isinstance(layout, dict):
-            raise ValueError("missing lab-v3 Reach layout")
-        if (any(contract.get(key) != value for key, value in expected.items())
-                or layout["control"] != dict(sim_freq=200, control_freq=8, scale=.02, horizon=200, reference="measured")
-                or layout["home"]["tcp"] != [.435, -.038, .0697755]
-                or layout["home"]["id"] != expected["home"]
-                or layout["home"]["ee_base"] != [.435, -.038, .149]
-                or layout["home"]["ee_xyzw"] != [0, 0, 0, 1]
-                or contract["palm_world_wxyz"] != [0, -.3826834323650898, .9238795325112867, 0]
-                or layout["home"]["palm_world_wxyz"] != contract["palm_world_wxyz"]
-                or layout["layouts"]["reach"]["radius"] != .035
-                or layout["gripper_mode"]["reach"] != "fixed_open"):
-            raise ValueError("unsupported lab-v3 Reach contract")
+        native = validate_contract("reach", contract)
         return dict(task=LAB_REACH_TASK, backend="maniskill-physx", home=contract["home"],
                     reference=control.reference, action_scale=control.xyz_scale_m,
-                    control_freq=control.policy_hz, sim_freq=200, horizon=200)
+                    control_freq=control.policy_hz, sim_freq=native["sim_freq"], horizon=native["horizon"])
     control = task_control(REACH_TASK)
     expected = {
         "schema": 1, "robot": "Franka Panda", "gripper": "Robotiq 2F-85",
@@ -189,7 +167,7 @@ def evaluate_mean(torch, layers: list, observation: np.ndarray, task=None) -> np
         value = torch.nn.functional.linear(value, *layers[-1])
         action = checked_action(torch.tanh(value).numpy())
         if task == LAB_REACH_TASK:
-            action[3] = -1.0  # Native lab-v3 Actor.execute masks the fourth output.
+            action[3] = LAB_GRIPPER_ACTION  # Native lab-v3 Actor.execute masks the fourth output.
         return action
 
 

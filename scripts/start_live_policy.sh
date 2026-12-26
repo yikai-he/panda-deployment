@@ -174,9 +174,16 @@ try:
         if camera == "l515" and inputs.camera_frame != camera_config["frame_id"]:
             raise ValueError("L515_POLICY_CFG must use the L515 optical frame l515_color_optical_frame")
         artifact = (selected.parent / Path(policy["artifact"]).expanduser()).resolve()
-        for name in ("manifest.json", "model.npz", "parity.npz"):
-            if not (artifact / name).is_file():
-                raise FileNotFoundError(f"Policy asset not found: {artifact / name}")
+        if artifact.is_file():
+            from panda_deployment.control_protocol import LAB_REACH_TASK
+            from panda_deployment.lab_policy import LabPolicy
+            if policy["task"] != LAB_REACH_TASK or inputs.calibration_status != "calibrated":
+                raise ValueError("Live checkpoints require calibrated Lab-v3 Reach")
+            LabPolicy("reach", checkpoint=artifact)
+        else:
+            for name in ("manifest.json", "model.npz", "parity.npz"):
+                if not (artifact / name).is_file():
+                    raise FileNotFoundError(f"Policy asset not found: {artifact / name}")
         policy["artifact"] = str(artifact)
         if mode == "ros":
             state = policy["robot_state"]

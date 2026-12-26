@@ -23,6 +23,9 @@ def metrics(path):
     end = result[0]["data"]
     require(end["status"] == "stopped" and end["reason"] == "task_step_limit"
             and end["command_sequence"] == rec[-1]["data"]["command_sequence"], "未正常完成末步")
+    # Historical trials used fixed-open. Never mix modes within a run.
+    gripper = req[0]["data"]["action"][3]
+    require(gripper in (-1, 1), "夹爪动作无效")
     offsets = [0]*2 + [10]*15 + [-10]*30 + [0]*17
     require(len({r["data"]["request_id"] for r in req}) == 64, "请求 ID 重复")
     for i, (request, receipt, reference) in enumerate(zip(req, rec, ref)):
@@ -33,7 +36,7 @@ def metrics(path):
                 and request["monotonic_ns"] <= receipt["monotonic_ns"]
                 and a["policy_task"] == "panda-reach-lab-v3" and b["policy_hz"] == 8
                 and b["accepted"] and b["arm_submitted"] and b["task_steps_remaining"] == 63-i
-                and not b["target_rate_limited"] and a["action"][3] == -1
+                and not b["target_rate_limited"] and a["action"][3] == gripper
                 and np.allclose(np.array(a["action"][:3])*.02, b["requested_xyz_m"], rtol=0, atol=1e-8),
                 f"第 {i+1} 步不匹配")
     start = req[0]["monotonic_ns"]
@@ -47,9 +50,14 @@ def metrics(path):
     require(np.all(np.diff(t)>0) and np.all(np.diff(rt)>0) and np.all(dt>0), "时间戳未递增")
     v = np.array([s["cartesian_velocity_base"][:3] for s in states])*1000
     speeds = np.linalg.norm(v, axis=1)
-    # Virtual TCP = measured EE + R * [0,0,-0.0792245]. World Y = Base X + 0.16 m.
+    # Logs predating the pad-midpoint migration had a fixed MA model offset.
+    offset = ref[0]["data"].get("tcp_offset_ee_m")
+    require(all(r["data"].get("tcp_offset_ee_m") == offset for r in ref), "TCP 偏移不一致")
+    if offset is None:
+        offset = [0, 0, -0.0792245]
+    require(len(offset) == 3 and offset[:2] == [0, 0], "仅支持轴向 TCP 偏移")
     x,y,z,w = np.array([s["ee_quaternion_base_xyzw"] for s in states]).T
-    tcp = np.array([s["ee_position_base_m"][0] for s in states])-2*.0792245*(x*z+w*y)
+    tcp = np.array([s["ee_position_base_m"][0] for s in states]) + 2*offset[2]*(x*z+w*y)
     origin = rec[0]["data"]["observation_tcp_world_m"][1]-.16
     middle = (t >= rt[17]) & (t < rt[47]) & (np.abs(tcp-origin) <= .005)
     tracking = np.array([r["data"]["measured_to_commanded_ee_m"] for r in rec])*1000

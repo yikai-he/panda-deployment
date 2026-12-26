@@ -1,0 +1,214 @@
+"""Disarmed Lab-v3 setup. All geometric estimates are in metres in Robot Base."""
+from collections import deque
+import json
+import select
+import sys
+
+import numpy as np
+
+from .experiment_log import write_json
+from .perception.task_observation import vector3
+from .perception.transforms import invert, transform_point
+
+SAMPLES = 30
+MIN_SPAN_NS = 2_000_000_000
+TIMEOUT_NS = 15_000_000_000
+MAX_STD = np.array([.002, .002, .003])
+MAX_DRIFT = .002
+REPEAT_TOLERANCE = .005
+
+
+def stable_center(points, stamps):
+    """Use one joint inlier mask for all coordinates of a tracked object."""
+    xyz = np.asarray(points, float)
+    if len(xyz) != SAMPLES or not np.isfinite(xyz).all():
+        return None
+    deviations = np.abs(xyz - np.median(xyz, axis=0))
+    sigma = 1.4826 * np.median(deviations, axis=0)
+    mask = (deviations <= np.maximum(3.5 * sigma, .001)).all(axis=1)
+    if mask.sum() < .9 * SAMPLES or not mask[-2:].all():
+        return None
+    valid = xyz[mask]
+    times = np.asarray(stamps)[mask]
+    if times[-1] - times[0] < MIN_SPAN_NS:
+        return None
+    std = valid.std(axis=0)
+    first, last = np.array_split(valid, 2)
+    drift = np.linalg.norm(first.mean(axis=0) - last.mean(axis=0))
+    if (std > MAX_STD).any() or drift > MAX_DRIFT:
+        return None
+    return dict(position_base_m=valid.mean(axis=0).tolist(), std_mm=(std * 1000).tolist(),
+                inliers=len(valid), samples=SAMPLES, drift_mm=float(drift * 1000),
+                span_s=float(times[-1] - times[0]) / 1e9)
+
+
+def geometry(builder, nail=None):
+    return dict(camera=builder.camera, nail_zero_camera=None if nail is None else nail.zero.tolist(), T_world_camera=builder.world_camera.tolist(),
+                offsets={k: v.tolist() for k, v in builder.offsets.items()})
+
+
+def load_reference(path, builder, nail=None):
+    ref = json.loads(path.read_text())
+    if (ref.get("setup_valid") is not True or ref.get("task") != builder.task
+            or ref.get("geometry") != geometry(builder, nail)
+            or set(ref.get("initial", {})) != set(builder.targets)):
+        raise ValueError("Reference setup has a different task, camera or calibration")
+    world = transform_point(builder.world_base, ref["goal_base_m"])
+    if not np.allclose(world, vector3(ref["goal_world_m"]), atol=1e-7, rtol=0):
+        raise ValueError("Inconsistent reference goal coordinates")
+    for item in ref["initial"].values():
+        vector3(item["position_base_m"])
+    return ref
+
+
+def overlay(path, frame, base_camera, positions):
+    """Save an RGB preview without needing a display on the GPU host."""
+    import cv2
+    image = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR)
+    camera_base = invert(base_camera)
+    for i, (name, xyz) in enumerate(positions.items()):
+        color = (0, 255, 0) if name == "goal" else (0, 180, 255)
+        x, y, z = frame.K @ transform_point(camera_base, xyz)
+        visible = z > 0 and 0 <= x/z < image.shape[1] and 0 <= y/z < image.shape[0]
+        if visible:
+            cv2.drawMarker(image, (int(x/z), int(y/z)), color, cv2.MARKER_CROSS, 22, 2)
+        label = name + " mm: " + " ".join(f"{v*1000:.1f}" for v in xyz)
+        cv2.putText(image, label if visible else label + " (offscreen)", (8, 24 + i*22),
+                    cv2.FONT_HERSHEY_SIMPLEX, .5, color, 1, cv2.LINE_AA)
+    if not cv2.imwrite(str(path), image):
+        raise OSError(f"Could not save {path}")
+
+
+class Initialization:
+    def __init__(self, decisions, output):
+        self.builder = decisions.builder
+        self.geometry = geometry(self.builder, decisions.nail)
+        self.episode = decisions.episode
+        self.reference = decisions.reference
+        self.output = output
+        self.base_world = invert(self.builder.world_base)
+        self.base_camera = self.base_world @ self.builder.world_camera
+        self.phase = "goal" if self.episode.mode == "capture" else "initial"
+        self.samples = deque(maxlen=SAMPLES)
+        self.deadline = self.generation = self.initial = self.captured = None
+        self.after = -1
+        print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
+
+    def guard(self, history, packet, now):
+        with history.lock:
+            status, grants = history.status, history.authorization
+        if status in ("fault", "stopped", "closed"):
+            raise RuntimeError(f"Controller {status} during initialization")
+        if self.phase != "ready" and (grants or status in ("armed", "moving")):
+            raise RuntimeError("Authorization before setup completion")
+        if self.phase == "ready":
+            if grants > 1 or status == "moving":
+                raise RuntimeError("Unexpected controller state before first action")
+            return
+        if self.phase == "placement":
+            # Never block the ROS reader or the camera while the operator resets the scene.
+            marker = self.output / "initial.ready"
+            if marker.is_file() or (sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]
+                                     and sys.stdin.readline()):
+                self.phase = "initial"
+                self.after = now
+                self.deadline = now + TIMEOUT_NS
+                print("Sampling initial placement", flush=True)
+            return
+        if self.deadline is None and packet is not None:
+            self.deadline = now + TIMEOUT_NS
+        if self.deadline is not None and now >= self.deadline:
+            raise TimeoutError(f"No stable aligned {self.phase} within 15 s")
+
+    def sample(self, packet, row, generation, history, now):
+        """Return True only for a matching, newly armed first decision."""
+        if self.phase == "placement":
+            return False
+        frame = packet.frame
+        stamp = frame.acquisition_monotonic_ns
+        if stamp <= self.after:
+            return False
+        state = row.get("robot_state", {})
+        status = state.get("controller_status")
+        if status not in ("disarmed", "armed"):
+            self.samples.clear()
+            return False
+        poses = {key: self.base_world @ self.builder.object_world(frame, packet.poses, key)
+                 for key in self.builder.targets}
+        positions = {key: pose[:3, 3] for key, pose in poses.items()}
+        if self.phase == "ready":
+            if generation != self.generation:
+                raise RuntimeError("Tracking or robot session changed after setup")
+            if any(np.linalg.norm(p - self.initial[k]["position_base_m"]) > .010
+                   for k, p in positions.items()):
+                raise RuntimeError("Object moved after setup, repeat initialization")
+            if status == "armed" and state.get("task_steps") != 0:
+                raise RuntimeError("Expected a fresh authorization at step zero")
+            return status == "armed"
+        if status != "disarmed":
+            raise RuntimeError("Setup requires a disarmed controller")
+        if self.samples:
+            last = self.samples[-1][0]
+            if stamp <= last:
+                return False
+            if generation != self.generation or stamp - last > 500_000_000:
+                self.samples.clear()
+        self.generation = generation
+        self.samples.append((stamp, positions))
+        if len(self.samples) < SAMPLES:
+            return False
+        stamps, samples = zip(*self.samples)
+        estimates = {}
+        for key in positions:
+            item = stable_center([sample[key] for sample in samples], stamps)
+            if item is None:
+                return False
+            item["rotation_base"] = poses[key][:3, :3].tolist()
+            estimates[key] = item
+        primary = estimates[self.builder.targets[0]]
+        point = transform_point(self.builder.world_base, primary["position_base_m"])
+        if self.phase == "goal":
+            if (self.output / "initial.ready").exists():
+                raise ValueError("Confirm placement only after goal capture")
+            self.captured = primary
+            self.episode.goal = point
+            self.phase = "placement"
+            self.samples.clear()
+            overlay(self.output / "goal.png", frame, self.base_camera, {"goal": primary["position_base_m"]})
+            print("Goal Base [m]:", primary["position_base_m"],
+                  "\nRestore the initial scene, then press Enter or create", self.output / "initial.ready", flush=True)
+            return False
+
+        self.episode.freeze_goal(point)
+        goal = transform_point(self.base_world, self.episode.goal)
+        if self.captured and np.linalg.norm(point - self.episode.goal) <= self.episode.radius:
+            raise ValueError("Initial object already at captured goal")
+        if self.reference:
+            for k, item in estimates.items():
+                previous = vector3(self.reference["initial"][k]["position_base_m"])
+                if np.linalg.norm(previous - item["position_base_m"]) > REPEAT_TOLERANCE:
+                    raise ValueError(f"{k} differs from reference setup by more than 5 mm")
+        if self.episode.task == "hammer" and self.geometry["nail_zero_camera"] is not None:
+            zero = (self.builder.world_camera @ self.geometry["nail_zero_camera"])[:3, 3]
+            disk = transform_point(self.builder.world_base, estimates["nail_disk"]["position_base_m"])
+            if np.linalg.norm(zero - disk) > .003:
+                raise ValueError("Restore the nail disk to its calibrated zero")
+        overlay(self.output / "setup.png", frame, self.base_camera,
+                dict(goal=goal, **{k: v["position_base_m"] for k, v in estimates.items()}))
+        data = dict(task=self.episode.task, geometry=self.geometry, initial=estimates,
+                    goal_base_m=goal.tolist(), goal_world_m=self.episode.goal.tolist(),
+                    goal_source="reference" if self.reference else self.episode.mode,
+                    captured_goal=self.captured, frame_number=frame.frame_number, timestamp_ns=frame.timestamp_ns,
+                    tcp_base_m=vector3(row["tcp_base_m"]).tolist(), width_m=row["width_m"], setup_valid=True)
+        self.guard(history, packet, now)
+        write_json(self.output / "setup.json", data)
+        try:
+            self.guard(history, packet, now)
+        except RuntimeError:
+            write_json(self.output / "setup.json", dict(data, setup_valid=False))
+            raise
+        self.initial = estimates
+        self.phase = "ready"
+        print("SETUP READY. Goal Base [m]:", data["goal_base_m"], "Policy World [m]:", data["goal_world_m"],
+              "\nCheck", self.output / "setup.png", "before authorization.", flush=True)
+        return False

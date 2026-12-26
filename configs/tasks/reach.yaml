@@ -1,0 +1,13 @@
+task: reach
+artifact: experts/reach/best.pt
+gripper_mode: fixed_closed
+observation_targets: [cube]
+goal: fixed_world_point
+success: tcp_in_radius
+goal_world_m: [null, null, null]  # 现场回合目标，Policy World
+T_cad_task_object:  # 核对 CAD 与任务物体的原点和轴向
+  - [1, 0, 0, 0]
+  - [0, 1, 0, 0]
+  - [0, 0, 1, 0]
+  - [0, 0, 0, 1]
+training_goal: {radius_m: 0.05}

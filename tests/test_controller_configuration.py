@@ -8,22 +8,13 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from position_limits import equal_positions
-
 from panda_deployment import episode_reset as er, franky_motion as fm
 from panda_deployment.diagnostics import EpisodeDiagnostics
 
-BASE = dict(workspace_min_base_m=[0]*3, workspace_max_base_m=[1]*3, position_limits=equal_positions(.02),
-            existing_uniform_torque_threshold_nm=2, existing_uniform_force_threshold_n=3)
-APPROVED = dict(max_speed_m_s=.010, max_acceleration_m_s2=.025, max_jerk_m_s3=.25)
+from helpers.limits import APPROVED, BASE, equal_positions, load
+
 LEGACY_FACTORS = (0.001698089027028311, 0.0011102889792108188, 2.2205779584216377e-05)
 APPROVED_FACTORS = (0.008490445135141555, 0.009021097956087904, 0.0003469653060033809)
-
-
-def load(tmp_path, config, **options):
-    path = tmp_path / "limits.json"
-    path.write_text(json.dumps(config))
-    return fm.Limits.load(path, **options)
 
 
 @pytest.mark.parametrize("config,source,norms,factors,increment", [
@@ -281,7 +272,11 @@ def test_private_configuration_git_boundary():
         return subprocess.run(["git", *args], cwd=root, capture_output=True, check=False)
     assert git("check-ignore", "-q", "configs/local/panda_cartesian_move.json").returncode == 0
     assert git("ls-files", "configs/local/").stdout == b""
-    for name in ("defaults/simulation.json", "panda_cartesian_move.example.json"):
+    for path in ("experts/unregistered/best.pt", "experts/reach/final.pt", "configs/lab.env.bak", "configs/hammer.limits.json", "models/hammer_body_yoloseg_best.pt"):
+        assert git("check-ignore", "--no-index", "-q", path).returncode == 0
+    assert git("ls-files", "-ci", "--exclude-standard").stdout == b""
+    for name in ("defaults/simulation.json", "panda_cartesian_move.example.json", "lab.env.example",
+                 "lab_hammer_limits.example.json", "lab_cad/hammer_body.obj", "lab_yolo_registry.json"):
         assert git("check-ignore", "--no-index", "-q", "configs/" + name).returncode == 1
 
 
@@ -389,8 +384,8 @@ def test_numeric_motion_and_speed_diagnostics(tmp_path):
 def test_lab_workspace_faces_and_tcp_rotation():
     limits = fm.Limits.lab_reach()
     low, high = limits.tcp_workspace
-    assert low == pytest.approx((.235, -.238, .0097755))
-    assert high == pytest.approx((.735, .162, .3697755))
+    assert low == pytest.approx((.235, -.238, .01486837))
+    assert high == pytest.approx((.735, .162, .37486837))
     for bound, sign in ((limits.workspace_min, -1), (limits.workspace_max, 1)):
         assert limits.contains(bound)
         limits.check_tcp(bound, (0,0,0,1), "target")

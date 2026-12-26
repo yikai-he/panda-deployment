@@ -5,7 +5,6 @@ import sys
 import pytest
 
 from scripts import check_reach_motion as motion
-from test_cartesian_home import rig
 
 
 def test_historical_bounds_and_margin(rig):

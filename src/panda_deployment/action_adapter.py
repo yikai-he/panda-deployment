@@ -1,4 +1,4 @@
-"""Deterministic Panda SAC target integration and latest-only offline scheduling."""
+"""Deterministic Panda target integration and latest-only offline scheduling."""
 
 from __future__ import annotations
 
@@ -6,9 +6,10 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from .control_protocol import PERIOD_NS, PUSH_TASK, LAB_REACH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, positive_int, unit_quaternion
+from .control_protocol import PERIOD_NS, PUSH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, finite_vector, positive_int, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
-from .policy import TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
+from .lab_tasks import CONTROL, DYNAMIC_POLICIES, LAB_POLICY_IDS, mode
+from .policy import LAB_WORLD_FROM_BASE, LAB_GRIPPER_ACTION, TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
 
 
 def action_vector(value) -> np.ndarray:
@@ -18,6 +19,37 @@ def action_vector(value) -> np.ndarray:
     ):
         raise ValueError("action must contain real numbers")
     return checked_action(array.astype(np.float64))
+
+
+_LAB_BASE_FROM_WORLD = invert(np.asarray(LAB_WORLD_FROM_BASE, float))
+
+
+def _integrate_target(seed, delta):
+    integrated = seed + delta
+    target = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
+    return target, bool(np.any(integrated != target))
+
+
+def lab_masked_action(task, action):
+    raw = action_vector(action)
+    if mode(task) == "fixed_closed":
+        raw[3] = LAB_GRIPPER_ACTION
+    return raw
+
+
+def lab_action_preview(task, action, tcp_world_m=None):
+    """Apply the training mask and project a Lab-v3 action without hardware access."""
+    raw = lab_masked_action(task, action)
+    delta = raw[:3] * CONTROL["scale"]
+    result = dict(masked_action=raw.tolist(),
+                  requested_delta_base_m=(_LAB_BASE_FROM_WORLD[:3, :3] @ delta).tolist())
+    if tcp_world_m is not None:
+        seed = np.asarray(tcp_world_m, dtype=float)
+        if seed.shape != (3,) or not np.isfinite(seed).all():
+            raise ValueError("Expected finite measured TCP XYZ")
+        target, clipped = _integrate_target(seed, delta)
+        result.update(target_tcp_base_m=transform_point(_LAB_BASE_FROM_WORLD, target).tolist(), clipped=clipped)
+    return result
 
 
 def robotiq_rpr(gripper_action: float) -> int:
@@ -48,17 +80,61 @@ class Candidate:
         return asdict(self)
 
 
+class PadCalibration:
+    """Measured [opening, dx, dy, dz] rows, all metres in the controller EE frame."""
+
+    def __init__(self, rows):
+        a = np.asarray(rows, dtype=float)
+        if (a.ndim != 2 or a.shape[1] != 4 or len(a) < 2 or not np.isfinite(a).all()
+                or not 0 <= a[0, 0] < a[-1, 0] <= .085 or np.any(np.diff(a[:, 0]) <= 0)):
+            raise ValueError("Dynamic gripper needs a measured dynamic TCP table sorted by opening")
+        self.table = a
+
+    @property
+    def calibration_id(self):
+        import hashlib
+        return hashlib.sha256(self.table.astype("<f8").tobytes()).hexdigest()
+
+    def offset(self, width):
+        a = self.table
+        if width is None or not a[0, 0] <= width <= a[-1, 0]:
+            raise ValueError("Opening outside measured TCP range")
+        return np.array([np.interp(width, a[:, 0], column) for column in a[:, 1:].T])
+
+    def tcp(self, row):
+        offset = self.offset(row["gripper_width_m"])
+        R = rotation_matrix_xyzw(row["ee_quaternion_base_xyzw"])
+        return np.asarray(finite_vector(row["ee_position_base_m"], 3, "ee_position_base_m")) + R @ offset
+
+
 class ActionAdapter:
     """Track a diagnostic TCP setpoint; previewing a rejected action changes no state."""
 
     @classmethod
     def lab_reach(cls):
-        from .policy import LAB_WORLD_FROM_BASE, LAB_TCP_OFFSET_EE_M
-        ee_from_tcp = np.eye(4)
-        ee_from_tcp[:3, 3] = LAB_TCP_OFFSET_EE_M
-        return cls(LAB_WORLD_FROM_BASE, ee_from_tcp=ee_from_tcp, policy_task=LAB_REACH_TASK)
+        from .policy import LAB_TCP_OFFSET_EE_M
+        return cls.lab_task("reach", tcp_offset_ee_m=LAB_TCP_OFFSET_EE_M)
 
-    def __init__(self, world_from_base, *, ee_from_tcp=None, policy_task=PUSH_TASK, diagnostic_goal_world_m=None):
+    @classmethod
+    def lab_task(cls, task, *, tcp_offset_ee_m=None, pad_offsets_by_width_m=None):
+        """Use the same measured EE geometry as the observation builder."""
+        if mode(task) == "policy_controlled":
+            if tcp_offset_ee_m is not None:
+                raise ValueError("Dynamic gripper cannot use a fixed TCP offset")
+            return cls(LAB_WORLD_FROM_BASE, policy_task=LAB_POLICY_IDS[task],
+                       pads=PadCalibration(pad_offsets_by_width_m))
+        if pad_offsets_by_width_m is not None:
+            raise ValueError("Closed tasks require only a fixed EE offset")
+        ee_from_tcp = np.eye(4)
+        ee_from_tcp[:3, 3] = finite_vector(tcp_offset_ee_m, 3, "tcp_offset_ee_m")
+        return cls(LAB_WORLD_FROM_BASE, ee_from_tcp=ee_from_tcp, policy_task=LAB_POLICY_IDS[task])
+
+    def __init__(self, world_from_base, *, ee_from_tcp=None, policy_task=PUSH_TASK, diagnostic_goal_world_m=None,
+                 pads=None):
+        if (policy_task in DYNAMIC_POLICIES) != (pads is not None) or (pads and ee_from_tcp is not None):
+            raise ValueError("Gripper mode and pad calibration disagree")
+        self.pads = pads
+        self.execution_task = None
         self.diagnostic_goal_world_m = diagnostic_goal_world_m
         self.policy_task = policy_task
         self.control = task_control(policy_task)
@@ -74,19 +150,26 @@ class ActionAdapter:
         self.target_world_m: XYZ | None = None
         self.held_ee_quaternion: Quaternion | None = None
 
-    def tcp_position_base(self, ee_position: XYZ, ee_quaternion: Quaternion) -> XYZ | None:
-        if self.tcp_offset_in_ee is None:
+    def matches_geometry(self, request):
+        if self.pads is not None:
+            return request.pad_calibration_id == self.pads.calibration_id
+        return self.tcp_offset_in_ee is not None and request.tcp_offset_ee_m == tuple(self.tcp_offset_in_ee)
+
+    def tcp_position_base(self, ee_position: XYZ, ee_quaternion: Quaternion, width=None) -> XYZ | None:
+        offset = self.pads.offset(width) if self.pads else self.tcp_offset_in_ee
+        if offset is None:
             return None
-        tcp = np.asarray(ee_position) + rotation_matrix_xyzw(ee_quaternion) @ self.tcp_offset_in_ee
+        tcp = np.asarray(ee_position) + rotation_matrix_xyzw(ee_quaternion) @ offset
         if not np.isfinite(tcp).all():
             raise ValueError("measured TCP must be finite")
         return tuple(tcp.tolist())
 
-    def _target_poses(self, target_world, orientation):
+    def _target_poses(self, target_world, orientation, width):
         target_base = transform_point(self.base_from_world, target_world)
         ee_target = None
-        if self.tcp_offset_in_ee is not None and orientation is not None:
-            ee_target = tuple((target_base - rotation_matrix_xyzw(orientation) @ self.tcp_offset_in_ee).tolist())
+        offset = self.pads.offset(width) if self.pads else self.tcp_offset_in_ee
+        if offset is not None and orientation is not None:
+            ee_target = tuple((target_base - rotation_matrix_xyzw(orientation) @ offset).tolist())
         if not np.isfinite(target_base).all() or (ee_target is not None and not np.isfinite(ee_target).all()):
             raise ValueError("candidate target must be finite")
         return tuple(target_base.tolist()), ee_target
@@ -95,9 +178,9 @@ class ActionAdapter:
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
                 max_increment_m=None) -> Candidate:
         raw = action_vector(action)
-        if self.policy_task == LAB_REACH_TASK and raw[3] != -1:
-            raise ValueError("lab-v3 Reach requires the fixed-open gripper action")
-        actual_ee = actual_tcp = None
+        if self.policy_task in LAB_POLICY_IDS.values() and not self.pads and raw[3] != LAB_GRIPPER_ACTION:
+            raise ValueError("lab-v3 requires the fixed-closed gripper action")
+        actual_ee = actual_tcp = width = None
         desired_orientation = self.held_ee_quaternion
         if desired_orientation is None and commanded_orientation is not None:
             desired_orientation = unit_quaternion(commanded_orientation, "commanded EE orientation")
@@ -106,7 +189,8 @@ class ActionAdapter:
                 raise ValueError("a valid robot measurement is required")
             actual_ee = measurement.ee_position_base_m
             desired_orientation = desired_orientation or measurement.ee_quaternion_base_xyzw
-            actual_tcp = self.tcp_position_base(actual_ee, measurement.ee_quaternion_base_xyzw)
+            width = measurement.gripper_width_m
+            actual_tcp = self.tcp_position_base(actual_ee, measurement.ee_quaternion_base_xyzw, width)
         measured_reference = self.control.reference == "measured"
         seed = None if measured_reference else self.target_world_m
         if seed is None:
@@ -123,14 +207,13 @@ class ActionAdapter:
             length = np.linalg.norm(delta)
             rate_limited = length > max_increment_m
         reasons = ("target_increment_budget",) if rate_limited else ()
-        integrated = seed + (delta * (max_increment_m / length) if rate_limited else delta)
-        target_world = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
-        training_clipped = bool(np.any(integrated != target_world))
+        increment = delta * (max_increment_m / length) if rate_limited else delta
+        target_world, training_clipped = _integrate_target(seed, increment)
         if training_clipped:
             reasons += ("training_target_bounds",)
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")
-        target_base, ee_target = self._target_poses(target_world, desired_orientation)
+        target_base, ee_target = self._target_poses(target_world, desired_orientation, width)
         gripper = float(raw[3])
         driver = 0.41 * (1 + gripper) if self.policy_task == PUSH_TASK else None
         return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), target_base,

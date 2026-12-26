@@ -52,3 +52,35 @@ def test_exclusive(monkeypatch):
     with pytest.raises(RuntimeError, match="another publisher"):
         init.run(ros, NS, NS, True)
     ros.Publisher.assert_not_called()
+
+
+def test_activation_finishes_before_fingers_reopen(monkeypatch):
+    ros = driver(monkeypatch, [{}, {}, dict(gACT=1, gSTA=1, gPO=229),
+                               dict(gACT=1, gSTA=3, gPO=222, gCU=29),
+                               dict(gACT=1, gSTA=3, gPO=3)])
+    assert init.run(ros, NS, NS, True) == 0
+    ros.Publisher.return_value.publish.assert_called_once()
+
+
+def test_reopening_fault_still_aborts(monkeypatch):
+    ros = driver(monkeypatch, [{}, {}, dict(gACT=1, gSTA=3, gPO=222), dict(gFLT=80)])
+    with pytest.raises(RuntimeError, match="fault_byte_nonzero"):
+        init.run(ros, NS, NS, True)
+    ros.Publisher.return_value.publish.assert_called_once()
+
+
+def test_reopening_does_not_extend_timeout(monkeypatch):
+    from itertools import chain, repeat
+    ros = driver(monkeypatch, chain([{}, {}], repeat(dict(gACT=1, gSTA=3, gPO=222))))
+    ticks = iter(range(50))
+    monkeypatch.setattr(init.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(RuntimeError, match="超时"):
+        init.run(ros, NS, NS, True)
+    ros.Publisher.return_value.publish.assert_called_once()
+
+
+def test_closed_status_is_read_only(monkeypatch, capsys):
+    ros = driver(monkeypatch, [dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=255, gPO=254)])
+    assert init.run(ros, NS, NS, False) == 0
+    assert "ready_closed" in capsys.readouterr().out
+    ros.Publisher.assert_not_called()

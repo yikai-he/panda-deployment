@@ -1,0 +1,290 @@
+{
+  "bundle": "Panda_YOLO_Final_Weights.zip",
+  "bundle_sha256": "6325ed725cf9bf6edb3719ab61fedf55155fe12cec618ebd16cff8ece82b4f9d",
+  "objects": {
+    "cube": {
+      "checkpoint": "models/red_cube_yoloseg_best.pt",
+      "class_id": 0,
+      "class_name": "red_cube",
+      "cad": "configs/lab_cad/cube.obj",
+      "cad_sha256": "36e617da2c1645751e741de1357ed8e1b83ea48679b1bcdbdffba58214deac7b",
+      "tasks": [
+        "push_cube",
+        "reach"
+      ],
+      "source": "red_cube_yolo11n_seg_v1",
+      "metrics": null,
+      "sha256": "f87789f7e2761e8b378be698de52b57a66e259545f00e94d18a48a41c37927e2",
+      "size_bytes": 6001636,
+      "ultralytics": "8.4.138",
+      "architecture": "yolo11n-seg",
+      "exported": "2026-09-04T13:53:30.900404+00:00",
+      "license": "AGPL-3.0 (https://ultralytics.com/license)"
+    },
+    "cuboid": {
+      "checkpoint": "models/cuboid_yoloseg_best.pt",
+      "class_id": 0,
+      "class_name": "cuboid",
+      "cad": "configs/lab_cad/cuboid.obj",
+      "cad_sha256": "efdcdc22c9dba1d5d924c362ece8303dd2c31e1a7ba0637c708ba7b00e7fe256",
+      "tasks": [
+        "push_cuboid"
+      ],
+      "source": "retry_full50/cuboid/ce8efa0cbe8c",
+      "metrics": {
+        "name": "cuboid",
+        "train": 90,
+        "val": 24,
+        "mask_precision": 0.9326427105938859,
+        "mask_recall": 0.9583333333333334,
+        "mask_mAP50": 0.9831730769230771,
+        "mask_mAP50_95": 0.9513743396609927,
+        "validation": "same_video",
+        "no_mask_030": 0,
+        "single_mask_030": 21,
+        "multiple_masks_030": 3
+      },
+      "spec": {
+        "params": {
+          "epochs": 50,
+          "imgsz": 640,
+          "batch": 16,
+          "patience": 51,
+          "seed": 0,
+          "workers": 2,
+          "deterministic": true,
+          "device": 0,
+          "flipud": 0.0,
+          "plots": true,
+          "save": true,
+          "hsv_h": 0.005,
+          "hsv_s": 0.15,
+          "hsv_v": 0.15,
+          "mosaic": 0.2
+        },
+        "version": "8.4.138",
+        "pretrained": "yolo11n-seg.pt",
+        "dataset": "b7444d4bebac76fb4bc831e7fa2aa4570b6c4457dc92ff28edf633066230e3a6",
+        "task": "cuboid"
+      },
+      "sha256": "97c314b9cc345b0bb0a173663aae341560a148990b70f8bd9315403074865a4c",
+      "report_sha256": "a2936b8d05baba5931a3c2be31c344f582962537d872786161025a5cce778a38",
+      "size_bytes": 5983652,
+      "ultralytics": "8.4.138",
+      "architecture": "yolo11n-seg",
+      "exported": "2026-12-21T20:14:10.496781+00:00",
+      "license": "AGPL-3.0 (https://ultralytics.com/license)"
+    },
+    "button_cap": {
+      "checkpoint": "models/red_button_yoloseg_best.pt",
+      "class_id": 0,
+      "class_name": "red_button",
+      "cad": "configs/lab_cad/button_cap.obj",
+      "cad_sha256": "2f139b5c50330aa8afca4509f52f24dbc81f6f38b84a0451f23dc6993587c118",
+      "tasks": [
+        "button"
+      ],
+      "source": "v1/red_button/5095e470944d",
+      "metrics": {
+        "name": "red_button",
+        "train": 126,
+        "val": 33,
+        "mask_precision": 0.9978705092582769,
+        "mask_recall": 1.0,
+        "mask_mAP50": 0.995,
+        "mask_mAP50_95": 0.958130155558727,
+        "validation": "same_video"
+      },
+      "spec": {
+        "params": {
+          "epochs": 50,
+          "imgsz": 640,
+          "batch": 16,
+          "patience": 15,
+          "seed": 0,
+          "workers": 2,
+          "deterministic": true,
+          "device": 0,
+          "flipud": 0.0,
+          "plots": true,
+          "save": true,
+          "hsv_h": 0.005,
+          "hsv_s": 0.15,
+          "hsv_v": 0.15,
+          "mosaic": 0.2
+        },
+        "version": "8.4.138",
+        "pretrained": "yolo11n-seg.pt",
+        "dataset": "b7444d4bebac76fb4bc831e7fa2aa4570b6c4457dc92ff28edf633066230e3a6",
+        "task": "red_button"
+      },
+      "sha256": "b2ca27987c5b7be29f1ceabcbb54a5a96bcf853add3ec75d2d0c9d2970f345ff",
+      "report_sha256": "fd8aeffa74f648fc9c6f73d10f094ad70ff8733bf940b28b170ff34b7bf77b6d",
+      "size_bytes": 5982116,
+      "ultralytics": "8.4.138",
+      "architecture": "yolo11n-seg",
+      "exported": "2026-12-21T19:56:09.742940+00:00",
+      "license": "AGPL-3.0 (https://ultralytics.com/license)"
+    },
+    "window_handle_marker": {
+      "checkpoint": "models/window_handle_marker_yoloseg_best.pt",
+      "class_id": 0,
+      "class_name": "window_handle_marker",
+      "cad": "configs/lab_cad/window_handle_marker.obj",
+      "cad_sha256": "ec493148c106dcd47a2c6d15f8060c77912624e91a197daa21ba10d2f824a80e",
+      "tasks": [
+        "window_close",
+        "window_open"
+      ],
+      "source": "v1/window_handle_marker/ed708ed30c7c",
+      "metrics": {
+        "name": "window_handle_marker",
+        "train": 52,
+        "val": 13,
+        "mask_precision": 0.993543750995421,
+        "mask_recall": 1.0,
+        "mask_mAP50": 0.995,
+        "mask_mAP50_95": 0.8979231636390015,
+        "validation": "same_video"
+      },
+      "spec": {
+        "params": {
+          "epochs": 50,
+          "imgsz": 640,
+          "batch": 16,
+          "patience": 15,
+          "seed": 0,
+          "workers": 2,
+          "deterministic": true,
+          "device": 0,
+          "flipud": 0.0,
+          "plots": true,
+          "save": true,
+          "hsv_h": 0.005,
+          "hsv_s": 0.15,
+          "hsv_v": 0.15,
+          "mosaic": 0.2
+        },
+        "version": "8.4.138",
+        "pretrained": "yolo11n-seg.pt",
+        "dataset": "b7444d4bebac76fb4bc831e7fa2aa4570b6c4457dc92ff28edf633066230e3a6",
+        "task": "window_handle_marker"
+      },
+      "sha256": "d9824fedaba416764fa8fbf494f3dfa2b3ce62de1aeca0c0a3dfa3dc0899cf14",
+      "report_sha256": "1093c4050250cc9d1ec06edb6ebf6c35ce738bbcfbe051b7ca910622574ca8ed",
+      "size_bytes": 5982116,
+      "ultralytics": "8.4.138",
+      "architecture": "yolo11n-seg",
+      "exported": "2026-12-21T19:59:03.510003+00:00",
+      "license": "AGPL-3.0 (https://ultralytics.com/license)"
+    },
+    "hammer_body": {
+      "checkpoint": "models/hammer_body_yoloseg_best.pt",
+      "class_id": 0,
+      "class_name": "hammer_body",
+      "cad": "configs/lab_cad/hammer_body.obj",
+      "cad_sha256": "e68eb8baf77631dd21934dc4b3fdefce5c99ce6e0d8998f9dc501b6c64dd04bc",
+      "tasks": [
+        "hammer"
+      ],
+      "source": "retry_full50/hammer_body/687047bef6c9",
+      "metrics": {
+        "name": "hammer_body",
+        "train": 66,
+        "val": 32,
+        "mask_precision": 0.9974744183287998,
+        "mask_recall": 1.0,
+        "mask_mAP50": 0.995,
+        "mask_mAP50_95": 0.8960649179449582,
+        "validation": "hammer02",
+        "no_mask_030": 0,
+        "single_mask_030": 32,
+        "multiple_masks_030": 0
+      },
+      "spec": {
+        "params": {
+          "epochs": 50,
+          "imgsz": 640,
+          "batch": 16,
+          "patience": 51,
+          "seed": 0,
+          "workers": 2,
+          "deterministic": true,
+          "device": 0,
+          "flipud": 0.0,
+          "plots": true,
+          "save": true,
+          "hsv_h": 0.003,
+          "hsv_s": 0.15,
+          "hsv_v": 0.2,
+          "mosaic": 0.1,
+          "scale": 0.25,
+          "translate": 0.08,
+          "close_mosaic": 10
+        },
+        "version": "8.4.138",
+        "pretrained": "yolo11n-seg.pt",
+        "dataset": "b7444d4bebac76fb4bc831e7fa2aa4570b6c4457dc92ff28edf633066230e3a6",
+        "task": "hammer_body"
+      },
+      "sha256": "49bdeb6c98ffc3b02f1161216567750ab40d30baab3a30800a51721386f64d1d",
+      "report_sha256": "ad9d4238e2ffcaeb806fd4e68006fbae4f5d3f5222c583cecdc4dd25758fb8c8",
+      "size_bytes": 5983652,
+      "ultralytics": "8.4.138",
+      "architecture": "yolo11n-seg",
+      "exported": "2026-12-21T20:18:42.055703+00:00",
+      "license": "AGPL-3.0 (https://ultralytics.com/license)"
+    },
+    "nail_disk": {
+      "checkpoint": "models/nail_yoloseg_best.pt",
+      "class_id": 0,
+      "class_name": "nail",
+      "cad": "configs/lab_cad/nail_disk.obj",
+      "cad_sha256": "1be53d4df73606617cc8d0524e56b9f7fc147c9e9c8ef00cd1ac88519e35456f",
+      "tasks": [
+        "hammer"
+      ],
+      "source": "v1/nail/e7f48ac731a9",
+      "metrics": {
+        "name": "nail",
+        "train": 89,
+        "val": 24,
+        "mask_precision": 0.997787488790286,
+        "mask_recall": 1.0,
+        "mask_mAP50": 0.995,
+        "mask_mAP50_95": 0.8777234131404235,
+        "validation": "same_video"
+      },
+      "spec": {
+        "params": {
+          "epochs": 50,
+          "imgsz": 640,
+          "batch": 16,
+          "patience": 15,
+          "seed": 0,
+          "workers": 2,
+          "deterministic": true,
+          "device": 0,
+          "flipud": 0.0,
+          "plots": true,
+          "save": true,
+          "hsv_h": 0.005,
+          "hsv_s": 0.15,
+          "hsv_v": 0.15,
+          "mosaic": 0.2
+        },
+        "version": "8.4.138",
+        "pretrained": "yolo11n-seg.pt",
+        "dataset": "b7444d4bebac76fb4bc831e7fa2aa4570b6c4457dc92ff28edf633066230e3a6",
+        "task": "nail"
+      },
+      "sha256": "33776b40650fab2f42a17ea284820584171ec8db1087e17b634257b6a60b2e6b",
+      "report_sha256": "a850e1823b52ade441f28b3cae10d11d5e55d387064e2e15f76daa23b48cdbc9",
+      "size_bytes": 5983588,
+      "ultralytics": "8.4.138",
+      "architecture": "yolo11n-seg",
+      "exported": "2026-12-21T20:05:16.574166+00:00",
+      "license": "AGPL-3.0 (https://ultralytics.com/license)"
+    }
+  }
+}

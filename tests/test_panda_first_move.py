@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from position_limits import equal_positions
+from helpers.limits import equal_positions
 
 from panda_deployment import franky_motion
 

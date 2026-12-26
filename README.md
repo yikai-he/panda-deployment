@@ -1,122 +1,65 @@
-# Panda Deployment
+# Panda 实机部署 · Lab-v3
 
-**实机入口**　[中文部署总流程](docs/REAL_DEPLOYMENT_CN.md) · [Cartesian Home 复位与实测记录](docs/CARTESIAN_HOME_CN.md) · [OptiPlex 独立运动测试](docs/MOTION_TEST_CN.md)
+[每日启动](docs/DAILY_STARTUP.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [七任务运行手册](docs/LAB_V3_TASKS_CN.md)
 
-Standalone RGB-D perception and diagnostic policy inference for Franka Panda.
-Recorded sequences and USB RealSense D455 or L515 can supply poses for one
-red cube. The optional policy stage builds the verified 39D Panda observation
-and evaluates a trained cube SAC actor on CPU. The output is a logged and
-displayed 4D action in inference-only mode.
+七任务共用 L515 RGB-D、目标分割、位姿估计、39 维观测和 8 Hz 决策。4090 运行感知与推理，OptiPlex 负责硬件监督与本地授权。SAC Expert 和从 fm-state-replay 导出的确定性 BC GeneralPolicy 共用同一入口，实验室无需安装训练项目。
 
-- [Daily lab startup and one-time configuration](docs/DAILY_STARTUP.md)
-- [Public GitHub repository and lab migration](docs/GITHUB_SYNC.md)
-- [Lab environment and replay acceptance](LAB_DEPLOYMENT_QUICKSTART.md)
-- [Policy contract and checkpoint parity](docs/POLICY_INFERENCE.md)
-- [Offline SAC action adapter](docs/SAC_CONTROLLER.md)
-- [Panda hardware ROS1 controller and launch](docs/PANDA_HARDWARE_ROS.md)
-- [Franka read-only status diagnostics and lab acceptance](docs/FRANKY_READONLY.md)
-- [Runtime architecture](docs/architecture/README.md)
-- [Position Kalman filter and diagnostics](docs/architecture/current_perception_architecture.md#position-estimation)
-- [Live preview, video and timestamps](docs/LIVE_PERCEPTION.md)
-- [Container and CUDA setup](docs/DOCKER.md)
-- [Historical perception regression](docs/COLAB_GPU_REGRESSION.md)
+| 任务 | 观测对象 | 夹爪 |
+|---|---|---|
+| reach、push_cube | 方块 | 固定闭合 |
+| push_cuboid、button | 长方体或按钮帽 | 策略控制 |
+| window_open | 窗把手标记 | 固定闭合 |
+| window_close | 窗把手标记 | 策略控制 |
+| hammer | 整锤用 FoundationPose，钉盘用分割和对齐深度 | 策略控制，按实测开度计算 TCP |
 
-## Local verification
+**版本迁移** 以 ManiSkill 默认仿真为准。四个动态任务需要实测开度标定表和独立夹爪限位。Hammer 还要求已对齐的腕部起始姿态。请同步更新两台机器并核对[动态夹爪要求](docs/LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
+
+## 随 Git 同步的五个 SAC Expert
+
+两台机器在停机后同步同一提交。4090 激活推理环境，在部署仓库根目录执行以下离线检查。无需连接硬件。
 
 ```bash
-python -m pip install -e '.[test]'
-python -m pytest -ra
+git pull --ff-only origin main
+conda activate metaworld
+for task in reach push_cuboid window_close button hammer; do
+  ./scripts/panda_policy --task "$task" || break
+done
 ```
 
-CPU tests use mock perception models and camera sources. The native action
-parity test also uses PyTorch and the exported checkpoint when available. The
-`policy` extra supplies PyTorch in a new environment if needed. The lab uses
-its existing PyTorch. The GPU regression is opt-in via `PANDA_GPU_REGRESSION=1`
-and still uses the original 429-frame acceptance criteria and recording.
-The V7 reproduction profiles retain their original detector gates.
-[Historical deployment context](docs/PROJECT_STATUS.md)
+每项应显示 `source=native_sac`、`inference_check=passed`，并指向 `experts/<任务>/best.pt`。首次加载会核对[权重摘要](experts/manifest.json)和训练契约。正式推理也默认使用同一份权重。命令行 `--checkpoint` 优先，其次是 `configs/local/tasks/<任务>.yaml` 中的 `artifact`，最后是仓库默认值。切换 SAC 和 BC 前请核对实际路径。
 
-## Run perception
+Push Cube 和 Window Open 需另配策略。YOLO、FoundationPose、相机标定和现场限位仍需[单独准备](docs/GITHUB_SYNC.md)。离线检查不启动控制器或授权运动。
 
-Copy `configs/perception.yaml` into `configs/local/` and set your YOLO weights,
-CAD in metres, FoundationPose checkout and weights directory. Each
-FoundationPose predictor loads its `config.yml` and `model_best.pth` through
-the checkout's `weights/` path. Mount or link the configured weights there.
-Full perception uses CUDA FoundationPose. YOLO can also run independently on
-CPU with compatible weights.
+## 从离线检查开始
+
+在仓库根目录运行。第一条列出任务，后两条分别检查本地模型和现场配置。缺少私有文件时检查会报告缺项。三条命令均不连接硬件。
 
 ```bash
-python scripts/replay_perception.py \
-  --input /path/to/rectified_episode \
-  --config configs/local/perception.yaml \
-  --output /path/to/new/replay --save-reproducibility-manifest
+./scripts/panda_policy --list
+python3 scripts/check_lab_yolo.py
+python3 scripts/lab_setup.py check --skip-policy
 ```
 
-An episode contains paired numeric `rgb/*.png`, `depth/*.png`, and
-`camera.json` with `K`, metric depth scale and optional optical frame ID and
-timestamps. Replay expects aligned pinhole images. The lab validator prepares
-an archive with supported distortion and optionally imports RGB timestamps
-before replay. Replay writes `poses.npy`, `poses.csv`, `metrics.json` and its
-effective configuration. Use the live CLI for USB input, streamed JSONL,
-a latest-only preview and optional MP4.
+正常评估运行 **200 个控制器接纳的动作**。成功只更新统计，硬件安全停止、故障和授权上限独立生效。分析时同时核对 [评估完整性](docs/LAB_V3_TASKS_CN.md#七任务固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
 
-## Enable diagnostic inference
+正式评估先进行[授权前初始化](docs/LAB_V3_TASKS_CN.md#授权前初始化)，稳定后冻结目标并保存现场图。加 `--visualize` 可[实时查看目标与误差](docs/LAB_V3_TASKS_CN.md#实时目标显示)。核对通过后再启动发送端和授权。评估自动写入[实验日志](docs/LAB_V3_TASKS_CN.md#实验日志)。同一父目录下的 `summary.csv` 按回合汇总感知计分和控制器回执。
 
-Set the artifact, explicit extrinsic status and transforms, manual TCP,
-gripper opening and fixed goal in a copy of
-[`configs/policy_push_cube_smoke.yaml`](configs/policy_push_cube_smoke.yaml).
-Pass it to either CLI with `--policy-config`. Without the flag the CLIs run
-perception only. With it, inspect the nested `policy` field in
-`live_results.jsonl` or `policy_results.jsonl` and run metadata in the metrics
-file. Live preview and recording use the same action overlay.
+## 开发机验证
 
-The default policy smoke configuration uses manual robot state. For live
-operation, the optional ROS1 reader receives the controller's EE position and
-estimated gripper width. Policy use of the EE as an unverified TCP proxy
-requires explicit configuration. The camera test extrinsic remains
-`uncalibrated`. Lab D456 perception-to-policy inference with manual robot
-state has passed. Use the daily launchers for USB and ROS on the lab computer.
-[ROS1 state acquisition and verification](docs/ROS_STATE_ACQUISITION.md)
-
-## Evaluate position estimation
-
-Position estimation defaults to `disabled`. Pass
-`--state-estimation-config configs/state_estimation_shadow.yaml` to replay,
-live, or the full lab replay to write a separate `state_estimation.jsonl`.
-Shadow mode estimates XYZ position and velocity in the camera frame solely
-for diagnostics. Policy inference uses its existing raw-pose path and gates.
-Use a fresh output directory for each run. [Lab examples](LAB_DEPLOYMENT_QUICKSTART.md#位置估计-shadow-mode)
-
-Run the five-method comparison without a camera, visual models, or Policy.
-The synthetic trajectory includes starts, stops, variable sampling and skipped
-camera frames. All methods see the same seeded perturbations.
+在独立的 Python 3.10+ 环境中安装[基础依赖](pyproject.toml)并运行[离线测试](tests/README.md)。已有感知环境请先核对依赖版本。L515 现场使用指定的 SDK 路径，详见[相机配置](docs/LAB_SETUP_CN.md)。
 
 ```bash
-KF_WORK=$(mktemp -d /tmp/panda-kf.XXXXXXXX)
-python scripts/evaluate_state_estimation.py --synthetic --seed 2026 --scenario mixed \
-  --state-estimation-config configs/state_estimation_shadow.yaml --output "$KF_WORK/mixed"
+python3 -m pip install -e '.[test]'
+PANDA_GPU_REGRESSION=0 python3 -m pytest -ra
 ```
 
-Use `--input /path/to/poses.csv` or one live, policy or shadow JSONL episode
-to compare recorded measurements. Recorded input defaults to `clean`, which
-preserves its measurements and dropouts. For injected faults use `--scenario`
-with `random-dropout`, `occlusion`, `noise`, `outliers`, `drift`,
-`reregistration`, or `mixed`. For example, `--scenario occlusion
---occlusion-seconds 0.1 0.25 0.55` removes measurements in three windows.
-These are simulated gaps in the measurement stream. Physical occlusion can
-also corrupt pose measurements accepted upstream.
+## 文档导航
 
-The comparison writes `metrics.json` and `trajectory.jsonl`. It calculates
-translation RMSE and MAE against synthetic truth or an independent CSV
-supplied with `--ground-truth`. The CSV must supply
-`frame_id,stream_epoch,frame_number,x_m,y_m,z_m` for each input frame, in the
-same optical coordinate frame. With raw recordings alone, use the
-availability, recovery, uncertainty and raw-disagreement metrics. Add
-`--assume-static` for a recording confirmed stationary. Static jitter is the
-mean displacement between consecutive trusted estimates during static
-intervals. Error metrics use each method's trusted frames, so compare
-availability and error together. Recovery timing reports the elapsed time since
-the first gap frame and the delay after measurements resume, ending at a trusted,
-measurement-backed estimate. The motion-lag fit uses trusted estimates against
-independent moving ground truth at 5 ms increments. Filter computation time
-excludes perception, Policy and log I/O.
+| 操作 | 文档 |
+|---|---|
+| 换机或更新版本 | [双机同步与私有文件](docs/GITHUB_SYNC.md) · [模型文件与来源](models/README.md) |
+| 复核 L515 外参、TCP、限位 | [标定和预检](docs/LAB_SETUP_CN.md) |
+| 检查 YOLO、FoundationPose、回放、Mock 和成功判据 | [感知与诊断](docs/LAB_PERCEPTION_CN.md) |
+| 连接 ROS、只读预览、授权和停止 | [控制器与 ROS](docs/PANDA_HARDWARE_ROS.md) · [Franky 只读检查](docs/FRANKY_READONLY.md) |
+| 独立硬件操作 | [控制参数](docs/CONTROLLER_CONFIGURATION_CN.md) · [运动测试](docs/MOTION_TEST_CN.md) · [Cartesian Home](docs/CARTESIAN_HOME_CN.md) |
+| 理解数据流或追溯历史 | [当前架构](docs/architecture/README.md) |

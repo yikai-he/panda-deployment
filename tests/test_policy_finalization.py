@@ -5,10 +5,15 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from panda_deployment import controller as motion_controller, gripper
 
 from offline_experiments.phase6e.episode import decision, outcome, schedule, wait_ns
-from test_cartesian_home import frame, rig
-from test_controller_replay import Clock, fm, franky_readonly, hc, summaries
+
+from helpers.cartesian import frame
+from helpers.hardware import Clock
+from helpers.replay import summaries
+from panda_deployment import franky_motion as fm, franky_readonly
+from scripts import panda_hardware_controller as hc
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
                                   "target_limit", "contact", "join_failed", "not_stationary", "grip_failed"])
 def test_last_window(case, rig, monkeypatch):
     clock = Clock()
-    for module in (hc, fm, franky_readonly):
+    for module in (hc, fm, franky_readonly, motion_controller, gripper):
         monkeypatch.setattr(module, "time", clock)
     rows = summaries(monkeypatch)
     adapter = hc.load_preview_adapter(ROOT / "configs/policy_reach_lab_v3.example.yaml")
@@ -59,7 +64,7 @@ def test_last_window(case, rig, monkeypatch):
         clock.sleep(.02)
         ctrl.read()
     def feedback():
-        ctrl.gripper_sample = dict(host_observed_monotonic_ns=clock.ns, registers={"gPO":0})
+        ctrl.gripper_sample = dict(host_observed_monotonic_ns=clock.ns, registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=255))
     feedback()
     assert ctrl.arm(policy=task, steps=n) is None
     arm_sequence = ctrl.sequence
@@ -80,7 +85,7 @@ def test_last_window(case, rig, monkeypatch):
             sign = 0 if case == "idle" else 1
             if progress.remaining == 1 and case in ("zero", "reverse"):
                 sign = 0 if case == "zero" else -1
-            request = hc.ActionPreview(ctrl.session_id, ctrl.sequence, "b"*32, [sign]*3+[-1], True, True, task)
+            request = hc.ActionPreview(ctrl.session_id, ctrl.sequence, "b"*32, [sign]*3+[1], True, True, task)
             recent = [(ctrl.sequence, clock.ns, ctrl.measurement)]
             reply, candidate = hc.submit_xyz_action(ctrl, adapter, request, recent, arm_sequence,
                                                     lambda: False, finish_task=False)

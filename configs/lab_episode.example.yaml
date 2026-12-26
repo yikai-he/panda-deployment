@@ -1,0 +1,22 @@
+# Copy to configs/local/episode.yaml. One file per episode.
+task: push_cuboid
+goal_world_m: auto  # Or a fixed [x, y, z] in Policy World, metres
+# Live inference or --setup-only. Omit goal_mode to infer auto or fixed.
+# goal_mode: capture  # Push and Window only. Place at goal first, then restore.
+# setup_from: ../../../outputs/setup_001/setup.json  # Relative to this YAML, overrides goal.
+# Automatic Reach only
+table_z_base_m: null
+reach_height_m: 0.15
+# Automatic Window only
+closed_marker_base_m: null
+opening_axis_base: null
+decisions: decisions.jsonl       # Replay only, relative to episode.yaml
+stabilize_yaw: false
+success_frames: 3  # Consecutive valid decisions. Use 1 for a momentary button event.
+# Optional transform per target, mapping task coordinates into the exported CAD.
+T_cad_task_object: {}
+# Live diagnostics with the existing ROS Reader. Use only one offset source.
+ipc_directory: null
+tcp_offset_ee_m: null
+# Live push_cuboid, button, window_close and hammer. Measured rows [width, dx, dy, dz] in EE, metres, increasing width.
+pad_offsets_by_width_m: null

@@ -72,6 +72,7 @@ def main():
     d = limits.dynamics
     print(f"{control.policy_hz} Hz，每轴 {1000*control.xyz_scale_m:g} mm，三轴合长 {1000*math.sqrt(3)*control.xyz_scale_m:.3f} mm")
     if limits.tcp_workspace is not None:
+        print("fixed_closed，闭合 TCP 偏移为模型估算，需核实闭合端点、实际指垫中心与下缘净空")
         print("Base EE 范围 (m)", limits.workspace_min, limits.workspace_max)
         print("Base TCP 范围 (m)", *[tuple(round(x, 9) for x in b) for b in limits.tcp_workspace])
         print("训练目标 Z 下限 (m)", TRAINING_TARGET_MIN_M[2])

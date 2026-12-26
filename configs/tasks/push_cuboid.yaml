@@ -1,0 +1,7 @@
+task: push_cuboid
+artifact: experts/push_cuboid/best.pt
+gripper_mode: policy_controlled
+observation_targets: [cuboid]
+goal: object_translation
+success: object_in_radius_at_goal_height
+training_goal: {delta_base_m: [0.20, 0, 0], radius_m: 0.060}

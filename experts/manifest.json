@@ -1,0 +1,32 @@
+{
+  "button": {
+    "variant": "maniskill_button_r7_4096",
+    "training_seed": 0,
+    "transitions": 4096000,
+    "checkpoint_sha256": "96720b823b6f765b7faaa48591db84ead6abed50947348d31a7a711c0e7e3467"
+  },
+  "hammer": {
+    "variant": "maniskill_hammer_r6_3072",
+    "training_seed": 0,
+    "transitions": 3072000,
+    "checkpoint_sha256": "ca18b0d9c7819998d74b3139047b10e045e737d15780bc47157820e57cdfc723"
+  },
+  "push_cuboid": {
+    "variant": "maniskill_sequence_r2_r3",
+    "training_seed": 0,
+    "transitions": 6144000,
+    "checkpoint_sha256": "ae5bddccd6efebe0a5410fb3c9a8efc8b97531c9af139fcdbc412e6da4f29f00"
+  },
+  "reach": {
+    "variant": "maniskill_sawyer_five_r2",
+    "training_seed": 0,
+    "transitions": 4096000,
+    "checkpoint_sha256": "142ba4abb9299c633fedd7b4342d7f55e38ac5eb8cdd0ec7f57131fe931003ad"
+  },
+  "window_close": {
+    "variant": "maniskill_sequence_r1_r4",
+    "training_seed": 0,
+    "transitions": 3072000,
+    "checkpoint_sha256": "fcbdc85f336a2e778c7ce4a2aa7c3431116240aca550ccef5743c51ab3a603c2"
+  }
+}

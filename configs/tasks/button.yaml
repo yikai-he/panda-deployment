@@ -1,0 +1,7 @@
+task: button
+artifact: experts/button/best.pt
+gripper_mode: policy_controlled
+observation_targets: [button_cap]
+goal: button_pressed
+success: button_depth_reached
+training_goal: {activation_depth_m: 0.015}

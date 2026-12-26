@@ -5,6 +5,8 @@ import math
 from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
 
+from .lab_tasks import CONTROL, LAB_POLICY_IDS, DYNAMIC_POLICIES, STREAM_POLICIES
+
 SCHEMA_VERSION = 1
 ROBOT_BASE = "robot_base"
 HARDWARE_STATE_TOPIC = "/panda_hardware/state"
@@ -16,7 +18,7 @@ POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
 PUSH_TASK = "panda-push-cube-v3"
 REACH_TASK = "panda-reach-v3"
-LAB_REACH_TASK = "panda-reach-lab-v3"
+LAB_REACH_TASK = LAB_POLICY_IDS["reach"]
 REACH_TASKS = (REACH_TASK, LAB_REACH_TASK)
 CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
 
@@ -112,6 +114,9 @@ class RobotState:
     fault_reason: Optional[str] = None
     frame_id: str = ROBOT_BASE
 
+    task_steps: Optional[int] = None
+    task_start_sequence: Optional[int] = None
+
     @classmethod
     def from_payload(cls, payload):
         if not isinstance(payload, dict):
@@ -123,6 +128,10 @@ class RobotState:
 
     def __post_init__(self):
         check_header(self.session_id, self.sequence, self.timestamp_ns, self.frame_id)
+        if self.task_steps is not None or self.task_start_sequence is not None:
+            if (type(self.task_steps) is not int or not 0 <= self.task_steps <= CONTROL["horizon"]
+                    or type(self.task_start_sequence) is not int or not 0 <= self.task_start_sequence < self.sequence):
+                raise ValueError("invalid task progress")
         if self.controller_status not in CONTROLLER_STATES or type(self.valid) is not bool:
             raise ValueError("invalid controller status or state validity")
         if self.measurement is not None and not isinstance(self.measurement, RobotMeasurement):
@@ -169,6 +178,9 @@ class ActionPreview:
     execute_xyz: bool = False
     task: bool = False
     policy_task: Optional[str] = None
+    tcp_offset_ee_m: Optional[XYZ] = None
+    finish: Optional[str] = None
+    pad_calibration_id: Optional[str] = None
 
     def __post_init__(self):
         check_session_id(self.session_id)
@@ -181,8 +193,26 @@ class ActionPreview:
             raise ValueError("execute_xyz must be boolean")
         if type(self.task) is not bool or (self.task and not self.execute_xyz):
             raise ValueError("task requires XYZ execution")
-        if self.policy_task is not None and self.policy_task not in (PUSH_TASK, *REACH_TASKS):
-            raise ValueError("unsupported action policy task")
+        if self.execute_xyz and self.policy_task in STREAM_POLICIES:
+            if not self.task or any(abs(x) > 1 for x in self.action):
+                raise ValueError("Lab-v3 requires bounded task actions")
+            if self.policy_task in DYNAMIC_POLICIES:
+                digest = self.pad_calibration_id
+                if (self.tcp_offset_ee_m is not None or not isinstance(digest, str) or len(digest) != 64
+                        or any(c not in "0123456789abcdef" for c in digest)):
+                    raise ValueError("Dynamic gripper requires dynamic pad calibration without tcp_offset_ee_m")
+            else:
+                if self.action[3] != 1 or self.pad_calibration_id is not None:
+                    raise ValueError("fixed-closed Lab-v3 requires the closed gripper action")
+                object.__setattr__(self, "tcp_offset_ee_m", finite_vector(self.tcp_offset_ee_m, 3, "tcp_offset_ee_m"))
+            if self.finish is not None:
+                raise ValueError("Lab-v3 completion is controlled by the authorized step budget")
+        elif self.finish is not None or self.tcp_offset_ee_m is not None or self.pad_calibration_id is not None:
+            raise ValueError("unexpected task execution metadata")
+        elif self.policy_task is not None and self.policy_task not in (PUSH_TASK, *REACH_TASKS):
+            if self.execute_xyz or self.policy_task not in LAB_POLICY_IDS.values():
+                raise ValueError("unsupported action policy task")
+
 
 
 @dataclass(frozen=True)
@@ -244,11 +274,13 @@ def encode(message):
         raise ValueError("unsupported control message")
     payload = asdict(message)
     if kind == "action_preview":
-        for field in ("execute_xyz", "task", "policy_task"):
+        for field in ("execute_xyz", "task", "policy_task", "tcp_offset_ee_m", "finish", "pad_calibration_id"):
             if not payload[field]:
                 del payload[field]
     if kind == "motion_result" and payload["gripper_status"] is None:
         del payload["gripper_status"], payload["gripper_gpo"]
+    if kind == "robot_state" and payload["task_steps"] is None:
+        del payload["task_steps"], payload["task_start_sequence"]
     if kind == "robot_state" and payload["measurement"] is not None:
         for field in ("robot_mode", "commanded_ee_quaternion_base_xyzw"):
             if payload["measurement"][field] is None:

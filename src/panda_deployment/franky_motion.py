@@ -174,9 +174,14 @@ class Limits:
     measured_ee_speed_limit_m_s: Optional[float] = None
     measured_ee_speed_warning_m_s: Optional[float] = None
     tcp_offset_ee_m: Optional[tuple] = None
+    pad_offsets_by_width_m: Optional[tuple] = None
+    dynamic_tcp_workspace: Optional[tuple] = None
+    robotiq_caps: Optional[tuple] = None
 
     @cached_property
     def tcp_workspace(self):
+        if self.dynamic_tcp_workspace is not None:
+            return self.dynamic_tcp_workspace
         if self.tcp_offset_ee_m is None:
             return None
         # The fixed Base box is translated once at the nominal Home orientation.
@@ -187,10 +192,15 @@ class Limits:
         if self.tcp_workspace is None:
             return
         from .perception.transforms import rotation_matrix_xyzw
-        rotated = rotation_matrix_xyzw(quaternion) @ self.tcp_offset_ee_m
+        rotation = rotation_matrix_xyzw(quaternion)
         low, high = self.tcp_workspace
-        if not all(a <= p + d <= b for a, p, d, b in zip(low, position, rotated, high)):
-            raise RuntimeError(f"{label} TCP is outside the approved workspace")
+        # The box is convex. Checking every knot covers all interpolated openings
+        # even while the fingers move between two controller samples.
+        offsets = (row[1:] for row in self.pad_offsets_by_width_m) if self.pad_offsets_by_width_m else (self.tcp_offset_ee_m,)
+        for offset in offsets:
+            rotated = rotation @ offset
+            if not all(a <= p + d <= b for a, p, d, b in zip(low, position, rotated, high)):
+                raise RuntimeError(f"{label} TCP is outside the approved workspace")
 
     @property
     def reset_segment_limit_m(self):
@@ -224,7 +234,7 @@ class Limits:
         return d.source, d.acceleration_m_s2, d.jerk_m_s3
 
     @classmethod
-    def load(cls, path, *, first_move=False, require_approved_dynamics=False, reach_only=False):
+    def load(cls, path, *, first_move=False, require_approved_dynamics=False, reach_only=False, object_task=None):
         """Hardware only. Never read or merge simulation defaults here."""
         path = Path(path).resolve()
         config = read_limits(path)
@@ -233,6 +243,27 @@ class Limits:
                 key in section for section in (config, safety)
                 for key in ("offline_only", "configuration_source", "execution_mode")):
             raise ValueError("hardware limits require a site file without offline or mode declarations")
+        if object_task is not None:
+            from .lab_tasks import DYNAMIC_TASKS, SITE_LIMIT_TASKS
+            if object_task not in SITE_LIMIT_TASKS or config.get("lab_task") != object_task:
+                raise ValueError("Controller task does not match the site limits")
+            limits = cls._parse(config, path, "hardware_explicit", require_approved_dynamics=True, reach_only=True)
+            if object_task in DYNAMIC_TASKS:
+                from .action_adapter import PadCalibration
+                if config.get("tcp_offset_ee_m") is not None:
+                    raise ValueError("Dynamic gripper cannot use a fixed TCP offset")
+                pads = PadCalibration(config.get("pad_offsets_by_width_m"))
+                bounds = tuple(finite_vector(config.get(k), 3, k) for k in
+                               ("tcp_workspace_min_base_m", "tcp_workspace_max_base_m"))
+                if any(a >= b for a,b in zip(*bounds)):
+                    raise ValueError("Invalid dynamic TCP workspace")
+                caps = tuple(config.get(k) for k in ("robotiq_max_speed", "robotiq_max_force"))
+                if any(type(x) is not int or not 0 <= x <= 255 for x in caps):
+                    raise ValueError("Dynamic gripper requires approved Robotiq speed and force byte limits")
+                return replace(limits, pad_offsets_by_width_m=tuple(map(tuple, pads.table.tolist())),
+                               dynamic_tcp_workspace=bounds, robotiq_caps=caps)
+            offset = finite_vector(config.get("tcp_offset_ee_m"), 3, "tcp_offset_ee_m")
+            return replace(limits, tcp_offset_ee_m=offset)
         return cls._parse(config, path, "hardware_explicit", first_move, require_approved_dynamics, reach_only)
 
     @classmethod

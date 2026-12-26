@@ -1,38 +1,43 @@
 # Panda Deployment Architecture
 
+## Lab-v3 deployment
+
+All seven tasks use the same [entry points](../LAB_V3_TASKS_CN.md). The GPU host
+loads one SAC checkpoint or one multi-head BC checkpoint. The selected task
+sets the observation targets, goal geometry, success rule and gripper mode.
+
 ```mermaid
 flowchart TD
-    Disk["Recorded aligned RGB-D"] --> P["YOLO-Seg and CUDA FoundationPose<br/>tracking and recovery"]
-    USB["RealSense D456 via USB<br/>aligned and rectified RGB-D"] --> P
-    P --> Pose["Raw ObjectPoseEstimate"]
-    Pose --> KF["Optional shadow position Kalman filter"]
-    KF --> Diag["state_estimation.jsonl"]
-    Pose --> TF["SE(3) to policy world"]
-    Cal["YAML transforms<br/>camera extrinsic currently uncalibrated"] --> TF
-    TF --> Obs["39D observation"]
-    Manual["YAML manual TCP and gripper or live ROS1 state proxy"] --> Obs
-    Goal["YAML manual goal"] --> Obs
-    Hist["Previous accepted policy observation"] --> Obs
-    Obs --> Policy["CPU PyTorch cube SAC actor"]
-    Policy --> A["Raw 4D action or null"]
-    Pose --> Out["JSONL, metrics, live preview and MP4"]
-    A --> Out
+    RGBD["L515 RGB-D"] --> P["YOLO and FoundationPose or nail depth"]
+    P --> L["Latest pose set"]
+    State["Controller feedback"] --> Reader["ROS reader and local snapshot"]
+    Reader --> H["Timestamped TCP and gripper history"]
+    H --> D["8 Hz decision clock"]
+    L --> D
+    D --> G["Disarmed setup and frozen goal"]
+    G --> E["39D observation and episode scoring"]
+    E --> A["LabPolicy.act"]
+    A --> F["frames.jsonl"]
+    F --> S["ROS sender"]
+    S --> C["Hardware controller"]
+    Auth["Local authorization"] --> C
+    C --> State
 ```
 
-Both CLIs share the perception pipeline and optional `PolicySession`. The
-policy session gates the current pose and input age, builds one observation per
-processed frame and records the result. The preview and MP4 share a renderer.
-Replay also keeps its pose CSV and NPY formats. Inference uses only the local
-exported artifact and existing PyTorch. The explicit frame and task contract
-belongs to that artifact. [Perception internals](current_perception_architecture.md)
-· [Policy contract](../POLICY_INFERENCE.md)
+| Module | Responsibility |
+|---|---|
+| lab_site.py | Resolve episode settings and check site geometry and camera inputs |
+| policy_state.py | Validate incoming ROS snapshots |
+| lab_async.py | Align observations, reject stale samples and follow a single authorization |
+| lab_initialization.py | Estimate stable positions, capture or reuse a goal and save setup.json before authorization |
+| lab_episode.py | Initialize the goal, build observations and score the fixed horizon |
+| lab_policy.py | Validate the actor contract, select a BC head or SAC actor and mask actions |
+| action_adapter.py | Apply measured TCP geometry and convert actions to targets |
+| controller.py | Admit, supervise and stop motion |
+| gripper.py | Check Robotiq feedback, ownership and gripper commands |
+| episode_reset.py | Validate and execute separately requested resets |
 
-Replay and live share one optional position estimator. It consumes validated
-visual translations or a missing measurement and reports a separate estimate,
-its covariance, and trust status. [Position estimator](current_perception_architecture.md#position-estimation)
-
-The current boundary ends at diagnostic action output. A separate ROS1 process
-can supply reported Panda EE and gripper readings with local receive times.
-Measured TCP geometry, camera extrinsics, state synchronization and a
-measured task goal remain future work. [ROS1 and IPC data flow](../ROS_STATE_ACQUISITION.md)
-· [Training contract reference](panda_mjx_contract.md)
+The ROS node owns device connections and the polling loop. The controller
+reports accepted steps. A completed evaluation includes the fresh post-stop
+observation after step 200. Calibration and physical acceptance remain site
+responsibilities. See [site checks](../LAB_SETUP_CN.md).

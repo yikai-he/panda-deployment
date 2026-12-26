@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from scripts import compare_reach_speed as compare
-from scripts.panda_motion_test import PROFILES
+from scripts.panda_motion_test import PROFILES, SpeedTest
 
 
 def log(path, session, fault=None):
@@ -58,3 +58,21 @@ def test_comparison(tmp_path,monkeypatch,capsys):
 def test_invalid_trial(tmp_path,fault):
     with pytest.raises(ValueError):
         compare.metrics(log(tmp_path/"bad.jsonl","a",fault))
+
+def test_log_uses_recorded_pad_offset(tmp_path):
+    path = log(tmp_path/"pad.jsonl", "pad")
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    probe = SpeedTest(64)
+    for row in rows:
+        data = row["data"]
+        if row["event"] == "request":
+            data["action"][3] = 1
+        if row["event"] == "reference":
+            data.update(probe.reference(data["step"] - 1))
+        if row["event"] == "state":
+            # 90 degree pitch: the local Z offset is projected onto base X.
+            data["ee_quaternion_base_xyzw"] = [0, 2**-.5, 0, 2**-.5]
+            data["ee_position_base_m"][0] += .07413163
+    path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+    _, _, values = compare.metrics(path)
+    assert values["中段负 X 速度中位数 mm/s"] == pytest.approx(4.)

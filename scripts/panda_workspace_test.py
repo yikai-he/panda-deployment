@@ -79,7 +79,7 @@ class Probe:
         world = rotation @ goal + self.adapter.world_from_base[:3, 3]
         if not all(lo <= x <= hi for lo, x, hi in zip(TRAINING_TARGET_MIN_M, world, TRAINING_TARGET_MAX_M)):
             raise RuntimeError("参考超出训练范围")
-        return [*(delta / self.adapter.control.xyz_scale_m).tolist(), -1.]
+        return [*(delta / self.adapter.control.xyz_scale_m).tolist(), motion.LAB_GRIPPER_ACTION]
 
     def verify_return(self, state, session):
         if (not isinstance(state, motion.RobotState) or state.session_id != session or not state.valid
@@ -109,7 +109,7 @@ def main(argv=None):
             probe = Probe(face, args.distance_mm)
             print(face, "Base TCP 目标 mm", [round(x*1000, 4) for x in probe.point(HALF-1)],
                   "距边界 mm", round((probe.span-probe.distance)*1000, 3))
-        print("200 步，8 Hz，夹爪请求张开，单方向接近后沿原轴返回 Home。")
+        print("200 步，8 Hz，要求夹爪已闭合，单方向接近后沿原轴返回 Home。")
         if not args.execute:
             print("仅离线预览，未验证可达性或净空。")
             return 0

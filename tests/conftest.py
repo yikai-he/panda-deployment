@@ -2,6 +2,9 @@ import sys
 
 import pytest
 
+pytest.register_assert_rewrite("helpers.hardware", "helpers.replay")
+pytest_plugins = ("helpers.cartesian",)
+
 
 @pytest.fixture
 def reset_validator(tmp_path):

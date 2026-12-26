@@ -1,0 +1,7 @@
+task: push_cube
+artifact: artifacts/panda-push-cube-lab-v3
+gripper_mode: fixed_closed
+observation_targets: [cube]
+goal: object_translation
+success: object_in_radius_at_goal_height
+training_goal: {delta_base_m: [0, 0.11, 0], radius_m: 0.035}

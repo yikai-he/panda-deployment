@@ -13,7 +13,7 @@ def measured(pos):
 
 @pytest.mark.parametrize("face,axis,end", [
     ("front", 0, .715), ("back", 0, .255), ("left", 1, .142),
-    ("right", 1, -.218), ("up", 2, .3497755), ("down", 2, .0297755)])
+    ("right", 1, -.218), ("up", 2, .35486837), ("down", 2, .03486837)])
 def test_round_trip(face, axis, end):
     probe = ws.Probe(face)
     assert probe.point(99)[axis] == pytest.approx(end)
@@ -21,7 +21,7 @@ def test_round_trip(face, axis, end):
     pos = list(ws.HOME)
     for i in range(len(probe)):
         x, y, z, grip = probe.action(i, measured(pos))
-        assert grip == -1
+        assert grip == 1
         pos = [p + d*.020 for p,d in zip(pos,(y,-x,z))]
         assert ws.Limits.lab_reach().contains(pos)
         assert probe.tcp(pos, ws.XYZW) == pytest.approx(probe.point(i))

@@ -2,16 +2,23 @@
 from collections import deque
 from dataclasses import replace
 import json
+import math
 from pathlib import Path
 import threading
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
+from panda_deployment import controller as motion_controller, gripper
 
 from scripts import ros_state_reader as client
-from test_cartesian_home import frame, rig
-from test_controller_replay import Clock, FakeRos, fm, franky_readonly, hc, summaries
+from panda_deployment.lab_tasks import DYNAMIC_TASKS, OBJECT_TASKS
+
+from helpers.cartesian import frame
+from helpers.hardware import Clock, FakeRos
+from helpers.replay import summaries
+from panda_deployment import franky_motion as fm, franky_readonly
+from scripts import panda_hardware_controller as hc
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml"
 
@@ -22,14 +29,17 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("planner", "lab_reach_not_stationary"),
     ("two", "task_step_limit"), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
     ("manual", "stop_requested"), ("late_stop", "stop_requested"),
-    ("disconnect", "xyz_action_sender_disconnected"), ("grip", "robotiq_stop_unconfirmed"),
+    ("disconnect", "xyz_action_sender_disconnected"), ("grip", "lab_reach_gripper_not_closed"),
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
+    *((task, "task_step_limit") for task in OBJECT_TASKS),
+    ("hammer", "task_step_limit"), ("hammer_open_contact", "robotiq_opening_contact"),
+    ("hammer_no_ack", "robotiq_target_not_acknowledged"), ("hammer_horizon", "task_step_limit"),
 ])
 @pytest.mark.parametrize("direct", [False, True])
 def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     clock, ros, grants = Clock(), FakeRos(), deque()
-    for module in (hc, fm, franky_readonly):
+    for module in (hc, fm, franky_readonly, motion_controller, gripper):
         monkeypatch.setattr(module, "time", clock)
 
     class Event(threading.Event):
@@ -47,7 +57,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     sock.socket.return_value.recvfrom.side_effect = receive
     rows = summaries(monkeypatch)
     adapter = hc.load_preview_adapter(CONFIG)
-    adapter.diagnostic_goal_world_m = [.038, .595, .0697755]
+    adapter.diagnostic_goal_world_m = [.038, .595, .07486837]
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01,
                      target_error_limit_m=.045, timeout=.25 if case == "timeout" else 60.)
     if direct:
@@ -59,6 +69,20 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                                                            target_error_limit_m=.045))
         rig.site.write_text(json.dumps(config))
         limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
+    hammer = case.startswith("hammer")
+    dynamic = hammer or case in DYNAMIC_TASKS
+    if case in OBJECT_TASKS or hammer:
+        config = json.loads(rig.site.read_text())
+        config.update(lab_task=case, tcp_offset_ee_m=[0,0,-.074], measured_ee_speed_limit_m_s=.01,
+                      workspace_min_base_m=limits.workspace_min,
+                      position_limits=dict(config["position_limits"], target_error_limit_m=.045))
+        if dynamic:
+            config.pop("tcp_offset_ee_m")
+            config.update(lab_task="hammer" if hammer else case, pad_offsets_by_width_m=[[0,0,0,-.08],[.08,0,0,-.06]],
+                          tcp_workspace_min_base_m=[.2,-.5,.01], tcp_workspace_max_base_m=[.8,.5,.5],
+                          robotiq_max_speed=20, robotiq_max_force=5)
+        rig.site.write_text(json.dumps(config))
+        adapter, limits = hc.load_lab_controller(config["lab_task"], rig.site)
     robot = rig.robot
     robot.active = False
     robot.poll_motion.side_effect = lambda: not robot.active
@@ -84,7 +108,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
 
     waiting_samples = []
     def state(_):
-        raw = frame(0, angle=0)
+        raw = frame(0, angle=-math.pi/4 if hammer else 0)
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
         if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner", "cancel_wait"):
@@ -123,8 +147,13 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         nonlocal old, retried
         s = hc.decode(m.data)
         assert s.sequence < 2000
-        ros.subscribers[hc.ROBOTIQ_INPUT](NS(gACT=1, gGTO=1, gSTA=3, gOBJ=3,
-                                             gFLT=0, gPR=1 if case == "grip" else 0, gPO=0, gCU=0))
+        feedback = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0,
+                        gPR=1 if case == "grip" and receipts else 255, gPO=255, gCU=0)
+        if dynamic:
+            feedback.update(gPR=0, gPO=3)
+            if commands and case != "hammer_no_ack":
+                feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
+        ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         if s.sequence == 2:
             steps = 200 if case == "two" else 2
             grants.append(f"{clock.ns} {steps} 20 5".encode())
@@ -142,6 +171,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if results and s.controller_status in ("fault","disarmed","stopped"):
             if case == "two" and not retried:
                 assert s.controller_status == "disarmed" and s.measurement.robot_mode == "Idle"
+                assert s.task_steps == 200
                 retried = True
                 grants.append(f"{clock.ns} 1 20 5".encode())
                 return
@@ -154,7 +184,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             old = None
             return
         sign = 0 if case == "zero" else -1 if case == "reverse" and receipts else 1
-        action = hc.ActionPreview(s.session_id, s.sequence, "b"*32, [sign]*3+[-1], True, True, hc.LAB_REACH_TASK)
+        action = hc.ActionPreview(s.session_id, s.sequence, "b"*32, [sign]*3+[.5 if dynamic else 1],
+                                  True, True, adapter.policy_task,
+                                  [0,0,-.074] if case in OBJECT_TASKS and not dynamic else None, None,
+                                  adapter.pads.calibration_id if dynamic else None)
         wire = hc.encode(action)
         if not old:
             old = wire
@@ -182,8 +215,27 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert [r["accepted_action_count"] for r in rows] == [200,1]
         assert rows[0]["observed_action_acceptance_hz"] == pytest.approx(8)
         assert rows[0]["episode_id"] != rows[1]["episode_id"]
-        assert len(commands) == 2 and all(c.rPR == 0 for c in commands)
-    if reason == "task_step_limit":
+        assert not commands
+    if dynamic:
+        assert commands[0].rPR == 191 and commands[0].rGTO == 1
+        assert (commands[0].rSP, commands[0].rFR) == (20, 5)
+        if reason == "task_step_limit":
+            assert len(commands) == 1
+            assert rows[0]["stop_confirmed"] and rows[0]["final_controller_state"] == "disarmed"
+            assert results[-1].gripper_status == "closing_contact"
+            if case == "hammer_horizon":
+                assert len(receipts) == 2
+                assert receipts[0][0]["submission_tcp_world_m"][2] == pytest.approx(.089)
+                assert receipts[1][0]["submission_tcp_world_m"][2] == pytest.approx(.079)
+        else:
+            assert commands[-1].rGTO == 0 and rows[0]["final_controller_state"] == "fault"
+    elif case in OBJECT_TASKS:
+        assert len(receipts) == 2 and not commands
+        assert rows[0]["policy_task"] == adapter.policy_task
+        assert rows[0]["stop_confirmed"] and rows[0]["final_controller_state"] == "disarmed"
+        assert rows[0]["accepted_action_count"] == 2
+        assert "reach_lifecycle" not in rows[0]
+    elif reason == "task_step_limit":
         for row in rows:
             life = row["reach_lifecycle"]
             assert row["stop_confirmed"] and row["final_controller_state"] == "disarmed"
@@ -206,13 +258,13 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ("controlled_stop_failed", "stop_unconfirmed"), ("motion_completion_timeout", "motion_timeout"),
     ("task_action_rejected", "action_rejected"), ("xyz_action_sender_disconnected", "sender_lost"),
 ])
-def test_client_terminal_result(monkeypatch, reason, outcome):
+def test_client_terminal_result(monkeypatch, tmp_path, reason, outcome):
     clock = Clock()
     monkeypatch.setattr(client, "time", clock)
     session = "a"*32
     initial = dict(session_id="reader", controller_state=dict(session_id=session, sequence=5))
-    policy = dict(action_ready_monotonic_ns=clock.ns, execution_mode="inference_only",
-                  action_valid=True, observation_valid=True, task=hc.LAB_REACH_TASK, action=[0,0,0,-1],
+    policy = dict(sample_ns=clock.ns, source="native_sac", action_ready_monotonic_ns=clock.ns, execution_mode="inference_only",
+                  action_valid=True, observation_valid=True, task=hc.LAB_REACH_TASK, action=[0,0,0,1],
                   robot_state=dict(status="ok", controller_status="armed", controller_sequence=5,
                                    reader_session_id="reader", controller_session_id=session))
     monkeypatch.setattr(client, "live_policy_rows", lambda *a, **k: iter([policy]))
@@ -228,7 +280,15 @@ def test_client_terminal_result(monkeypatch, reason, outcome):
             results.append(hc.encode(hc.MotionResult(sid,seq,clock.time_ns(),"failed","old")))
         status = "stopped" if reason in ("task_step_limit","stop_requested") else "failed"
         results.append(hc.encode(hc.MotionResult(session,5,clock.time_ns(),status,reason)))
-    response = client.send_task_actions(FakeRos(), NS(publish=publish), [], replies, results, None, None, initial)
+    from panda_deployment.experiment_log import log_execution
+    frames = tmp_path / "frames.jsonl"
+    frames.touch()
+    response = log_execution(frames, lambda record: client.send_task_actions(
+        FakeRos(), NS(publish=publish), [], replies, results, None, frames, initial, record=record))
+    sent, receipt, terminal = map(json.loads, (tmp_path / "execution.jsonl").read_text().splitlines())
+    assert sent["event"] == "sent" and receipt["event"] == "receipt" and terminal["event"] == "result"
+    assert receipt["data"]["request_id"] == sent["data"]["request_id"]
+    assert receipt["data"]["accepted"] and terminal["data"] == response
     assert response["motion_result"]["reason"] == reason
     assert response["episode_outcome"] == outcome and response["task_success"] is None
     assert response["task_steps_remaining"] == 0

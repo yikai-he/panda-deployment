@@ -200,3 +200,47 @@ def send_gripper(ros, input_type, output_type, position, speed, force):
         sub.unregister()
         if pub is not None:
             pub.unregister()
+
+
+class RegistrationGrip:
+    """Observe a stopped Robotiq without opening, resetting or re-squeezing."""
+    def __init__(self, sample, target, sent_ns, now):
+        r = sample["registers"]
+        if (target is None or sample["host_observed_monotonic_ns"] < sent_ns
+                or r["gGTO"] != 1 or r["gPR"] != target):
+            raise RuntimeError("unconfirmed gripper command at pause")
+        if r["gOBJ"] == 3 and not _at_target(r, target):
+            raise RuntimeError("unconfirmed endpoint at pause")
+        self.target = target
+        self.start = now
+        self.moving = r["gOBJ"] == 0
+        self.contact = r["gOBJ"]
+        self.position = None if self.moving else r["gPO"]
+        self.last = sample["host_observed_monotonic_ns"]
+        self.count = 0
+
+    def observe(self, sample, now):
+        if not gripper_fresh(sample, now):
+            raise RuntimeError("gripper feedback unavailable during pause")
+        r = sample["registers"]
+        stamp = sample["host_observed_monotonic_ns"]
+        if r["gPR"] != self.target:
+            raise RuntimeError("gripper target changed during pause")
+        if self.moving:
+            # gOBJ is meaningful only with gGTO set. Require stop echo and
+            # independent position samples after our single rGTO=0 command.
+            if r["gGTO"] != 0 or stamp <= self.start:
+                if self.count or now - self.start >= ROBOTIQ_MAX_AGE_NS:
+                    raise RuntimeError("gripper stop unconfirmed")
+                return False
+        elif r["gGTO"] != 1 or r["gOBJ"] != self.contact:
+            raise RuntimeError("gripper contact changed during pause")
+        if self.position is None:
+            self.position = r["gPO"]
+        if abs(r["gPO"] - self.position) > ROBOTIQ_POSITION_TOLERANCE:
+            raise RuntimeError("gripper position changed during pause")
+        if stamp > self.last:
+            self.count += 1
+            self.last = stamp
+        # An opening obstruction must not trigger automatic motion.
+        return self.count >= 3 and self.contact != 1

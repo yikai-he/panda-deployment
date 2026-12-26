@@ -54,6 +54,8 @@ def episode_outcome(status, reason):
         return "action_rejected"
     if reason == "motion_completion_timeout":
         return "motion_timeout"
+    if reason == "perception_recovery_timeout":
+        return "perception_timeout"
     if reason == "xyz_action_sender_disconnected":
         return "sender_lost"
     if reason in ("controlled_stop_failed", "controlled_stop_not_stationary",

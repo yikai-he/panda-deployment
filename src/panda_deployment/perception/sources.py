@@ -78,6 +78,13 @@ class LiveFrameSource:
         self._error: BaseException | None = None
         self._startup_error: BaseException | None = None
 
+    def acquisition_stamp(self):
+        """Inspect camera liveness without consuming the pending RGB-D frame."""
+        with self._condition:
+            if self._ended or self._error or self._latest is None:
+                return None
+            return self._latest.acquisition_monotonic_ns
+
     def start(self) -> bool:
         """Wait for backend readiness. Return false when the run was stopped."""
         with self._condition:

@@ -176,6 +176,8 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
     except (Exception, KeyboardInterrupt) as exc:
         if task_stream:
             summary = decisions.episode.metrics.report()
+            if getattr(decisions, "recovery", None):
+                summary.update(decisions.recovery.report(time.monotonic_ns()))
             summary.update(status="interrupted" if isinstance(exc, KeyboardInterrupt) else "error",
                            evaluation_complete=False, task_success=None, error_type=type(exc).__name__,
                            error=str(exc), task=task, source=source_name, run_id=info["run_id"])

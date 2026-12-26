@@ -27,6 +27,10 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("peak", "task_step_limit"), ("above_peak", "task_step_limit"),
     ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "lab_reach_not_stationary"),
     ("planner", "lab_reach_not_stationary"),
+    ("hammer_pause_motion", "task_step_limit"), ("hammer_pause_contact", "task_step_limit"),
+    ("hammer_pause_open", "perception_recovery_timeout"),
+    ("pause", "task_step_limit"), ("pause_timeout", "perception_recovery_timeout"),
+    ("pause_dead", "xyz_action_sender_disconnected"), ("pause_stop", "stop_requested"),
     ("two", "task_step_limit"), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
     ("manual", "stop_requested"), ("late_stop", "stop_requested"),
     ("disconnect", "xyz_action_sender_disconnected"), ("grip", "lab_reach_gripper_not_closed"),
@@ -153,6 +157,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             feedback.update(gPR=0, gPO=3)
             if commands and case != "hammer_no_ack":
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
+                if case == "hammer_pause_motion" and len(receipts) == 1:
+                    feedback.update(gGTO=commands[-1].rGTO, gOBJ=0)
+                if case == "hammer_pause_open" and s.controller_status == "moving":
+                    feedback.update(gOBJ=1)
         ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         if s.sequence == 2:
             steps = 200 if case == "two" else 2
@@ -188,6 +196,24 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                   True, True, adapter.policy_task,
                                   [0,0,-.074] if case in OBJECT_TASKS and not dynamic else None, None,
                                   adapter.pads.calibration_id if dynamic else None)
+        if "pause" in case and len(receipts) == 1:
+            if s.controller_status == "armed":
+                return
+            assert s.task_steps == 1
+            if s.pause_sequence:
+                assert not robot.active and s.measurement.robot_mode == "Idle"
+                if case == "pause_stop":
+                    grants.append(b"stop")
+                    return
+                if case == "pause_dead":
+                    return
+            if reason == "task_step_limit" and clock.ns - receipts[0][1] > 1_000_000_000:
+                assert s.pause_sequence
+                action = replace(action, resume_sequence=s.pause_sequence)
+            elif s.pause_sequence and s.sequence == s.pause_sequence + 1:
+                pass  # untagged action while paused must be discarded
+            else:
+                action = hc.RegistrationHold(s.session_id, s.sequence, s.task_start_sequence, adapter.policy_task)
         wire = hc.encode(action)
         if not old:
             old = wire
@@ -211,6 +237,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
+    if case.startswith("pause"):
+        assert len(receipts) == (2 if case == "pause" else 1)
+        if case == "pause":
+            assert receipts[-1][0]["pause_duration_ms"] > 500
     if case == "two":
         assert [r["accepted_action_count"] for r in rows] == [200,1]
         assert rows[0]["observed_action_acceptance_hz"] == pytest.approx(8)
@@ -220,7 +250,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert commands[0].rPR == 191 and commands[0].rGTO == 1
         assert (commands[0].rSP, commands[0].rFR) == (20, 5)
         if reason == "task_step_limit":
-            assert len(commands) == 1
+            if case == "hammer_pause_motion":
+                assert [c.rGTO for c in commands] == [1, 0, 1]
+            else:
+                assert len(commands) == 1
             assert rows[0]["stop_confirmed"] and rows[0]["final_controller_state"] == "disarmed"
             assert results[-1].gripper_status == "closing_contact"
             if case == "hammer_horizon":

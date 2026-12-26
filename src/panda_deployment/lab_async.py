@@ -62,7 +62,7 @@ class StateHistory:
             if not self.samples or stamp > self.samples[-1][0]:
                 identity = {k: row.get(k) for k in ("reader_session_id", "controller_session_id",
                                                     "controller_sequence", "controller_status", "status",
-                                                    "task_start_sequence", "task_steps")}
+                                                    "task_start_sequence", "task_steps", "pause_sequence")}
                 self.samples.append((stamp, np.r_[tcp, width], identity))
             self.error = None
 
@@ -98,7 +98,8 @@ class StateHistory:
                 row = dict(tcp_base_m=state[:3], width_m=float(state[3]))
                 if (all(r["status"] == "ok" and type(r["controller_sequence"]) is int for r in (identity, anchor))
                         and identity["controller_sequence"] <= anchor["controller_sequence"]
-                        and identity["controller_status"] == anchor["controller_status"]):
+                        and identity["controller_status"] == anchor["controller_status"]
+                        and identity["pause_sequence"] == anchor["pause_sequence"]):
                     row["robot_state"] = dict(anchor, task_steps=identity["task_steps"])
                 return row, self.generation, [t, end]
             raise ValueError("camera timestamp outside robot history")
@@ -314,6 +315,10 @@ def percentiles(metrics):
 
 def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stream=False, setup_only=False, visualize=False):
     """GPU resources belong to the perception thread. No ROS command publisher."""
+    from .registration_recovery import RegistrationRecovery
+    recovery = RegistrationRecovery(getattr(source, "acquisition_stamp", None))
+    if task_stream:
+        decisions.recovery = recovery
     stop = Event()
     pipeline_ready = Event()
     latest = Latest(decisions.builder.targets)
@@ -334,6 +339,11 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
 
     def perceive():
         pipeline = build_pipeline()
+        if task_stream:
+            for tracker in getattr(pipeline, "pipelines", {}).values():
+                estimator = getattr(tracker, "estimator", None)
+                if estimator is not None:
+                    estimator.register = recovery.wrap(estimator.register)
         pipeline_ready.set()
         frames = 0
         with (output / "perception.jsonl").open("x") as log:
@@ -390,7 +400,8 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                     due = now + PERIOD
                 if missed:
                     decisions.reset_history()
-                record = clock.tick(packet, history, now)
+                record = (recovery.tick(clock, packet, history, now) if task_stream
+                          else clock.tick(packet, history, now))
                 counts[record["scheduler"]] += 1
                 if setup and setup.phase in ("initial", "rechecking") and pipeline_ready.is_set():
                     longest = max(longest, len(setup.samples))
@@ -450,6 +461,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                                if first_decision is not None and now > first_decision else None)
     summary.update(decisions.episode.metrics.report())
     if task_stream:
+        summary.update(recovery.report(now))
         summary["executed_steps"] = (history.progress[1] if history.progress and clock.session
                                      and history.session == clock.session[0]
                                      and history.progress[0] == clock.start_sequence else None)

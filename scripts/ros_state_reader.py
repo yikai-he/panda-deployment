@@ -16,7 +16,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
-    HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, ActionPreview, MotionResult, decode, encode,
+    HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, RegistrationHold, ActionPreview, MotionResult, decode, encode,
 )
 from panda_deployment.lab_tasks import LAB_POLICY_IDS, STREAM_POLICIES
 from panda_deployment.task_progress import episode_outcome
@@ -67,7 +67,7 @@ def live_policy_rows(path, *, latest=False, preview_only=False, on_record=None):
             on_record(row)
         if preview_only and row.get("execution_disabled") is True and row.get("scheduler") == "tracking":
             return row.get("controller_preview") or {}
-        return row.get("policy") or {}
+        return row.get("registration_hold") or row.get("policy") or {}
 
     with path.open("rb") as stream:
         end = stream.seek(0, 2)
@@ -251,7 +251,23 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
         if not draining and now >= next_read_ns:
             next_read_ns = now + PERIOD_NS
             policy = next(rows)
-            if fresh_task_decision(policy, time.monotonic_ns()):
+            if policy and policy.get("registration_wait") is True:
+                snap = fresh_controller_snapshot(directory, "moving")
+                current = snap and snap["controller_state"]
+                stamp = policy.get("tick_ns")
+                if (current and type(stamp) is int and 0 <= now - stamp <= 200_000_000
+                        and 0 <= now - snap["received_monotonic_ns"] <= 200_000_000
+                        and session == current["session_id"] == policy.get("controller")
+                        and initial["session_id"] == snap["session_id"] == policy.get("reader")
+                        and current.get("task_start_sequence") == policy.get("start") == snapshot.get("task_start_sequence")
+                        and current["sequence"] > last_sequence and policy.get("task") in LAB_POLICY_IDS.values()):
+                    hold = RegistrationHold(session, current["sequence"], policy["start"], policy["task"])
+                    pub.publish(encode(hold))
+                    last_sequence = current["sequence"]
+                    deadline = time.monotonic() + 10
+                    if record:
+                        record("registration_wait", asdict(hold))
+            elif fresh_task_decision(policy, time.monotonic_ns()):
                 state = fresh_controller_snapshot(directory, "armed", "moving")
                 if state is not None:
                     observed = policy.get("robot_state") or {}
@@ -259,10 +275,12 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                     if (observed.get("status") == "ok" and observed.get("controller_status") in ("armed", "moving")
                             and observed.get("reader_session_id") == initial["session_id"] == state["session_id"]
                             and observed.get("controller_session_id") == session == state["controller_state"]["session_id"]
+                            and observed.get("pause_sequence") == state["controller_state"].get("pause_sequence")
                             and type(sequence) is int and last_sequence < sequence <= state["controller_state"]["sequence"]):
                         request = ActionPreview(session, sequence, uuid.uuid4().hex,
                                                 policy["action"],
                                                 execute_xyz=True, task=True,
+                                                resume_sequence=observed.get("pause_sequence"),
                                                 pad_calibration_id=policy.get("pad_calibration_id"),
                                                 tcp_offset_ee_m=policy.get("tcp_offset_ee_m") if policy.get("task") in STREAM_POLICIES else None,
                                                 policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))

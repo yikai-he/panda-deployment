@@ -140,7 +140,8 @@ class RosPolicyState:
             if measurement is not None:
                 xyz, width = measurement["ee_position_base_m"], measurement["gripper_width_m"]
                 ee_quaternion = measurement["ee_quaternion_base_xyzw"]
-            row.update(task_steps=controller.get("task_steps") if controller else None,
+            row.update(pause_sequence=controller.get("pause_sequence") if controller else None,
+                       task_steps=controller.get("task_steps") if controller else None,
                        task_start_sequence=controller.get("task_start_sequence") if controller else None,
                        ee_quaternion_base_xyzw=ee_quaternion,
                        controller_status=None if controller is None else controller["controller_status"],

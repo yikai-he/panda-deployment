@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     PUSH_TASK, REACH_TASK, LAB_REACH_TASK,
-    ActionPreview, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
+    ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
     finite_vector, unit_quaternion,
 )
 from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
@@ -43,7 +43,7 @@ from panda_deployment.controller import (
     execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start, within_ttl,
 )
 from panda_deployment.gripper import (
-    ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
+    RegistrationGrip, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
     gripper_move, lab_closed, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
@@ -333,10 +333,38 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             controller.stop("robotiq_step_failed")
             return False
 
+    paused_grip = None
+
+    def hold_registration(request, now):
+        nonlocal paused_grip
+        if (not windowed or controller.status != "moving" or not progress.remaining
+                or request.session_id != controller.session_id or request.policy_task != policy_task
+                or request.task_start_sequence != arm_sequence
+                or request.state_sequence <= max(controller.last_command_sequence, controller.pause_anchor)
+                or not any(seq == request.state_sequence and 0 <= now - stamp <= 200_000_000
+                           for seq, stamp, _ in recent)):
+            return
+        try:
+            first = controller.pause_started is None
+            controller.registration_hold(now, request.state_sequence)
+            if first and dynamic_gripper:
+                controller.pause_grip_ready = False
+                paused_grip = RegistrationGrip(controller.gripper_sample, grip_sent, grip_sent_ns, now)
+                if paused_grip.moving:
+                    stop_robotiq(gripper_pub, robotiq_output_type, grip_sent, *task_settings)
+        except Exception:
+            controller.log.exception("Perception pause stop submission failed")
+            controller.stop("controlled_stop_failed")
+
     def handle_action(task_active, now):
         nonlocal last_preview_sequence, xyz_candidate, xyz_request, grip_pending, accepted_steps
+        nonlocal paused_grip, grip_sent
         try:
             request = decode(pending.popleft())
+            if isinstance(request, RegistrationHold):
+                if task_active:
+                    hold_registration(request, now)
+                return None
             if not isinstance(request, ActionPreview):
                 raise ValueError("expected an action_preview message")
         except (ValueError, RecursionError, OverflowError) as exc:
@@ -345,6 +373,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller.diagnostics.event("ERROR", "invalid_action")
             ros.logwarn(f"Panda preview: {exc}")
             return None
+        resuming = controller.pause_started is not None
+        if resuming or request.resume_sequence is not None:
+            if (not resuming or controller.pause_sequence is None
+                    or request.resume_sequence != controller.pause_sequence
+                    or request.state_sequence <= controller.pause_anchor
+                    or not any(seq == request.state_sequence and 0 <= now - stamp <= 200_000_000
+                               for seq, stamp, _ in recent)):
+                return None
         if not request.execute_xyz:
             reply, last_preview_sequence = preview_action(
                 controller, preview_adapter, request, recent, last_preview_sequence,
@@ -384,6 +420,13 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     controller.log.warning("Reach action refused: %s", json.dumps(reply, allow_nan=False))
         elif execute_task:
             submitted_ns = time.monotonic_ns()
+            if resuming:
+                if paused_grip is not None and paused_grip.moving:
+                    grip_sent = None  # force an explicit fresh target even if rPR is unchanged
+                paused_grip = None
+                reply["pause_duration_ms"] = (submitted_ns - controller.pause_started) / 1e6
+                controller.pause_started = controller.pause_sequence = controller.pause_position = None
+                controller.log.info("Perception recovery complete, resumed after %.1f ms", reply["pause_duration_ms"])
             interval, arm_interval = progress.accept(submitted_ns, reply["arm_submitted"])
             if windowed:
                 accepted_steps += 1
@@ -664,16 +707,33 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             if execute_xyz and controller.status == "moving" and (
                     (disconnected := preview_sub.get_num_connections() != 1)
                     or (not controller.finishing_task
-                        and time.monotonic_ns() - progress.last_message_ns >= XYZ_HEARTBEAT_TIMEOUT_NS)):
+                        and time.monotonic_ns() - (controller.pause_heartbeat if controller.pause_started is not None
+                                                  else progress.last_message_ns) >= XYZ_HEARTBEAT_TIMEOUT_NS)):
                 controller.diagnostics.fail("xyz_action_sender_disconnected",
                                             "sender connection count != 1" if disconnected else "accepted action timeout")
                 controller.stop("xyz_action_sender_disconnected")
             now = time.monotonic_ns()
+            # Handle registration ahead of normal action cadence and contact
+            # classification. It can only request a controlled stop, never a move.
+            if (windowed and task_settings is not None and controller.status == "moving" and pending
+                    and not interrupted() and grip_health(now)):
+                try:
+                    candidate = decode(pending[-1])
+                except (ValueError, RecursionError, OverflowError):
+                    candidate = None
+                if isinstance(candidate, RegistrationHold):
+                    hold_registration(candidate, now)
             if task_settings is not None and controller.status in ("armed", "moving"):
                 if not grip_health(now):
                     controller.stop("robotiq_feedback_unavailable")
                 elif fixed and not lab_closed(controller.gripper_sample, now):
                     controller.stop("lab_reach_gripper_not_closed")
+                elif dynamic_gripper and controller.pause_started is not None:
+                    try:
+                        controller.pause_grip_ready = paused_grip.observe(controller.gripper_sample, now)
+                    except RuntimeError as exc:
+                        controller.log.error("Registration pause: %s", exc)
+                        controller.stop("perception_pause_gripper_unsafe")
                 elif dynamic_gripper and grip_sent is not None and now >= progress.next_ns and (
                         controller.gripper_sample["host_observed_monotonic_ns"] < grip_sent_ns
                         or controller.gripper_sample["registers"]["gGTO"] != 1
@@ -743,7 +803,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             # This measurement precedes any command handled below. Keep the final count
             # visible on fresh disarmed samples after a confirmed stop.
             if windowed and accepted_steps is not None:
-                state = replace(state, task_steps=accepted_steps, task_start_sequence=arm_sequence)
+                state = replace(state, task_steps=accepted_steps, task_start_sequence=arm_sequence,
+                                pause_sequence=controller.pause_sequence)
             if preview_adapter is not None:
                 task_active = task_settings is not None
                 if state.valid and (state.measurement.robot_mode == "Idle" or

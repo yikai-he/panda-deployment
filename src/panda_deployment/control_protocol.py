@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 from .lab_tasks import CONTROL, LAB_POLICY_IDS, DYNAMIC_POLICIES, STREAM_POLICIES
 
 SCHEMA_VERSION = 1
+RECOVERY_NS = 15_000_000_000
 ROBOT_BASE = "robot_base"
 HARDWARE_STATE_TOPIC = "/panda_hardware/state"
 HARDWARE_RESULT_TOPIC = "/panda_hardware/result"
@@ -116,6 +117,7 @@ class RobotState:
 
     task_steps: Optional[int] = None
     task_start_sequence: Optional[int] = None
+    pause_sequence: Optional[int] = None
 
     @classmethod
     def from_payload(cls, payload):
@@ -128,6 +130,11 @@ class RobotState:
 
     def __post_init__(self):
         check_header(self.session_id, self.sequence, self.timestamp_ns, self.frame_id)
+        if self.pause_sequence is not None:
+            positive_int(self.pause_sequence, "pause_sequence")
+            if (self.controller_status != "moving" or self.task_steps is None or not self.valid
+                    or self.pause_sequence > self.sequence or self.fault_reason):
+                raise ValueError("invalid pause acknowledgement")
         if self.task_steps is not None or self.task_start_sequence is not None:
             if (type(self.task_steps) is not int or not 0 <= self.task_steps <= CONTROL["horizon"]
                     or type(self.task_start_sequence) is not int or not 0 <= self.task_start_sequence < self.sequence):
@@ -170,6 +177,21 @@ class RobotCommand:
 
 
 @dataclass(frozen=True)
+class RegistrationHold:
+    session_id: str
+    state_sequence: int
+    task_start_sequence: int
+    policy_task: str
+
+    def __post_init__(self):
+        check_session_id(self.session_id)
+        positive_int(self.state_sequence, "state_sequence")
+        if (type(self.task_start_sequence) is not int or not 0 <= self.task_start_sequence < self.state_sequence
+                or self.policy_task not in LAB_POLICY_IDS.values()):
+            raise ValueError("invalid registration hold")
+
+
+@dataclass(frozen=True)
 class ActionPreview:
     session_id: str
     state_sequence: int
@@ -181,6 +203,7 @@ class ActionPreview:
     tcp_offset_ee_m: Optional[XYZ] = None
     finish: Optional[str] = None
     pad_calibration_id: Optional[str] = None
+    resume_sequence: Optional[int] = None
 
     def __post_init__(self):
         check_session_id(self.session_id)
@@ -193,6 +216,10 @@ class ActionPreview:
             raise ValueError("execute_xyz must be boolean")
         if type(self.task) is not bool or (self.task and not self.execute_xyz):
             raise ValueError("task requires XYZ execution")
+        if self.resume_sequence is not None:
+            positive_int(self.resume_sequence, "resume_sequence")
+            if not self.task or self.policy_task not in LAB_POLICY_IDS.values() or self.state_sequence <= self.resume_sequence:
+                raise ValueError("resume requires a new Lab-v3 task observation")
         if self.execute_xyz and self.policy_task in STREAM_POLICIES:
             if not self.task or any(abs(x) > 1 for x in self.action):
                 raise ValueError("Lab-v3 requires bounded task actions")
@@ -267,18 +294,20 @@ class MotionResult:
 
 
 def encode(message):
-    kinds = {RobotState: "robot_state", RobotCommand: "robot_command",
+    kinds = {RegistrationHold: "registration_hold", RobotState: "robot_state", RobotCommand: "robot_command",
              CommandReceipt: "command_receipt", MotionResult: "motion_result", ActionPreview: "action_preview"}
     kind = kinds.get(type(message))
     if kind is None:
         raise ValueError("unsupported control message")
     payload = asdict(message)
     if kind == "action_preview":
-        for field in ("execute_xyz", "task", "policy_task", "tcp_offset_ee_m", "finish", "pad_calibration_id"):
+        for field in ("execute_xyz", "task", "policy_task", "tcp_offset_ee_m", "finish", "pad_calibration_id", "resume_sequence"):
             if not payload[field]:
                 del payload[field]
     if kind == "motion_result" and payload["gripper_status"] is None:
         del payload["gripper_status"], payload["gripper_gpo"]
+    if kind == "robot_state" and payload["pause_sequence"] is None:
+        del payload["pause_sequence"]
     if kind == "robot_state" and payload["task_steps"] is None:
         del payload["task_steps"], payload["task_start_sequence"]
     if kind == "robot_state" and payload["measurement"] is not None:
@@ -306,6 +335,8 @@ def decode(text):
         raise ValueError("invalid control message envelope")
     payload = envelope["payload"]
     try:
+        if envelope["kind"] == "registration_hold":
+            return RegistrationHold(**payload)
         if envelope["kind"] == "robot_state":
             return RobotState.from_payload(payload)
         if envelope["kind"] == "robot_command":

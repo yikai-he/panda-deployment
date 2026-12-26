@@ -13,7 +13,7 @@ from .cartesian_home import (
 )
 from .control_protocol import (
     ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
-    RobotCommand, RobotMeasurement, RobotState, decode, encode,
+    RECOVERY_NS, RobotCommand, RobotMeasurement, RobotState, decode, encode,
 )
 from .diagnostics import EpisodeDiagnostics, log_motion_event
 from .franky_motion import (
@@ -117,6 +117,9 @@ class Controller:
         self.joined = False
         self.finishing_task = False
         self.final_idle_confirmed = False
+        self.pause_started = self.pause_sequence = self.pause_position = None
+        self.pause_heartbeat = self.pause_anchor = 0
+        self.pause_grip_ready = True
         self.resetting = False
         self.diagnostics = EpisodeDiagnostics()
         self.commanded_position = None
@@ -357,6 +360,10 @@ class Controller:
             if interrupted():
                 return self._rejected(command, "stop_requested", requested_distance)
             now = time.monotonic_ns()
+            if self.pause_started is not None and (
+                    self.pause_sequence is None or now - self.pause_started >= RECOVERY_NS
+                    or now - self.pause_heartbeat >= XYZ_HEARTBEAT_TIMEOUT_NS or now >= self.deadline_ns):
+                return self._rejected(command, "perception_recovery_expired", requested_distance)
             if not updating and now >= self.arm_until_ns:
                 return self._rejected(command, "arm_window_expired", requested_distance)
             if ((expires_ns is not None and now >= expires_ns)
@@ -411,6 +418,42 @@ class Controller:
             self.log_termination("sdk_motion_error", level=logging.ERROR, sdk_error=repr(exc))
             raise
 
+    def registration_hold(self, now, anchor):
+        # The ROS loop authenticates the session and anchor before calling this.
+        if self.pause_started is None:
+            self.pause_started = now
+            self.rest_samples.clear()
+            self.log.warning("Perception pause: braking, automatic resume possible")
+            if not self.joined:
+                self.robot.move(self.sdk.CartesianPoseStopMotion(), asynchronous=True)
+        self.pause_anchor = anchor
+        self.pause_heartbeat = now
+
+    def _supervise_pause(self):
+        now = time.monotonic_ns()
+        if now - self.pause_started >= RECOVERY_NS:
+            self.stop("perception_recovery_timeout")
+            return
+        if self.pause_position is None and now - self.pause_started >= int(STOP_WAIT_S * 1e9):
+            self.stop("controlled_stop_not_stationary")
+            return
+        if not self.joined:
+            self.poll_motion()
+            return  # require fresh samples after the stop command joins
+        if self.sample.robot_mode != "Idle" or self._rest_issue():
+            raise RuntimeError("robot not stationary after perception stop")
+        self._record_rest()
+        if self.pause_position is None:
+            if self._rest_confirmed():
+                self.pause_position = self.sample.ee_position_base_m
+        elif (not self._rest_confirmed() or
+              math.dist(self.pause_position, self.sample.ee_position_base_m) > self.limits.preview_tolerance):
+            raise RuntimeError("robot moved during perception pause")
+        if self.pause_position is not None and self.pause_grip_ready and self.pause_sequence is None:
+            self.pause_sequence = self.sequence + 1
+            self.submitted_target_ee_base_m = None
+            self.log.warning("Perception pause confirmed, awaiting fresh observations")
+
     def _supervise_active(self, stream, policy_task):
         """Check motion before polling. Only a completed one-shot needs landing evaluation."""
         actual = self.sample.ee_position_base_m
@@ -431,6 +474,9 @@ class Controller:
             self.diagnostics.reversal_sample(math.dist(actual, target))
         active_distance = check_motion_envelope(self.sample, self.start, target, self.limits, stream=stream)
 
+        if self.pause_started is not None:
+            self._supervise_pause()
+            return
         if not self.joined:
             self.poll_motion()
             if self.joined and stream and not self.finishing_task:
@@ -650,6 +696,7 @@ class Controller:
                                  reason=self.fault_reason or (end_reason if horizon else "stop_requested"))
         self.finishing_task = False
         self.final_idle_confirmed = False
+        self.pause_started = self.pause_sequence = self.pause_position = None
         self.status = "fault" if self.fault_reason else ("disarmed" if horizon else "stopped")
         if not accepted:
             self.command = None

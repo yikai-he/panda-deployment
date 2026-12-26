@@ -114,8 +114,11 @@ def test_dynamic_margin_replays_low_push_target_without_changing_guard(task):
     assert worst["violation_mm"] == pytest.approx(.018548152)
     assert dynamic_tcp_snapshot(limits, actual, feedback, 400000000)["feedback_width"] is None
     # The target margin must not create an automatic recovery move.
-    with pytest.raises(ValueError, match="reverse"):
-        adapter.preview([0, 0, -1, 0], measurement=state(.099),
+    held = adapter.preview([0, 0, -1, 0], measurement=state(.099),
+                           dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+    assert held.candidate_ee_target_base_m == pytest.approx(state(.099).ee_position_base_m)
+    with pytest.raises(ValueError, match="outside"):
+        adapter.preview([0, 0, 1, 0], measurement=actual,
                         dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
 
 
@@ -150,3 +153,68 @@ def test_dynamic_timing_and_stop_summary():
     assert row["dynamic_tcp"]["worst_opening"]["violation_mm"] == 0
     diag.begin("test", 2, "action-task", adapter.policy_task, 200, None)
     assert diag.echo_count == 0 and diag.stop_feedback is None
+
+
+def test_push_held_height_preserves_horizontal_motion():
+    # Episode ab46bb7c, observed position and width. The rejected action was
+    # not logged, so exercise a synthetic +X, +Y, downward request.
+    adapter, limits = load_lab_controller("push_cuboid", None)
+    position = (.5337057071510523, -.044150649484993476, .10126218363750279)
+    width = .05522123893805309
+    state = RobotMeasurement(1, position, (0, 0, 0, 1), (0,)*7, (0,)*7, (0,)*6, width)
+    candidate = adapter.preview([-.25, .75, -1, .2], measurement=state,
+                                dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+    target = candidate.candidate_ee_target_base_m
+    np.testing.assert_allclose(np.subtract(target, position), [.015, .005, 0], atol=1e-12)
+    assert "dynamic_tcp_workspace" in candidate.target_limit_reasons
+    limits.check_tcp(target, state.ee_quaternion_base_xyzw, "target")
+    tcp = adapter.tcp_position_base(target, state.ee_quaternion_base_xyzw, width)
+    np.testing.assert_allclose(candidate.candidate_target_base_m, tcp)
+    np.testing.assert_allclose(candidate.accumulated_target_world_m, transform_point(adapter.world_from_base, tcp))
+
+
+@pytest.mark.parametrize("task", DYNAMIC_TASKS)
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("side", [-1, 1])
+def test_dynamic_margin_is_directional_on_each_face(task, axis, side):
+    from panda_deployment.lab_tasks import HAMMER_START_XYZW
+    adapter, limits = load_lab_controller(task, None)
+    q = HAMMER_START_XYZW if task == "hammer" else (0, 0, 0, 1)
+    lower, upper = limits.dynamic_tcp_workspace
+    offsets = adapter.pads.table[:, 1:] @ rotation_matrix_xyzw(q).T
+    face = (lower[axis] - min(offsets[:, axis]) if side < 0
+            else upper[axis] - max(offsets[:, axis]))
+
+    def preview(clearance, step):
+        pos = [.52, -.04, .2]
+        pos[axis] = float(face - side * clearance)
+        state = RobotMeasurement(1, pos, q, (0,)*7, (0,)*7, (0,)*6, .04)
+        delta = np.zeros(3)
+        delta[axis] = side * step
+        action = [*(adapter.world_from_base[:3, :3] @ delta / .02), 0.]
+        c = adapter.preview(action, measurement=state, dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+        target = c.candidate_ee_target_base_m
+        limits.check_tcp(target, q, "target")
+        return (target[axis] - pos[axis]) * side
+
+    assert preview(.002, .010) == pytest.approx(0)
+    assert preview(.002, -.001) == pytest.approx(-.001)
+    assert preview(.002, -.010) == pytest.approx(-.010)
+    assert preview(.008, .010) == pytest.approx(.004)
+    with pytest.raises(ValueError, match="outside"):
+        preview(-.00001, -.010)
+
+
+def test_tilted_corner_holds_two_axes_and_checks_both_orientations():
+    adapter, limits = load_lab_controller("push_cuboid", None)
+    q = (0., .001, 0., float(np.sqrt(1 - .001**2)))
+    vertical = (0, 0, 0, 1)
+    def preview(x, measured, commanded):
+        state = RobotMeasurement(1, (x, -.184, .2), measured, (0,)*7, (0,)*7, (0,)*6, .08)
+        return adapter.preview([1, -1, .5, -1], measurement=state, commanded_orientation=commanded,
+                               dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+    result = preview(.301, q, vertical)
+    assert result.candidate_ee_target_base_m == pytest.approx((.301, -.184, .21))
+    for measured, commanded in ((vertical, q), (q, vertical)):
+        with pytest.raises(ValueError, match="outside"):
+            preview(.30005, measured, commanded)

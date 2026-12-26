@@ -233,15 +233,28 @@ class ActionAdapter:
             lower, upper = dynamic_tcp_workspace
             # The physical box remains unchanged. Reserve tracking and braking
             # room on all six faces, in addition to the gripper opening span.
-            low = np.maximum(lower, DYNAMIC_TCP_BOUNDS[0]) - offsets.min(axis=0) + DYNAMIC_TCP_TARGET_MARGIN_M
-            high = np.minimum(upper, DYNAMIC_TCP_BOUNDS[1]) - offsets.max(axis=0) - DYNAMIC_TCP_TARGET_MARGIN_M
+            lower = np.maximum(lower, DYNAMIC_TCP_BOUNDS[0])
+            upper = np.minimum(upper, DYNAMIC_TCP_BOUNDS[1])
+            hard_low = lower - offsets.min(axis=0)
+            hard_high = upper - offsets.max(axis=0)
+            low = hard_low + DYNAMIC_TCP_TARGET_MARGIN_M
+            high = hard_high - DYNAMIC_TCP_TARGET_MARGIN_M
             if not np.all(low <= high):
                 raise ValueError("No feasible TCP workspace across gripper openings")
-            bounded = np.clip(ee_target, low, high)
+
+            # Never use the margin rule to recover from a hard violation. Both
+            # measured and held orientations must permit holding the current EE.
+            actual = np.asarray(actual_ee)
+            measured = rotation_matrix_xyzw(measurement.ee_quaternion_base_xyzw)
+            measured_tcps = actual + self.pads.table[:, 1:] @ measured.T
+            if not (np.all(measured_tcps >= lower) and np.all(measured_tcps <= upper)
+                    and np.all(actual >= hard_low) and np.all(actual <= hard_high)):
+                raise ValueError("Current EE is outside the dynamic TCP workspace")
+
+            # Inside a margin, hold outward requests at the measured coordinate.
+            # Allow inward increments without forcing a jump to the inner face.
+            bounded = np.clip(ee_target, np.minimum(low, actual), np.maximum(high, actual))
             if not np.array_equal(bounded, ee_target):
-                # Never turn clipping into a recovery move from outside the box.
-                if np.any(np.abs(bounded - ee_target) > np.abs(np.asarray(actual_ee) - ee_target) + 1e-9):
-                    raise ValueError("Dynamic TCP clipping would reverse the requested motion")
                 ee_target = tuple(bounded.tolist())
                 tcp = bounded + rotation @ self.pads.offset(width)
                 target_base = tuple(tcp.tolist())

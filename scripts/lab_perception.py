@@ -157,8 +157,7 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
     if task_stream:
         cfg = yaml.safe_load(config.read_text())
         files = dict(camera=live, episode=episode, calibration=calibration, perception=config,
-                     task=ROOT / "configs/tasks" / f"{task}.yaml",
-                     local_task=ROOT / "configs/local/tasks" / f"{task}.yaml")
+                     task=ROOT / "configs/tasks" / f"{task}.yaml")
         for key in ("registry", "foundationpose_config", "nail_axis_config"):
             if cfg.get(key) and (key != "nail_axis_config" or task == "hammer"):
                 files[key] = ROOT / cfg[key]

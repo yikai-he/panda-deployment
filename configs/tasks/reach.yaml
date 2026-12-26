@@ -4,7 +4,7 @@ gripper_mode: fixed_closed
 observation_targets: [cube]
 goal: fixed_world_point
 success: tcp_in_radius
-goal_world_m: [null, null, null]  # 现场回合目标，Policy World
+goal_world_m: [0.072981499, 0.710571349, 0.15]  # 固定目标，Policy World
 T_cad_task_object:  # 核对 CAD 与任务物体的原点和轴向
   - [1, 0, 0, 0]
   - [0, 1, 0, 0]

@@ -130,7 +130,7 @@ def test_shared_limits_without_json(monkeypatch, capsys):
     assert data["configuration_path"] == limits.configuration_path
     assert tuple(data["dynamics_factors"]) == limits.dynamics.factors == (.05,)*3
     assert data["measured_ee_speed_warning_m_s"] == limits.measured_ee_speed_warning_m_s == .040
-    assert data["measured_ee_speed_limit_m_s"] == limits.max_speed == .060
+    assert data["measured_ee_speed_limit_m_s"] == .060 < limits.max_speed
     assert tuple(data["route"]["workspace_min_base_m"]) == limits.workspace_min
     assert tuple(data["route"]["workspace_max_base_m"]) == limits.workspace_max
     route = home.MA_START
@@ -174,7 +174,7 @@ def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samp
     else:
         assert cli.main(args + ["--execute-direct"]) == 0
     rig.robot.move.assert_called_once_with("home", asynchronous=True)
-    backend.assert_called_once_with(Limits.lab_reach(), "mock")
+    backend.assert_called_once_with(replace(Limits.lab_reach(), measured_ee_speed_limit_m_s=.060), "mock")
     rig.sdk.RelativeDynamicsFactor.assert_called_with(.05, .05, .05)
     assert ("measured_ee_speed_m_s" in caplog.text) == (samples == 3)
 

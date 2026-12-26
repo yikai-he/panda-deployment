@@ -44,6 +44,8 @@ def test_task_preview(task, tmp_path):
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps(dict(source_contract=data)))
     info = cli.preview(cfg, path, [1,-1,.5,-.4])
+    assert info["measured_ee_speed_limit_m_s"] == .08
+    assert info["measured_ee_speed_warning_m_s"] == .04
     assert info["execution_disabled"] and info["control"]["control_freq"] == 8
     assert info["masked_action"][3] == (-.4 if task in DYNAMIC_TASKS else 1)
     assert (info["hardware_tcp_offset_ee_m"] is None) == (task in DYNAMIC_TASKS)
@@ -66,7 +68,7 @@ def test_no_implicit_execution(role, flags, monkeypatch):
     monkeypatch.setattr(cli.subprocess, "call", run)
     for task in TASKS:
         assert cli.main(role, ["--task", task]) == 0
-        if task != "reach":
+        if task != "reach" and (role == "policy" or task in DYNAMIC_TASKS):
             with pytest.raises(SystemExit):
                 cli.main(role, ["--task", task, *flags])
     run.assert_not_called()
@@ -85,21 +87,20 @@ def test_local_config(tmp_path, monkeypatch):
     cfg = dict(artifact="my_model", goal_world_m=[.04,.7,.15])
     local.write_text(yaml.safe_dump(cfg))
     task = load_task("reach", tmp_path)
-    assert task["artifact"] == str(tmp_path / "my_model")
+    assert task["artifact"] == str(tmp_path / "experts/reach/best.pt")
     from panda_deployment import lab_site
     monkeypatch.setattr(lab_site, "load_task", lambda key: load_task(key, tmp_path))
     episode = tmp_path / "episode.yaml"
     episode.write_text("task: reach")
     resolved = lab_site.episode_settings("reach", episode, task_stream=True)
-    assert resolved["goal_world_m"] == cfg["goal_world_m"]
+    assert resolved["goal_world_m"] == [.072981499, .710571349, .15]
     assert resolved["tcp_offset_ee_m"][2] == pytest.approx(home_tcp("reach")[2]-.149)
     assert resolved["T_cad_task_object"]["cube"] == task["T_cad_task_object"]
     episode.write_text("task: reach\ntcp_offset_ee_m: [0,0,0]")
     with pytest.raises(ValueError, match="closed-pad"):
         lab_site.episode_settings("reach", episode, task_stream=True)
     local.write_text(yaml.safe_dump(dict(cfg, task="button")))
-    with pytest.raises(ValueError):
-        load_task("reach", tmp_path)
+    assert load_task("reach", tmp_path) == task
 
 
 def check_reach_session(path, source, head):
@@ -303,7 +304,7 @@ def test_all_tasks_launch_the_same_live_pipeline(task, tmp_path, monkeypatch):
     args = run.call_args.kwargs
     assert args["visualize"] and args["task_stream"] and args["checkpoint"] == weights
     assert args["live"] == ROOT / "configs/local/camera.yaml"
-    assert args["episode"] == ROOT / "configs/local/episodes" / (task + ".yaml")
+    assert args["episode"] == ROOT / "configs/tasks" / (task + ".yaml")
 
 
 def test_hammer_contract_requires_aligned_policy_pose():
@@ -312,3 +313,28 @@ def test_hammer_contract_requires_aligned_policy_pose():
         validate_contract("hammer", dict(data, palm_world_wxyz=data["layout"]["home"]["palm_world_wxyz"]))
     with pytest.raises(ValueError):
         validate_contract("hammer", dict(data, layout=dict(data["layout"], hammer_alignment=dict(yaw_deg=45))))
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_builtin_experiment(task, monkeypatch):
+    from panda_deployment import lab_tasks, lab_site
+    from panda_deployment.controller import load_lab_controller
+    if task in DYNAMIC_TASKS:
+        with pytest.raises(ValueError, match="Robotiq"):
+            load_lab_controller(task, None)
+    monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", dict(
+        pad_offsets_by_width_m=[[0,0,0,-.08],[.08,0,0,-.06]],
+        tcp_workspace_min_base_m=[.2,-.5,.01], tcp_workspace_max_base_m=[.8,.5,.5],
+        robotiq_max_speed=20, robotiq_max_force=5))
+    monkeypatch.setattr(lab_tasks, "WINDOW_FIXTURE", dict(
+        closed_marker_base_m=[.45,0,.1], opening_axis_base=[1,0,0]))
+    adapter, limits = load_lab_controller(task, None)
+    assert limits.configuration_path == "builtin://lab-v3/" + task
+    assert limits.max_speed == .08 and limits.measured_ee_speed_warning_m_s == .04
+    assert limits.dynamics_factors == (.05,)*3
+    episode = lab_tasks.task_path(task)
+    lab_site.check_geometry(task, episode, adapter, limits)
+    settings = lab_site.episode_settings(task, episode, task_stream=True)
+    assert settings["success_frames"] == 3
+    if task == "reach":
+        assert settings["goal_world_m"] == [.072981499, .710571349, .15]

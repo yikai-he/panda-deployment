@@ -78,12 +78,12 @@ def test_site_init_and_checks(tmp_path, monkeypatch):
     assert site.initialize(tmp_path, "other") == []
     assert site.read(old)["live"]["camera"]["serial"] == "1234"
     for task in site.SITE_LIMIT_TASKS:
-        assert json.loads((tmp_path / f"{task}.limits.json").read_text())["lab_task"] == task
+        assert not (tmp_path / f"{task}.limits.json").exists()
         assert site.read(tmp_path / f"episodes/{task}.yaml")["task"] == task
     monkeypatch.setattr(site, "LOCAL", tmp_path)
     report = site.inspect(role="controller")
     assert report["reach.limits"] == "OK"
-    assert all(report[t + ".limits"] != "OK" for t in site.SITE_LIMIT_TASKS)
+    assert all((report[t + ".limits"] != "OK") == (t in site.DYNAMIC_TASKS) for t in site.SITE_LIMIT_TASKS)
     with pytest.raises(ValueError):
         site.check_calibration(tmp_path)
     data, _ = camera_data()
@@ -92,7 +92,11 @@ def test_site_init_and_checks(tmp_path, monkeypatch):
     site.check_calibration(tmp_path)
     episode = tmp_path / "episodes/push_cube.yaml"
     episode.write_text(yaml.safe_dump(dict(site.read(episode), tcp_offset_ee_m=[0., 0., -.09])))
+    (tmp_path / "lab.env").write_text("ROS_STATE_DIR=/tmp/ros\nROS_STATE_TOPIC=/panda_hardware/state\n")
     site.check_episode(tmp_path, "push_cube")
+    episode.unlink()
+    site.check_episode(tmp_path, "push_cube")
+    site.check_episode(tmp_path, "reach")
 
 
 def test_common_camera_and_ipc(tmp_path):

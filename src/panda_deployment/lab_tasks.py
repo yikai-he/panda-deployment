@@ -18,6 +18,11 @@ HAMMER_POLICY = LAB_POLICY_IDS["hammer"]
 SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")
 STREAM_POLICIES = (*OBJECT_POLICIES, HAMMER_POLICY)
 CONTROL = dict(sim_freq=200, control_freq=8, scale=.020, horizon=200, reference="measured")
+# Only measured physical geometry belongs here. Never infer it from simulation.
+DYNAMIC_TOOL = {}  # pad_offsets_by_width_m, tcp_workspace_{min,max}_base_m, robotiq_max_{speed,force}
+WINDOW_FIXTURE = {}  # closed_marker_base_m, opening_axis_base
+LAB_EE_SPEED_WARNING_M_S = .040
+LAB_EE_SPEED_LIMIT_M_S = .080
 LAB_REACH_RADIUS_M = .05
 CLOSED_Z = .07486837
 CLOSED_OFFSET = (0, 0, CLOSED_Z - .149)
@@ -76,13 +81,17 @@ def home_tcp(task):
     return [.435, -.038, .08875 if mode(task) == "policy_controlled" else CLOSED_Z]
 
 
+def task_path(task, root=ROOT):
+    mode(task)
+    return root / "configs/tasks" / (task + ".yaml")
+
+
 def load_task(task, root=ROOT):
-    """Only model paths and site measurements may override the task contract."""
+    """Use the version-controlled task contract on both hosts."""
     import yaml
 
     expected_mode = mode(task)
-    local = root / "configs/local/tasks" / (task + ".yaml")
-    path = root / "configs/tasks" / local.name
+    path = task_path(task, root)
     cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(cfg, dict) or cfg.get("task") != task or cfg.get("gripper_mode") != expected_mode:
         raise ValueError(f"{path}: expected {task} / {expected_mode}")
@@ -95,17 +104,6 @@ def load_task(task, root=ROOT):
             or not all(isinstance(s, str) and s.strip() for s in
                        [*targets, cfg["artifact"], cfg["goal"], cfg["success"]])):
         raise ValueError(f"Invalid task fields in {path}")
-    if local.exists():
-        overrides = yaml.safe_load(local.read_text(encoding="utf-8"))
-        allowed = {"artifact", "goal_world_m", "T_cad_task_object"} if task == "reach" else {"artifact"}
-        if not isinstance(overrides, dict):
-            raise ValueError(f"Invalid task overrides in {local}")
-        for key, value in overrides.items():
-            if key not in cfg or (key not in allowed and value != cfg[key]):
-                raise ValueError(f"{local}: incompatible {key}")
-        cfg.update(overrides)
-        if not isinstance(cfg["artifact"], str) or not cfg["artifact"].strip():
-            raise ValueError(f"{local}: invalid artifact")
     cfg["artifact"] = str((root / cfg["artifact"]).resolve())
     return cfg
 

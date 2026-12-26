@@ -30,12 +30,12 @@ python3 scripts/lab_calibrate.py configs/local/lab_measurements.yaml \
 可以只保留 nail 或 pads 段，运行同一脚本并去掉 --compare。每次指定新的输出目录。
 
 - nail 填入 L515 彩色光学系下的绿色正面零位中心、压入后中心、独立测得的行程和机构向上方向。计算朝外 +X，沿 −X 偏移 5 mm 得到零位盘心。检查 travel_error_mm 并按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)复核几何和滑动方向。
-- pads 按 ROS 开度递增记录，覆盖 0 到 0.080 m，建议加入中间开度。每行使用同一时刻的 T_base_ee 和两个指垫中心的 Base 坐标。检查 separation_minus_feedback_mm 和中间开度的插值误差。将复核后的 pads.yaml 中同一张 pad_offsets_by_width_m 表填入各动态任务的 episodes/<任务>.yaml 和 <任务>.limits.json，保留其余字段。
+- pads 按 ROS 开度递增记录，覆盖 0 到 0.080 m，建议加入中间开度。每行使用同一时刻的 T_base_ee 和两个指垫中心的 Base 坐标。检查 separation_minus_feedback_mm 和中间开度的插值误差。将复核后的 pad_offsets_by_width_m 写入 lab_tasks.py 的 DYNAMIC_TOOL。
 - 输出目录已存在时程序拒绝覆盖。新外参和钉盘文件均为 uncalibrated。按实际任务精度要求复核并保留记录后，才将通过复核的值写入 configs/local 对应文件、更新外参 reference 和相应 status 为 calibrated。工具不自动批准测量结果。
 
 ## 4. 配置和检查
 
-以下文件均相对 configs/local。Reach 默认在 tasks/reach.yaml 填写 Policy World 下的固定目标，也可在回合配置中选择[自动目标或复用设置](LAB_V3_TASKS_CN.md#授权前初始化)。在 episodes/<任务>.yaml 配置回合参数。push_cube 和 window_open在该文件与 <任务>.limits.json 填入相同的实测 tcp_offset_ee_m。两个 Window 任务还需 closed_marker_base_m 和 opening_axis_base。六个任务的控制限位按实际现场审批值填写，push_cuboid、button、window_close 和 hammer 还需实测开度表、TCP 工作空间及夹爪参数。运行入口及参数见[任务说明](LAB_V3_TASKS_CN.md)。
+七任务共用内置实验参数，预检和实机启动都忽略本地任务覆盖文件与限位 JSON。相机、外参、ROS 和模型运行环境仍按现场配置。实测工具与窗户几何缺失时，预检会报告对应缺项。参见[任务说明](LAB_V3_TASKS_CN.md)。
 
 ```bash
 # 同一份现场文件上检查两端配置和 TCP 一致性，暂时忽略策略

@@ -40,7 +40,7 @@
 
 新文件使用 `relative_dynamics_factor`。统一值 `f` 表示三个因子都取 `f`。也可以写成数组 `[速度因子, 加速度因子, Jerk 因子]`。数值因子必须是 (0, 1] 内的有限数，不接受数字字符串、布尔值或 null。这三个因子分别作用于不同的导数，和 XYZ 方向无关。控制器逐次向 CartesianMotion 传入 RelativeDynamicsFactor，不设置 Robot 全局倍率。
 
-**lab-v3 Reach** 的独立测试和策略执行固定使用三个 0.05 因子、8 Hz、每轴 20 mm。实测 EE 平移合速度超过 40 mm/s 告警，超过 60 mm/s 停止。启动时省略档位和 limits，外部参数不能覆盖。详见[运动测试](MOTION_TEST_CN.md)。独立 Cartesian Home 共用同一配置，保留独立到位检查。
+**Lab-v3 七任务** 的策略执行及 Reach 独立运动测试固定使用三个 0.05 因子、8 Hz、每轴 20 mm。实测 EE 平移合速度超过 40 mm/s 告警，超过 80 mm/s 停止。启动时省略档位和 limits，外部参数不能覆盖。详见[运动测试](MOTION_TEST_CN.md)。独立 Cartesian Home 仍按 60 mm/s 停止，保留独立到位检查。
 
 其他文件入口仅接受数值因子。旧文件中的普通运动字符串别名已移除，对应数值为 `0.05`。实测速度上限仍需独立填写。
 

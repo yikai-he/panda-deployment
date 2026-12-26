@@ -42,7 +42,7 @@ Reach、Push Cuboid、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同�
 ./scripts/panda_policy --task reach --checkpoint /models/policy.pt --inference-only
 ```
 
-七任务均通过 lab_perception.py 使用同一个异步调度器、39D 观测构建器和 LabPolicy.act。推理进程不发布 ROS 指令。默认读取 configs/local/camera.yaml、configs/local/calibration.yaml 和 configs/local/episodes/<任务>.yaml。可指定 --live、--episode 和 --output。默认输出到新建的 outputs/<任务>-<时间戳>，启动时打印路径。
+七任务均通过 lab_perception.py 使用同一个异步调度器、39D 观测构建器和 LabPolicy.act。推理进程不发布 ROS 指令。默认读取 configs/local/camera.yaml、configs/local/calibration.yaml 和 configs/tasks/<任务>.yaml。可指定 --live、--episode 和 --output。默认输出到新建的 outputs/<任务>-<时间戳>，启动时打印路径。
 
 ## 授权前初始化
 
@@ -50,7 +50,7 @@ Reach、Push Cuboid、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同�
 
 正式 `panda_policy --inference-only` 对七任务自动执行初始化。先启动现场控制器和 ROS Reader，保持控制器为 `disarmed`。启动推理后等到终端显示 **SETUP READY**，核对本回合的 `setup.png` 和目标坐标，再启动独立发送端并按现场流程授权。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
 
-在 `configs/local/episodes/<任务>.yaml` 里选择目标来源，保留原来的 TCP、标定和 IPC 参数。
+以下是可选的独立诊断流程。只有显式传入 `--episode` 才使用指定回合文件。
 
 | 方式 | 操作 |
 |---|---|
@@ -134,7 +134,7 @@ python3 scripts/lab_perception.py --task push_cube --live configs/local/camera.y
 
 ## 任务与模型
 
-Push Cube 使用 `push_cube`。本地覆盖文件为 `configs/local/tasks/push_cube.yaml`，默认模型目录为 `artifacts/panda-push-cube-lab-v3`。旧的 `push.yaml` 不再加载。两个推动任务使用各自的现场限位文件。
+Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-lab-v3`。
 
 | 任务 | 观测对象 | 仿真目标参数 | 夹爪 |
 |---|---|---|---|
@@ -149,19 +149,19 @@ Push Cube 使用 `push_cube`。本地覆盖文件为 `configs/local/tasks/push_c
 表中参数来自训练环境，不能直接用作机械臂位移指令。各 YAML 的 `success` 记录训练判据类别。七任务的可观测状态判定见[回合管理](LAB_PERCEPTION_CN.md#回合管理与实测反馈)。
 
 - [公共契约](../src/panda_deployment/lab_tasks.py)校验 39 维观测、4 维动作、实测 TCP 参考、20 mm/轴、8 Hz、200 步，以及任务、夹爪、掩码、Home 和指垫中心。闭合 Home TCP 标称高度 74.86837 mm，实机偏移是估算值。动态任务的 88.75 mm 仅为仿真初始高度，实机动态 TCP 尚未标定。
-- 默认读 `configs/tasks/<task>.yaml`。如有 `configs/local/tasks/<task>.yaml`，只需填写有变化的字段。允许覆盖模型目录 artifact 和 Reach 的 goal_world_m、T_cad_task_object。原有完整本地副本仍可用，训练字段必须与模板一致。相对模型路径从仓库根目录解析。现场值不要写入受版本控制的模板。
+- 正式任务读取仓库内的 `configs/tasks/<task>.yaml`。旧的 `configs/local/tasks` 覆盖文件不生效。替换推理权重时显式传入 `--checkpoint`。
 - 默认检查模型目录中的 manifest.json。也可在任一预览命令后加 `--contract 路径` 检查原生契约 JSON、含 contract 的配置或含 source_contract 的导出清单。该检查不读取 .pt 权重。缺少清单时 checked_contract 为 null，使用公共参数预览。missing_files 只表示文件缺失情况，不验证权重或数值一致性。
 - 旧版 Push 烟雾测试和旧版 Reach 权重不属于 lab-v3。禁止通过重命名文件或修改模型元数据替代任务适配。
 
 ## Reach 迁移与配置
 
-在已有站点执行一次 `python3 scripts/lab_setup.py init` 补齐 episodes/reach.yaml。已有文件不会覆盖。tasks/reach.yaml 继续提供 Policy World 固定目标和可选的 CAD 变换。默认使用原闭爪 TCP 偏移、原始立方体朝向和固定控制限位。若显式传入单次回合的目标，优先使用该目标。
+Reach 内置目标采用 Policy World 坐标，单位为米。移动方块不会改变该固定目标。
 
 ```yaml
-goal_world_m: [null, null, null]
+goal_world_m: [0.072981499, 0.710571349, 0.15]
 ```
 
-正式运行前填入实测目标，或在 episodes/reach.yaml 显式选择自动目标并填写实测桌面高度，然后执行 `python3 scripts/lab_setup.py check --task reach --checkpoint /models/best.pt`。推理机激活 metaworld。Reach 和 Push Cube 共享 lab_perception.yaml 的 cube 注册项。请对照旧站点的 mesh、YOLO、相机 SDK、光学坐标系和 CAD 原点，用同一段录制数据核对位姿、39D 观测与动作。旧版 start_live_policy.sh、L515_LIVE_CFG 和 live_results.jsonl 仅供历史流程对照。
+正式运行前检查 `setup.png` 中的固定目标和实际场景。用 `python3 scripts/lab_setup.py check --role gpu --task reach` 检查推理环境。
 
 控制机继续使用 `./scripts/panda_controller --task reach --start --confirm-fci-and-collision-settings`。该命令连接硬件，按[实机部署流程](REAL_DEPLOYMENT_CN.md)完成现场检查后才可启动。发送端使用下方统一的 --execute-task-log 命令，路径替换为本次 Reach 的 frames.jsonl。一次授权对应一次评估，下一回合重新启动推理进程。
 
@@ -171,10 +171,10 @@ goal_world_m: [null, null, null]
 
 ### 离线检查
 
-控制机按[现场限位模板](../configs/lab_object_limits.example.json)为每个任务配置独立的 JSON。lab_task 必须匹配任务，tcp_offset_ee_m 必须与推理机 episode.yaml 中的实测闭爪偏移逐项相同。工作空间使用 Base 下的 EE 边界，TCP 边界按 Home 姿态和平移偏移推导。使用现场批准的动力学、速度、超时和实际 FCI 配置。模板中的 null 会被拒绝。不要复制仿真参数或把 Reach 边界当成其他任务的现场测量。
+七个任务统一使用 `Limits.lab_task(task)` 的内置 EE 工作区、动力学、跟踪容差、超时与速度监督。实测合速度超过 40 mm/s 告警，超过 80 mm/s 停止。规划因子仍为 0.05。实机启动拒绝外部限位覆盖。每种工具和场景仍需核对净空与停车距离。
 
 ```bash
-./scripts/panda_controller --task push_cube --limits configs/local/push_cube.limits.json
+./scripts/panda_controller --task push_cube
 ./scripts/panda_policy --task push_cube --checkpoint /models/push_cube/best.pt
 ```
 
@@ -185,7 +185,7 @@ goal_world_m: [null, null, null]
 先按[控制器部署流程](PANDA_HARDWARE_ROS.md#启动与授权)完成现场检查并退出只读节点。以下示例中，第一条命令会连接硬件，启动本身不授权。第二条在装有感知依赖的推理机运行，需要已验证外参、处于工作状态的 ROS Reader 和相机配置。输出目录须为新目录。
 
 ```bash
-./scripts/panda_controller --task push_cube --limits configs/local/push_cube.limits.json \
+./scripts/panda_controller --task push_cube \
   --start --confirm-fci-and-collision-settings
 
 ./scripts/panda_policy --task push_cube --checkpoint /models/push_cube/best.pt \
@@ -212,25 +212,24 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 **Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器不会自动转腕，普通 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
 
-**旧配置迁移** 两台机器同步更新。四项任务的协议标识增加 `-sim` 后缀，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。保留现有文件副本，分别更新各自的回合和限位配置，移除固定偏移，按下文填入经过现场核验的参数。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
+**旧配置迁移** 两台机器同步更新。四项任务的协议标识增加 `-sim` 后缀，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。按下文集中维护经过现场核验的工具参数。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 
 四项任务与其他物体任务共用 8 Hz 决策、单回合授权、任务发送端、超时保护和受控停机。第四维由策略控制，映射到 Robotiq 目标字节 0 至 255。程序不负责初始开爪、抓取规划或回合结束后的自动释放。硬件接触和碰撞联锁仍然有效。
 
 ### 现场参数与离线核对
 
 1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
-2. 在[控制机模板](../configs/lab_hammer_limits.example.json)中将 lab_task 设为实际任务名，并填写实测的 EE 工作空间、独立的 TCP 工作空间、动力学、速度、超时和 Robotiq 速度及力字节上限。所有范围由现场确定。模板空值不会通过检查。
-3. 在多个开度分别测量两指垫中心。将两点的中点减去 EE 位置，再乘 EE 旋转矩阵的转置，得到 EE 系偏移。按开度升序把每组 [width, dx, dy, dz] 写入 pad_offsets_by_width_m，单位为米。控制机 JSON 与推理机 episode.yaml 使用同一张表。至少两行，覆盖 0 到 0.080 m。运行时开度沿用原有 gPO 线性估计，观测按训练约定除以 0.085 m。现场应对照实际指距核验该估计。
+2. 在 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL` 中集中维护实测开度表、独立 TCP 工作区和 Robotiq 速度及力上限。缺少这些值时动态任务禁止启动。窗户的关闭位置与开窗方向由 `WINDOW_FIXTURE` 提供。
+3. 在多个开度分别测量两指垫中心。将两点的中点减去 EE 位置，再乘 EE 旋转矩阵的转置，得到 EE 系偏移。按开度升序把每组 [width, dx, dy, dz] 写入 pad_offsets_by_width_m，单位为米。两端共用内置标定表。至少两行，覆盖 0 到 0.080 m。运行时开度沿用原有 gPO 线性估计，观测按训练约定除以 0.085 m。现场应对照实际指距核验该估计。
 4. 实测 TCP 和动作目标使用当前反馈开度进行插值。检查工作空间时额外覆盖整张表的所有开度节点，防止开合过程中 TCP 离开批准范围。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 
 ```bash
-./scripts/panda_controller --task hammer --limits configs/local/hammer.limits.json \
-  --episode configs/local/episodes/hammer.yaml
+python3 scripts/lab_setup.py check --role controller --task hammer
 ```
 
 ### 运行条件
 
-完成下方只读预览及现场验收后，沿用[物体任务启动与授权流程](#已完成现场验收后的入口)。使用各任务对应的限位、回合文件及权重。控制机可选传入 --episode 预检，实际执行请求仍会逐条验证标定摘要。Hammer 推理端需同时跟踪整锤和钉盘。Mock、回放、普通诊断日志均不能执行。
+现场验收后，沿用[物体任务启动与授权流程](#已完成现场验收后的入口)。两机使用同一版本，执行请求逐条验证标定摘要。
 
 - 授权前要求对应任务的起始姿态、静止、夹爪已完全张开并有新鲜反馈。速度或力字节超过现场上限的授权会被拒绝。
 - 机械臂动作通过检查并获接纳后才提交同一决策的夹爪目标。相同目标不重复发送。下个决策周期前需收到目标回读，实际开合可跨越多个周期。张开受阻、失联、目标未确认或夹爪故障会中断执行。
@@ -250,11 +249,10 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 核对启动摘要中的 `execution_mode=preview` 和 `configuration_path=builtin://lab-v3/reach`。默认采用与执行一致的闭爪 TCP 模型偏移。可选的 `--episode` 用于核对偏移，不会为 4090 补全目标或完成标定。此模式与 `--state-only` 互斥，均不提供运动授权通道。若仅需对照历史现场配置，Reach 也保留同时显式指定 `--episode` 与 `--limits` 的文件预览路径，该路径不代表正式执行限位。
 
-其余任务仍需同时提供回合文件和现场限位。示例中的文件名请按现场配置替换。闭爪任务填写回合文件的 tcp_offset_ee_m，动态任务填写实测 pad_offsets_by_width_m。两者互斥。禁止用仿真尺寸代替测量。
+其余任务也默认使用内置参数。下例需要先补齐动态工具实测信息。
 
 ```bash
 ./scripts/panda_controller --task hammer --preview-only \
-  --episode configs/local/episodes/hammer.yaml --limits configs/local/hammer.limits.json \
   --confirm-fci-and-collision-settings
 ```
 

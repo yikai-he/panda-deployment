@@ -43,9 +43,9 @@ def load_lab_controller(task, site):
         limits = Limits.lab_reach()
         validate_lab_start(limits)
         return ActionAdapter.lab_reach(), limits
-    if task not in SITE_LIMIT_TASKS or not site:
+    if task not in SITE_LIMIT_TASKS:
         raise ValueError("Select a Lab-v3 object task and its hardware limits")
-    limits = Limits.load(site, object_task=task)
+    limits = Limits.lab_task(task) if site is None else Limits.load(site, object_task=task)
     validate_lab_start(limits)
     adapter = ActionAdapter.lab_task(task, tcp_offset_ee_m=limits.tcp_offset_ee_m,
                                      pad_offsets_by_width_m=limits.pad_offsets_by_width_m)

@@ -4,7 +4,7 @@
 
 ## 共用运动配置
 
-正式 lab-v3 Reach、独立运动测试及本入口统一读取 `Limits.lab_reach()`。Franky 速度、加速度和 Jerk 因子均为 0.05。实测 EE 平移合速度超过 40 mm/s 告警，超过 60 mm/s 触发停止。[共用工作区](REAL_DEPLOYMENT_CN.md#lab-v3-固定工作区)以 Home 为基准，前 300、后 200、左右各 200、上 300、下 60 mm。起点越界时不能用此入口返回。
+正式 lab-v3 Reach、独立运动测试及本入口共用 `Limits.lab_reach()` 的工作区和规划参数。独立 Home 保留 60 mm/s 停止阈值，Reach 策略和运动测试使用 80 mm/s。Franky 速度、加速度和 Jerk 因子均为 0.05。实测 EE 平移合速度超过 40 mm/s 告警。[共用工作区](REAL_DEPLOYMENT_CN.md#lab-v3-固定工作区)以 Home 为基准，前 300、后 200、左右各 200、上 300、下 60 mm。起点越界时不能用此入口返回。
 
 复位只提交一次绝对位姿，由 Franky 同时规划位置和姿态。保留角速度上限 0.016 rad/s、位置容差 1 mm 和姿态容差 0.002 rad。任务的 8 Hz 动作更新和每轴 20 mm 缩放仅用于动作控制。
 

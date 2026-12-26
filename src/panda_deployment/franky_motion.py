@@ -249,26 +249,36 @@ class Limits:
                 raise ValueError("Controller task does not match the site limits")
             limits = cls._parse(config, path, "hardware_explicit", require_approved_dynamics=True, reach_only=True)
             if object_task in DYNAMIC_TASKS:
-                from .action_adapter import PadCalibration
-                if config.get("tcp_offset_ee_m") is not None:
-                    raise ValueError("Dynamic gripper cannot use a fixed TCP offset")
-                pads = PadCalibration(config.get("pad_offsets_by_width_m"))
-                bounds = tuple(finite_vector(config.get(k), 3, k) for k in
-                               ("tcp_workspace_min_base_m", "tcp_workspace_max_base_m"))
-                if any(a >= b for a,b in zip(*bounds)):
-                    raise ValueError("Invalid dynamic TCP workspace")
-                caps = tuple(config.get(k) for k in ("robotiq_max_speed", "robotiq_max_force"))
-                if any(type(x) is not int or not 0 <= x <= 255 for x in caps):
-                    raise ValueError("Dynamic gripper requires approved Robotiq speed and force byte limits")
-                return replace(limits, pad_offsets_by_width_m=tuple(map(tuple, pads.table.tolist())),
-                               dynamic_tcp_workspace=bounds, robotiq_caps=caps)
+                return limits.with_dynamic_tool(config)
             offset = finite_vector(config.get("tcp_offset_ee_m"), 3, "tcp_offset_ee_m")
             return replace(limits, tcp_offset_ee_m=offset)
         return cls._parse(config, path, "hardware_explicit", first_move, require_approved_dynamics, reach_only)
 
+    def with_dynamic_tool(self, config):
+        from .action_adapter import PadCalibration
+        if config.get("tcp_offset_ee_m") is not None:
+            raise ValueError("Dynamic gripper cannot use a fixed TCP offset")
+        pads = PadCalibration(config.get("pad_offsets_by_width_m"))
+        bounds = tuple(finite_vector(config.get(k), 3, k) for k in
+                       ("tcp_workspace_min_base_m", "tcp_workspace_max_base_m"))
+        if any(a >= b for a,b in zip(*bounds)):
+            raise ValueError("Invalid dynamic TCP workspace")
+        caps = tuple(config.get(k) for k in ("robotiq_max_speed", "robotiq_max_force"))
+        if any(type(x) is not int or not 0 <= x <= 255 for x in caps):
+            raise ValueError("Dynamic gripper requires approved Robotiq speed and force byte limits")
+        return replace(self, pad_offsets_by_width_m=tuple(map(tuple, pads.table.tolist())),
+                       dynamic_tcp_workspace=bounds, robotiq_caps=caps)
+
     @classmethod
     def lab_reach(cls):
-        """Shared hardware limits for lab-v3 Reach, motion tests and Cartesian Home."""
+        return cls.lab_task("reach")
+
+    @classmethod
+    def lab_task(cls, task):
+        """Shared Lab-v3 motion envelope. Bind physical tool data before use."""
+        from .lab_tasks import TASKS, DYNAMIC_TASKS, DYNAMIC_TOOL, LAB_EE_SPEED_LIMIT_M_S, LAB_EE_SPEED_WARNING_M_S
+        if task not in TASKS:
+            raise ValueError("Unknown Lab-v3 task")
         from .policy import LAB_TCP_OFFSET_EE_M
 
         def bound(delta):
@@ -279,11 +289,16 @@ class Limits:
                       existing_uniform_torque_threshold_nm=20.,
                       existing_uniform_force_threshold_n=30.,
                       position_limits=dict.fromkeys(POSITION_FIELDS, .045),
-                      measured_ee_speed_limit_m_s=.060,
+                      measured_ee_speed_limit_m_s=LAB_EE_SPEED_LIMIT_M_S,
                       relative_dynamics_factor=LAB_REACH_FACTOR)
-        limits = cls._parse(config, "builtin://lab-v3/reach", "hardware_explicit",
+        limits = cls._parse(config, f"builtin://lab-v3/{task}", "hardware_explicit",
                             require_approved_dynamics=True, reach_only=True)
-        return replace(limits, measured_ee_speed_warning_m_s=.040, tcp_offset_ee_m=LAB_TCP_OFFSET_EE_M)
+        limits = replace(limits, measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S)
+        if task in DYNAMIC_TASKS:
+            if not DYNAMIC_TOOL:
+                raise ValueError("Missing built-in Robotiq pad calibration, TCP workspace and speed/force caps")
+            return limits.with_dynamic_tool(DYNAMIC_TOOL)
+        return replace(limits, tcp_offset_ee_m=LAB_TCP_OFFSET_EE_M)
 
     @classmethod
     def load_offline(cls, path=None):

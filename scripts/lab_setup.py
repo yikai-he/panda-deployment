@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, SITE_LIMIT_TASKS, load_task
+from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, SITE_LIMIT_TASKS, load_task, task_path
 from panda_deployment.lab_site import site_environment, read, check_geometry, validate_camera
 
 CONFIG = ROOT / "configs"
@@ -18,7 +18,7 @@ LOCAL = CONFIG / "local"
 def initialize(local, serial=None, ipc=None, sdk=None):
     camera = read(CONFIG / "realsense_l515.yaml")
     camera["live"]["camera"].update(serial=serial, sdk_package_dir=sdk)
-    files = {"camera.yaml": camera, "tasks/reach.yaml": dict(goal_world_m=[None]*3)}
+    files = {"camera.yaml": camera}
     for key in ("calibration", "nail_axis", "lab_measurements", "foundationpose"):
         files[key + ".yaml"] = read(CONFIG / (key + ".example.yaml"))
     for task in TASKS:
@@ -30,7 +30,6 @@ def initialize(local, serial=None, ipc=None, sdk=None):
             continue
         template = "lab_hammer_limits" if task in DYNAMIC_TASKS else "lab_object_limits"
         limits = read(CONFIG / (template + ".example.json"))
-        limits["lab_task"] = task
         episode.update(goal_world_m="auto", T_cad_task_object={})
         if task.startswith("window_"):
             episode.update(closed_marker_base_m=None, opening_axis_base=None)
@@ -38,7 +37,6 @@ def initialize(local, serial=None, ipc=None, sdk=None):
             episode["pad_offsets_by_width_m"] = limits["pad_offsets_by_width_m"]
         else:
             episode["tcp_offset_ee_m"] = limits["tcp_offset_ee_m"]
-        files[f"{task}.limits.json"] = limits
     created = []
     for name, value in files.items():
         path = local / name
@@ -67,15 +65,15 @@ def check_episode(local, task):
     from panda_deployment.lab_episode import Decisions
     from panda_deployment.perception.nail_axis import NailAxis
     axis = NailAxis.load(local / "nail_axis.yaml") if task == "hammer" else None
-    Decisions(task, local / "episodes" / (task + ".yaml"), local / "calibration.yaml",
+    Decisions(task, task_path(task), local / "calibration.yaml",
               None, nail=axis, task_stream=True)
 
 
 def check_controller(local, task, compare):
     from panda_deployment.controller import load_lab_controller
-    adapter, limits = load_lab_controller(task, None if task == "reach" else local / (task + ".limits.json"))
+    adapter, limits = load_lab_controller(task, None)
     if compare:
-        check_geometry(task, local / "episodes" / (task + ".yaml"), adapter, limits)
+        check_geometry(task, task_path(task), adapter, limits)
 
 
 def check_policy(task, cfg, checkpoint):

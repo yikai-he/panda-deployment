@@ -6,7 +6,7 @@ from string import Template
 import yaml
 
 from .control_protocol import HARDWARE_STATE_TOPIC, finite_vector
-from .lab_tasks import CLOSED_OFFSET, load_task
+from .lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, load_task, task_path
 
 
 def read(path):
@@ -30,7 +30,23 @@ def site_environment(local):
 
 
 def episode_settings(task, path, *, task_stream=False):
-    data = read(path)
+    if path == task_path(task):
+        from .lab_tasks import DYNAMIC_TOOL, WINDOW_FIXTURE
+        data = dict(task=task, success_frames=3)
+        if task != "reach":
+            data.update(goal_world_m="auto", T_cad_task_object={})
+        if task.startswith("window_"):
+            if not WINDOW_FIXTURE:
+                raise ValueError("Missing built-in window closed marker and opening axis")
+            data.update(WINDOW_FIXTURE)
+        if task in DYNAMIC_TASKS:
+            if not DYNAMIC_TOOL:
+                raise ValueError("Missing built-in Robotiq pad calibration")
+            data["pad_offsets_by_width_m"] = DYNAMIC_TOOL["pad_offsets_by_width_m"]
+        else:
+            data["tcp_offset_ee_m"] = CLOSED_OFFSET
+    else:
+        data = read(path)
     if data["task"] != task:
         raise ValueError("Episode task mismatch")
     if task == "reach":

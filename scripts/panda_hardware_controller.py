@@ -971,22 +971,24 @@ def main(argv=None):
         if args.mode == "serve":
             if args.reset_config and not execute_xyz:
                 raise ValueError("reset configuration requires action-xyz or action-task ROS mode")
-            if args.ros_mode == "state-only" and args.lab_task == "reach":
+            if args.ros_mode == "state-only" and args.lab_task:
                 if args.limits is not None:
-                    raise ValueError("Built-in Reach state-only cannot override --limits")
-                limits = Limits.lab_reach()
-                validate_lab_start(limits)
+                    raise ValueError("Built-in Lab-v3 state-only cannot override --limits")
+                expected, limits = load_lab_controller(args.lab_task, None)
                 if args.action_preview_config:
                     preview_adapter = load_preview_adapter(Path(args.action_preview_config), state_only=True)
-                    if (preview_adapter.policy_task != LAB_REACH_TASK
-                            or tuple(preview_adapter.tcp_offset_in_ee) != limits.tcp_offset_ee_m):
-                        raise ValueError("Built-in Reach preview requires matching Reach task and TCP offset")
+                    if (preview_adapter.policy_task != expected.policy_task or
+                            (expected.pads and preview_adapter.pads.calibration_id != expected.pads.calibration_id) or
+                            (not expected.pads and tuple(preview_adapter.tcp_offset_in_ee) != limits.tcp_offset_ee_m)):
+                        raise ValueError("Built-in preview requires matching task and TCP geometry")
                     if args.robotiq_feedback != "true":
-                        raise ValueError("Built-in Reach preview requires Robotiq feedback")
+                        raise ValueError("Built-in Lab-v3 preview requires Robotiq feedback")
             elif args.lab_task:
                 if not execute_task or args.action_preview_config or args.reset_config:
                     raise ValueError("Object tasks require action-task without reset or preview overrides")
-                preview_adapter, limits = load_lab_controller(args.lab_task, args.limits)
+                if args.limits:
+                    raise ValueError("Lab-v3 execution uses built-in limits")
+                preview_adapter, limits = load_lab_controller(args.lab_task, None)
             elif args.action_preview_config:
                 if not networked:
                     raise ValueError("action preview requires a network ROS mode")
@@ -1020,6 +1022,8 @@ def main(argv=None):
             if reach and preview_adapter.policy_task in LAB_POLICY_IDS.values():
                 if not execute_task:
                     raise ValueError("lab-v3 execution requires action-task with gripper feedback")
+                if args.limits or args.reset_config:
+                    raise ValueError("Lab-v3 execution uses built-in limits and independent reset")
                 validate_lab_start(limits)
             if args.reset_config:
                 reset_plan = ResetPlan.load(Path(args.reset_config), limits)

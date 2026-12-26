@@ -11,7 +11,10 @@ import time
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.lab_tasks import CLOSED_OFFSET, CONTROL, DYNAMIC_TASKS, HAMMER_START_XYZW, SITE_LIMIT_TASKS, ROOT, TASKS, check_training, home_tcp, load_task
+from panda_deployment.lab_tasks import (
+    CLOSED_OFFSET, CONTROL, DYNAMIC_TASKS, HAMMER_START_XYZW, SITE_LIMIT_TASKS, ROOT, TASKS,
+    LAB_EE_SPEED_LIMIT_M_S, LAB_EE_SPEED_WARNING_M_S, task_path, check_training, home_tcp, load_task,
+)
 from panda_deployment.lab_site import check_geometry, episode_settings
 
 
@@ -37,6 +40,8 @@ def preview(cfg, path=None, action=None):
                                if not (artifact / n).is_file()],
                 checked_contract=str(contract) if contract else None,
                 integration="lab_v3",
+                measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S,
+                measured_ee_speed_limit_m_s=LAB_EE_SPEED_LIMIT_M_S,
                 execution_disabled=True)
     if action is not None:
         from panda_deployment.action_adapter import lab_action_preview
@@ -55,11 +60,12 @@ def controller_preview(task, episode, limits):
     """Reuse the inference episode geometry. No arm or action-task channel."""
     from panda_deployment.action_adapter import ActionAdapter
 
-    data = episode_settings(task, episode) if episode else dict(tcp_offset_ee_m=CLOSED_OFFSET)
+    data = episode_settings(task, episode or task_path(task))
     if limits is None:
-        if task != "reach" or tuple(data.get("tcp_offset_ee_m") or ()) != CLOSED_OFFSET:
-            raise ValueError("内置 Reach 预览要求与执行相同的闭爪 TCP 偏移")
-        options = ["lab_task:=reach"]
+        from panda_deployment.controller import load_lab_controller
+        adapter, builtin = load_lab_controller(task, None)
+        check_geometry(task, episode or task_path(task), adapter, builtin)
+        options = [f"lab_task:={task}"]
     else:
         options = [f"limits:={limits.resolve(strict=True)}"]
     geometry = {k: data.get(k) for k in ("tcp_offset_ee_m", "pad_offsets_by_width_m")}
@@ -90,7 +96,7 @@ def main(role, argv):
     else:
         readonly = parser.add_mutually_exclusive_group()
         readonly.add_argument("--state-only", action="store_true", help="Reach 内置限位，只发布状态")
-        readonly.add_argument("--preview-only", action="store_true", help="只读预览，Reach 默认使用内置限位")
+        readonly.add_argument("--preview-only", action="store_true", help="只读预览，默认使用内置限位")
         parser.add_argument("--episode", type=Path)
         parser.add_argument("--limits", type=Path)
         parser.add_argument("--start", action="store_true", help="启动已有 ROS 控制器，不授权")
@@ -103,6 +109,8 @@ def main(role, argv):
     if role == "policy" and not (live and args.task) and (args.visualize or any(
             x is not None for x in (args.episode, args.live, args.output, args.experiment, args.stage, args.seed))):
         parser.error("回合、相机、输出和实验参数仅用于实时推理")
+    if role == "controller" and live and (args.limits or args.episode):
+        parser.error("Lab-v3 实机执行统一使用内置参数")
     if role == "controller" and args.state_only:
         if (args.task != "reach" or not args.confirm_fci_and_collision_settings
                 or args.start or args.action or args.contract or args.limits or args.episode):
@@ -113,7 +121,7 @@ def main(role, argv):
     if role == "controller" and args.episode and not (args.preview_only or args.limits):
         parser.error("执行配置核对需要 --limits")
     if role == "controller" and args.preview_only:
-        builtin = args.task == "reach" and args.limits is None
+        builtin = args.limits is None
         if not (args.task and args.confirm_fci_and_collision_settings and (builtin or (args.episode and args.limits))
                 and not (args.start or args.action or args.contract)):
             parser.error("预览需要 --task --preview-only --confirm-fci-and-collision-settings，现场限位需同时提供 --episode --limits")
@@ -164,9 +172,9 @@ def main(role, argv):
         if role == "controller":
             options = []
             if args.task in SITE_LIMIT_TASKS:
-                if not args.limits:
-                    raise ValueError("该任务需要 --limits 指定对应的现场限位文件")
-                options = [f"lab_task:={args.task}", f"limits:={args.limits.resolve(strict=True)}"]
+                from panda_deployment.controller import load_lab_controller
+                load_lab_controller(args.task, None)
+                options = [f"lab_task:={args.task}"]
             return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
                                     "ros_mode:=action-task", *options, f"policy_hz:={CONTROL['control_freq']}",
                                     "confirm_fci_and_collision_settings:=true"], cwd=ROOT)
@@ -174,7 +182,7 @@ def main(role, argv):
             raise ValueError("需要 --checkpoint 或已配置的策略文件")
         local = ROOT / "configs/local"
         camera = args.live or local / "camera.yaml"
-        episode = args.episode or local / "episodes" / (args.task + ".yaml")
+        episode = args.episode or task_path(args.task)
         output = args.output or ROOT / "outputs" / (args.task + "-" + str(time.time_ns()))
         if __package__:
             from .lab_perception import run_perception

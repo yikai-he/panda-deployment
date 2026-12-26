@@ -207,7 +207,7 @@ def test_lab_reach_speed_warning_recovery_and_stop():
     limits = hc.Limits.lab_reach()
     summary = configuration_summary(limits, "action-task")
     assert summary["measured_ee_speed_warning_m_s"] == .040
-    assert summary["measured_ee_speed_limit_m_s"] == .060
+    assert summary["measured_ee_speed_limit_m_s"] == .080
     c = hc.Controller(None, FakeRobot(), limits, Mock(), stop_gripper=Mock())
     c.diagnostics.events = Mock()
     c.diagnostics.begin("unit", 1, "action-task", hc.LAB_REACH_TASK, 64, None)
@@ -222,13 +222,13 @@ def test_lab_reach_speed_warning_recovery_and_stop():
                                    ee_quaternion_base_xyzw=(0,0,0,1),
                                    host_observed_monotonic_ns=hc.time.monotonic_ns())
         c.diagnostics.observe_command(None, None, c.sample, limits.measured_ee_speed_warning_m_s)
-    for x,y in ((.040,0), (.029,.029), (.041,0), (.060,0), (.040,0)):
+    for x,y in ((.040,0), (.029,.029), (.041,0), (.0603598,0), (.080,0), (.040,0)):
         observe(x,y)
         hc.check_motion_safety(c.sample, c.raw, limits, active=True)
     events = [call.args[0] for call in c.diagnostics.events.send.call_args_list
               if call.args[0].get("warning_code") == "measured_ee_speed_m_s"]
     assert [(e["severity"], e["event"]) for e in events] == [("WARNING","onset"), ("INFO","recovered")]
     assert events[0]["value"] == pytest.approx(math.hypot(.029, .029))
-    observe(.043,.043)
+    observe(.057,.057)
     c.supervise(policy_task=hc.LAB_REACH_TASK)
     c.stop.assert_called_once_with("motion_supervision_failed")

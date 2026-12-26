@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import signal
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.cartesian_home import HOME, MA_START, XYZW, factors, home_motion, run_home
@@ -28,7 +28,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
-    limits = Limits.lab_reach()
+    limits = replace(Limits.lab_reach(), measured_ee_speed_limit_m_s=.060)
     preview = dict(home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=XYZW,
                    reference="Absolute", execution_disabled=not args.execute,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,

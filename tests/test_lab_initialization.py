@@ -76,7 +76,7 @@ class Scene:
 
 
 @pytest.mark.parametrize("task,goal", [
-    ("push_cube", [.1,.11,2]), ("push_cuboid", [.3,0,2]), ("reach", [.55,0,.25]),
+    ("push_cube", [.1,.11,2]), ("push_cuboid", [.25,0,2]), ("reach", [.55,0,.25]),
     ("button", [.1,0,1.985]), ("window_open", [.32,0,2]), ("window_close", [.1,0,2]),
     ("hammer", [1.066,0,2])])
 def test_auto_before_authorization(tmp_path, task, goal):
@@ -96,7 +96,7 @@ def test_push_distance(tmp_path, monkeypatch, mm):
     scene = Scene(tmp_path, "push_cuboid")
     scene.hold()
     data = json.loads((tmp_path / "setup.json").read_text())
-    distance = int(mm or "200")
+    distance = int(mm or "150")
     assert data["push_distance_mm"] == distance
     assert data["training_push_distance_mm"] == 200
     assert scene.setup.episode.radius == .06

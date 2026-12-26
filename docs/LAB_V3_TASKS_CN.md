@@ -9,7 +9,7 @@
 | 任务名 | 开始时 | 回合内 | 额外准备 |
 | --- | --- | --- | --- |
 | `reach` | 闭合 | 固定闭合 | 40 mm 方块 |
-| `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向 200 mm 的目标 |
+| `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
 | `button` | 张开 | 策略控制 | 按钮处于释放状态 |
 | `window_close` | 张开 | 策略控制 | 标定关窗位置与开窗方向，初始打开 |
 | `hammer` | 张开 | 策略控制 | 钉盘零位与轴向、专用 −45° Home 和往返路线 |
@@ -258,15 +258,21 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 从 Home 夹爪中心在桌面的投影沿 Base +X 量 95 mm，保持 Y 不变，即为建议摆放中心。
 
-将 40 × 80 × 40 mm 长方体的长边沿 Base Y 摆放，中心靠近 Base X 530 mm、Y −38 mm。训练初态范围为 X 525–535 mm、Y −58 至 −18 mm，偏航 ±5°。Policy 启动后在终端及 `setup.json` 的 `placement` 中给出偏差。超出范围只提示，按建议移动道具后需重启 Policy，重新采样初态。自动目标默认从实测初态沿 Base +X 平移 200 mm，与训练一致。
+将 40 × 80 × 40 mm 长方体的长边沿 Base Y 摆放，中心靠近 Base X 530 mm、Y −38 mm。训练初态范围为 X 525–535 mm、Y −58 至 −18 mm，偏航 ±5°。Policy 启动后在终端及 `setup.json` 的 `placement` 中给出偏差。超出范围只提示，按建议移动道具后需重启 Policy，重新采样初态。实机自动目标默认从实测初态沿 Base +X 平移 150 mm，Y 和 Z 保持初值。起点 X 530 mm、Y −38 mm 时，目标 X 为 680 mm、Y 为 −38 mm。
 
-若目标靠近相机画面下沿，可在 4090 上单次选择 150 mm 的短距离实验。Opti 命令不变。
+4090 上默认运行 150 mm 实验并录制叠加视频。
 
 ```bash
-PANDA_PUSH_DISTANCE_MM=150 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
+PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
 ```
 
-仅自动生成的 push_cuboid 目标支持此选项，允许 150 或 200。省略变量恢复默认距离。起点 X 525 mm、Y −38 mm 时，短距离目标 X 为 675 mm，Y 和 Z 保持初值。摆放图仍标出训练目标。启动时核对终端输出及 setup.json 中的 push_distance_mm 和 training_push_distance_mm。成功半径仍为 60 mm，短距离结果应单独统计。
+如需复现训练距离，改用以下命令。
+
+```bash
+PANDA_PUSH_DISTANCE_MM=200 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
+```
+
+仅 push_cuboid 的自动目标支持此变量，允许 150 或 200。若之前导出了环境变量，可用 `unset PANDA_PUSH_DISTANCE_MM` 恢复默认值。固定目标、采集目标和复用设置保留原目标。摆放图和仿真参数表仍标出训练距离 200 mm。启动时核对终端输出及 setup.json 中的 push_distance_mm 和 training_push_distance_mm。成功半径仍为 60 mm，两种距离的实验结果应分别统计。
 
 策略在保持长轴的八种等价姿态中优先选局部 Z 朝上的方向，首帧参考 Base，后续参考上一帧。实测倾斜和位置保留。决策记录的 `cuboid_orientation` 包含原始和策略使用的 World 四元数。
 
@@ -274,7 +280,9 @@ PANDA_PUSH_DISTANCE_MM=150 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
 
 四项任务共用 `DYNAMIC_TCP_TARGET_MARGIN_M`。以竖直姿态为例，EE 的 Z 硬下界约为 97.37 mm，常规目标下界约为 101.37 mm。硬件 TCP 下限仍为 23 mm，所有开度节点均须通过实测、指令和目标检查。
 
-动态目标按 Base 各轴独立裁剪。若实测 EE 已进入某一侧的 4 mm 余量区，朝该边界的目标在本轴保持当前实测坐标，向内的请求保留原步长，其余轴仍可运动。例如实测 EE 高度为 101.262 mm 时，向前且向下的请求保留前进分量，目标高度保持 101.262 mm。保持目标坐标无法消除惯性和跟踪误差。若实测姿态或保持的指令姿态下无法在硬边界内保持当前位置，控制器拒绝请求。
+动态目标按 Base 各轴独立裁剪。若上一条已接纳的目标在 4 mm 余量区内侧，实测位置进入余量区后，目标仍限在内侧。例如竖直姿态下，上一目标高度 101.37 mm、实测高度 99 mm 时，向前且向下的请求保留前进分量，目标高度仍为 101.37 mm。若回合第一条指令的实测位置已经处于余量区，该轴先保持实测位置，之后只允许保持或增加目标净余量，直至回到内侧。丢弃的预览不改变限制，重置时清空上一目标。实测或保持姿态下的当前点越过硬边界时，控制器仍拒绝请求。
+
+离线回归使用回合 `f3ef7e57` 的 52 条接纳回执。按竖直姿态估算实测 EE，使用反馈开度模型重建各步输入。最后 12 步的目标高度保持在 101.37 mm。回放使用原始观测，无法预测新指令下的实际跟踪误差或停车距离。
 
 4 mm 是本次故障回放的临时工程估计。Push 回合 `b032534a` 中，触发时 EE 跟踪误差 0.853 mm，速度 21.48 mm/s。以中断至首次停车检查失败的约 118 ms 做匀速外推，得到 2.53 mm，和跟踪误差相加后向上取整。该回合未确认停车，外推值无法证明最大停车距离，尤其在更高速度或不同负载下。仓库 `offline_experiments/phase6c/p1.csv` 的 MMM 停车峰值 0.737 mm 仅为理想反馈仿真。应按现场同步记录的最大外移量和跟踪误差复核余量。
 

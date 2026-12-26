@@ -159,6 +159,7 @@ class ActionAdapter:
     def reset(self):
         self.target_world_m: XYZ | None = None
         self.held_ee_quaternion: Quaternion | None = None
+        self.last_dynamic_ee_target: XYZ | None = None
 
     def matches_geometry(self, request):
         if self.pads is not None:
@@ -251,9 +252,13 @@ class ActionAdapter:
                     and np.all(actual >= hard_low) and np.all(actual <= hard_high)):
                 raise ValueError("Current EE is outside the dynamic TCP workspace")
 
-            # Inside a margin, hold outward requests at the measured coordinate.
-            # Allow inward increments without forcing a jump to the inner face.
-            bounded = np.clip(ee_target, np.minimum(low, actual), np.maximum(high, actual))
+            # Only an accepted EE target may anchor a face. Re-seeding the
+            # limit from each measurement would ratchet it outward under lag.
+            # On first entry without history, do not initiate a recovery move.
+            previous = actual if self.last_dynamic_ee_target is None else self.last_dynamic_ee_target
+            floor = np.minimum(low, np.maximum(actual, previous))
+            ceiling = np.maximum(high, np.minimum(actual, previous))
+            bounded = np.clip(ee_target, floor, ceiling)
             if not np.array_equal(bounded, ee_target):
                 ee_target = tuple(bounded.tolist())
                 tcp = bounded + rotation @ self.pads.offset(width)
@@ -270,6 +275,8 @@ class ActionAdapter:
     def accept(self, candidate: Candidate) -> None:
         if self.control.reference != "measured":
             self.target_world_m = candidate.accumulated_target_world_m
+        if self.pads is not None:
+            self.last_dynamic_ee_target = candidate.candidate_ee_target_base_m
         self.held_ee_quaternion = candidate.candidate_ee_quaternion_base_xyzw
 
 

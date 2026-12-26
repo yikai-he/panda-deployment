@@ -206,8 +206,12 @@ class Decisions:
             self.reference = load_reference(episode.parent / data["setup_from"], self.builder, nail)
             data.update(goal_mode="fixed", goal_world_m=self.reference["goal_world_m"])
         self.episode = Episode(task, data, self.builder.world_camera, nail)
-        if task_stream and not replay and "PANDA_PUSH_DISTANCE_MM" in os.environ:
-            self.episode.select_push_distance(os.environ["PANDA_PUSH_DISTANCE_MM"])
+        if task_stream and not replay:
+            distance = os.getenv("PANDA_PUSH_DISTANCE_MM")
+            if distance is not None:
+                self.episode.select_push_distance(distance)
+            elif task == "push_cuboid" and self.episode.mode == "auto":
+                self.episode.select_push_distance("150")
         if self.episode.mode == "capture" and not task_stream:
             raise ValueError("Use --setup-only or formal inference for capture, or supply setup_from")
         self.pads = None

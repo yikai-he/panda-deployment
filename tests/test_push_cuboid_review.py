@@ -218,3 +218,62 @@ def test_tilted_corner_holds_two_axes_and_checks_both_orientations():
     for measured, commanded in ((vertical, q), (q, vertical)):
         with pytest.raises(ValueError, match="outside"):
             preview(.30005, measured, commanded)
+
+
+def test_push_f3ef7e57_no_downward_ratchet():
+    # 52 accepted execution.jsonl receipts joined to sent actions by request_id.
+    # Approximate upright EE = target EE + Base(submission TCP - target TCP).
+    # Width uses the closest calibrated Z offset at the 227 feedback positions.
+    # Replay fixed measurements, not a simulation of the resulting robot path.
+    from pathlib import Path
+    trace = np.loadtxt(Path(__file__).with_name("fixtures") / "push_f3ef7e57.csv",
+                       delimiter=",", skiprows=1)
+    adapter, limits = load_lab_controller("push_cuboid", None)
+    q = (0, 0, 0, 1)
+    assert len(trace) == 52 and trace[-1, -1] == pytest.approx(97.4125)
+    for seq, x, y, z, width, ax, ay, az, tx, ty, tz in trace.tolist():
+        m = RobotMeasurement(1, (x/1000, y/1000, z/1000), q, (0,)*7, (0,)*7, (0,)*6, width/1000)
+        c = adapter.preview([ax, ay, az, 0.], measurement=m, dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+        target = c.candidate_ee_target_base_m
+        limits.check_tcp(target, q, "target")
+        np.testing.assert_allclose(np.array(target[:2])*1000, [tx, ty], atol=.001)
+        assert target[2] >= .101370419 - 1e-12
+        if seq >= 1273:
+            assert target[2] == pytest.approx(.101370419)
+        adapter.accept(c)
+
+
+@pytest.mark.parametrize("task", DYNAMIC_TASKS)
+@pytest.mark.parametrize("axis", range(3))
+@pytest.mark.parametrize("side", [-1, 1])
+def test_dynamic_margin_anchor_only_changes_on_accept(task, axis, side):
+    from panda_deployment.lab_tasks import HAMMER_START_XYZW
+    adapter, limits = load_lab_controller(task, None)
+    q = HAMMER_START_XYZW if task == "hammer" else (0, 0, 0, 1)
+    bounds = limits.dynamic_tcp_workspace
+    offsets = adapter.pads.table[:, 1:] @ rotation_matrix_xyzw(q).T
+    face = bounds[int(side > 0)][axis] - side * max(side * offsets[:, axis])
+
+    def preview(gap, step):
+        pos = [.52, -.04, .2]
+        pos[axis] = float(face - side * gap)
+        state = RobotMeasurement(1, pos, q, (0,)*7, (0,)*7, (0,)*6, .04)
+        delta = np.zeros(3)
+        delta[axis] = side * step
+        action = [*(adapter.world_from_base[:3, :3] @ delta / .02), 0.]
+        c = adapter.preview(action, measurement=state, dynamic_tcp_workspace=bounds)
+        return c, side * (face - c.candidate_ee_target_base_m[axis])
+
+    adapter.accept(preview(.003, .01)[0])
+    preview(.008, -.01)  # discarded preview must not change the anchor
+    assert preview(.002, .01)[1] == pytest.approx(.003)
+    adapter.accept(preview(.008, .01)[0])
+    for gap in (.003, .002, .0001):
+        candidate, clearance = preview(gap, .01)
+        assert clearance == pytest.approx(.004)
+        adapter.accept(candidate)
+    assert preview(.001, -.01)[1] == pytest.approx(.011)
+    with pytest.raises(ValueError, match="outside"):
+        preview(-.00001, -.01)
+    adapter.reset()
+    assert preview(.001, .01)[1] == pytest.approx(.001)

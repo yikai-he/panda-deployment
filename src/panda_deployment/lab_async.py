@@ -359,7 +359,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
     latest = Latest(decisions.builder.targets)
     history = StateHistory(decisions.pads)
     from .lab_initialization import Initialization, SAMPLES
-    setup = Initialization(decisions, output) if task_stream or setup_only else None
+    setup = Initialization(decisions, output, setup_only=setup_only) if task_stream or setup_only else None
     clock = DecisionClock(decisions, task_stream=task_stream, setup=setup)
     timings = defaultdict(list)
     counts = Counter()

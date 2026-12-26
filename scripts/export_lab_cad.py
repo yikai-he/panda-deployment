@@ -47,6 +47,8 @@ def export(training, output):
     raw = (training / "configs/tasks.json").read_bytes()
     cfg = json.loads(raw)
     button = Layout("button", cfg)
+    # Real marker is 50 mm tall. Leave the training contract unchanged.
+    cfg["unconfirmed"]["window"]["mark"] = .050
     window = Layout("window_open", cfg)
     hammer = Layout("hammer", cfg)
     objects = {

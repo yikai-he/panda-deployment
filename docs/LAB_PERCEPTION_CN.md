@@ -75,7 +75,7 @@ python3 scripts/lab_perception.py --task hammer --config "$P" --live configs/loc
 
 ## 可选的 39 维组帧
 
-设置 calibration.yaml 的 status 为 calibrated，填写标定来源、匹配的相机坐标名和实测 T_base_camera。默认使用仓库内置的任务参数。单独诊断时可以显式传入回合文件。Base 点转 Policy World 为 (-y, x+0.16, z)。推块按初始位置加任务位移，开关窗按标定轨道终点，锤击按标定盘心零位和压入方向计算，勿每帧重算。导出的 CAD 原点已对齐仿真，默认变换为单位阵。若另有坐标修正，在回合 YAML 按物体名提供 T_cad_task_object 的 4×4 矩阵。
+设置 calibration.yaml 的 status 为 calibrated，填写标定来源、匹配的相机坐标名和实测 T_base_camera。默认使用仓库内置的任务参数。单独诊断时可以显式传入回合文件。Base 点转 Policy World 为 (-y, x+0.16, z)。推块按初始位置加任务位移，关窗按[本轮两端采集](WINDOW_CLOSE_CN.md)的关闭端把手中心，开窗按标定轨道终点，锤击按标定盘心零位和压入方向计算，勿每帧重算。导出的 CAD 原点已对齐仿真，默认变换为单位阵。若另有坐标修正，在回合 YAML 按物体名提供 T_cad_task_object 的 4×4 矩阵。
 
 回放时将[回合模板](../configs/lab_episode.example.yaml)另存为 `configs/local/replay_cuboid.yaml`，将 decisions 指向相对于该 YAML 的实际文件。回放另需按决策帧对齐的 decisions.jsonl，每行如下。使用实测指垫中点的 Base 坐标和开度，单位米。frame_number 对应 PNG 文件的数字编号。只列真实决策，勿将 30 Hz 相机帧直接用作 8 Hz 决策。帧号对齐由数据提供方完成。
 

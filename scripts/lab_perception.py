@@ -140,7 +140,7 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         from panda_deployment.perception.realsense import create_camera
         live_config = yaml.safe_load(live.read_text())["live"]
         camera = live_config["camera"]
-        if task_stream and camera.get("startup_hardware_reset") is True:
+        if (task_stream or (setup_only and task == "window_close")) and camera.get("startup_hardware_reset") is True:
             camera = dict(camera, reset_before_stream=camera.get("reset_before_stream", True))
         backend = validate_camera(camera) if task_stream or setup_only else create_camera(camera)
         if decisions and camera.get("frame_id") != decisions.builder.camera:

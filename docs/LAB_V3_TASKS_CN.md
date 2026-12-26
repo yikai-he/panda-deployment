@@ -11,7 +11,7 @@
 | `reach` | 闭合 | 固定闭合 | 40 mm 方块 |
 | `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
 | `button` | 张开 | 策略控制 | 按钮处于释放状态 |
-| `window_close` | 张开 | 策略控制 | 标定关窗位置与开窗方向，初始打开 |
+| `window_close` | 张开 | 策略控制 | [先关后开采集两端](WINDOW_CLOSE_CN.md) |
 | `hammer` | 张开 | 策略控制 | 钉盘零位与轴向、专用 −45° Home 和往返路线 |
 
 **首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
@@ -185,7 +185,7 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 | [push_cuboid](../configs/tasks/push_cuboid.yaml) | 长方体 | Base +X 200 mm，半径 60 mm | 策略控制 |
 | [button](../configs/tasks/button.yaml) | 按钮帽 | 激活深度 15 mm | 策略控制 |
 | [window_open](../configs/tasks/window_open.yaml) | 把手标记 | 滑轨坐标从 0 到 220 mm | 固定闭合 |
-| [window_close](../configs/tasks/window_close.yaml) | 把手标记 | 滑轨坐标从 220 到 0 mm | 策略控制 |
+| [window_close](../configs/tasks/window_close.yaml) | 把手中心 | 实测开端到关闭端（训练行程 220 mm） | 策略控制 |
 | [hammer](../configs/tasks/hammer.yaml) | 锤体、钉盘 | 钉子目标行程 34 mm | 策略控制 |
 
 表中参数来自训练环境，不能直接用作机械臂位移指令。各 YAML 的 `success` 记录训练判据类别。七任务的可观测状态判定见[回合管理](LAB_PERCEPTION_CN.md#回合管理与实测反馈)。
@@ -312,7 +312,7 @@ Opti 的 `Panda episode` 摘要新增以下字段。
 ### 现场参数与离线核对
 
 1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
-2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。窗户的关闭位置与开窗方向仍需现场提供，见 `WINDOW_FIXTURE`。
+2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。关窗每轮采集两端，开窗仍需配置 `WINDOW_FIXTURE`。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
 4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 

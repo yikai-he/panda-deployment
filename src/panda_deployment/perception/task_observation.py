@@ -31,7 +31,11 @@ class TaskObservationBuilder:
     """One instance per episode. Call only for decisions, never every camera tick."""
 
     def __init__(self, task, calibration, goal_world_m, *, cad_from_task=None,
-                 stabilize_yaw=False, nail_rotation_base=None):
+                 stabilize_yaw=False, nail_rotation_base=None, window_handle_offset_z_m=0.):
+        self.window_handle_offset_z_m = float(window_handle_offset_z_m)
+        if not np.isfinite(self.window_handle_offset_z_m) or (
+                self.window_handle_offset_z_m and (task != "window_close" or cad_from_task)):
+            raise ValueError("Invalid or duplicate window marker correction")
         cfg = load_task(task)
         self.task = task
         self.targets = cfg["observation_targets"]
@@ -80,7 +84,10 @@ class TaskObservationBuilder:
         if (frame.frame_id != self.camera or not p.valid or p.object_id != key or p.frame_id != frame.frame_id
                 or p.timestamp_ns != frame.timestamp_ns or p.source_frame_number != frame.frame_number):
             raise ValueError(f"{key}: missing or unsynchronized pose")
-        return self.world_camera @ validate_transform(p.T_frame_object) @ self.offsets[key]
+        world = self.world_camera @ validate_transform(p.T_frame_object) @ self.offsets[key]
+        # Base and Policy World share +Z. A symmetric CAD can flip its local Z.
+        world[2, 3] += self.window_handle_offset_z_m
+        return world
 
     def _observe(self, frame, poses, tcp_base_m, width_m):
         if frame.frame_id != self.camera or set(poses) != set(self.targets):

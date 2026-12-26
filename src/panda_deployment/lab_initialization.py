@@ -46,7 +46,10 @@ def stable_center(points, stamps):
 
 
 def geometry(builder, nail=None):
-    return dict(camera=builder.camera, nail_zero_camera=None if nail is None else nail.zero.tolist(), T_world_camera=builder.world_camera.tolist(),
+    extra = {}
+    if builder.window_handle_offset_z_m:
+        extra["window_handle_offset_z_m"] = builder.window_handle_offset_z_m
+    return dict(**extra, camera=builder.camera, nail_zero_camera=None if nail is None else nail.zero.tolist(), T_world_camera=builder.world_camera.tolist(),
                 offsets={k: v.tolist() for k, v in builder.offsets.items()})
 
 
@@ -125,7 +128,8 @@ def overlay(path, frame, base_camera, positions):
 
 
 class Initialization:
-    def __init__(self, decisions, output):
+    def __init__(self, decisions, output, *, setup_only=False):
+        self.setup_only = setup_only
         self.builder = decisions.builder
         self.geometry = geometry(self.builder, decisions.nail)
         self.episode = decisions.episode
@@ -138,6 +142,8 @@ class Initialization:
         self.deadline = self.generation = self.initial = self.captured = None
         self.ready_stream = None
         self.after = -1
+        if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
+            print("WINDOW: start FULLY CLOSED (left in the reference photo). Hold still.", flush=True)
         print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
 
     @property
@@ -241,6 +247,8 @@ class Initialization:
             self.phase = "placement"
             self.samples.clear()
             overlay(self.output / "goal.png", frame, self.base_camera, {"goal": primary["position_base_m"]})
+            if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
+                print("WINDOW: open fully (right in reference photo), clear the area, then press Enter.", flush=True)
             print("Goal Base [m]:", primary["position_base_m"],
                   "\nRestore the initial scene, then press Enter or create", self.output / "initial.ready", flush=True)
             return False
@@ -280,6 +288,16 @@ class Initialization:
                 print(f"Push goal Base +X {distance} mm (training {training} mm)", flush=True)
             data["placement"] = push_placement(primary)
             print(data["placement"]["message"], flush=True)
+        if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
+            from .window_fixture import placement
+            report = data["placement"] = placement(primary["position_base_m"], goal,
+                                                    self.builder.window_handle_offset_z_m)
+            print(report["message"], flush=True)
+            if report["issues"]:
+                data["setup_valid"] = False
+                if not self.setup_only:
+                    write_json(self.output / "setup.json", data)
+                    raise ValueError(report["message"])
         if self.episode.task == "button":
             placement = data["placement"] = button_placement(primary, goal)
             print(placement["message"], flush=True)
@@ -296,6 +314,9 @@ class Initialization:
         self.ready_stream = (frame.frame_id, frame.stream_epoch)
         self.initial = estimates
         self.phase = "ready"
+        if self.setup_only:
+            print("Read-only capture complete. Check", self.output / "setup.json", flush=True)
+            return False
         print("SETUP READY. Goal Base [m]:", data["goal_base_m"], "Policy World [m]:", data["goal_world_m"],
               "\nCheck", self.output / "setup.png", "before authorization.", flush=True)
         return False

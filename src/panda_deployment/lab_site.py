@@ -35,7 +35,9 @@ def episode_settings(task, path, *, task_stream=False):
         data = dict(task=task, success_frames=3)
         if task != "reach":
             data.update(goal_world_m="auto", T_cad_task_object={})
-        if task.startswith("window_"):
+        if task == "window_close":
+            data.update(goal_mode="capture", window_handle_offset_z_m=-.040)
+        elif task.startswith("window_"):
             if not WINDOW_FIXTURE:
                 raise ValueError("Missing built-in window closed marker and opening axis")
             data.update(WINDOW_FIXTURE)

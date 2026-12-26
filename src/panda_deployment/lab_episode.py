@@ -200,6 +200,7 @@ class Decisions:
         self.builder = TaskObservationBuilder(
             task, read(calibration), [0., 0., 0.],
             cad_from_task=data.get("T_cad_task_object"),
+            window_handle_offset_z_m=data.get("window_handle_offset_z_m", 0.),
             stabilize_yaw=data.get("stabilize_yaw", False))
         if nail is not None and nail.camera != self.builder.camera:
             raise ValueError("Nail and episode camera mismatch")

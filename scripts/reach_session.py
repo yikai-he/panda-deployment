@@ -82,12 +82,16 @@ def stop_child(proc):
             proc.wait(timeout=5)
 
 
-def policy(ros, string, task="reach"):
+def policy(ros, string, task="reach", *, review=False):
+    if review and task != "window_close":
+        raise ValueError("Review requires window_close")
     session_grip(task)
     endpoint = "closed" if task == "reach" else "open"
     label = task.upper()
     directory = Path(os.environ["ROS_STATE_DIR"])
     output = ROOT / "outputs" / (task + "_real_" + uuid.uuid4().hex)
+    if review:
+        output = ROOT / "outputs" / ("window_review_" + uuid.uuid4().hex)
     owned = model = None
     result = {}
     try:
@@ -110,6 +114,11 @@ def policy(ros, string, task="reach"):
         env = os.environ.copy()
         env["PANDA_PARENT_SUMMARY"] = "1"
         env.pop("PYTHONPATH", None)
+        if review:
+            # No action publisher, authorization, or ready topic in diagnostic mode.
+            subprocess.run([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/window_review.py",
+                            str(output)], env=env, check=True)
+            return
         model = subprocess.Popen([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/lab_task.py", "policy",
                                   "--task", task, "--inference-only",
                                   "--visualize", "--checkpoint", f"experts/{task}/best.pt",
@@ -213,6 +222,9 @@ if __name__ == "__main__":
         raise SystemExit("Unknown expert task")
     rospy.init_node(task + "_" + mode, anonymous=True, disable_rostime=True, disable_signals=True)
     try:
-        {"policy": policy, "run": run}[mode](rospy, String, task)
+        if mode == "review":
+            policy(rospy, String, task, review=True)
+        else:
+            {"policy": policy, "run": run}[mode](rospy, String, task)
     finally:
         rospy.signal_shutdown(f"{task} session ended")

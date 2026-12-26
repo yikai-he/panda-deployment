@@ -1,0 +1,111 @@
+from dataclasses import replace
+import hashlib
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from helpers.perception import CAL, frame, poses
+from panda_deployment.lab_async import StateHistory
+from panda_deployment.lab_episode import Decisions
+from panda_deployment.lab_initialization import Initialization
+from panda_deployment.lab_policy import LabPolicy
+from panda_deployment.lab_tasks import ROOT, task_path
+from panda_deployment.window_fixture import first_prediction, placement
+
+TASK = "window_close"
+KEY = "window_handle_marker"
+CLOSED = np.array([.670, .125, .180])
+OPEN = CLOSED - .205 * np.array([np.cos(np.deg2rad(24)), np.sin(np.deg2rad(24)), 0.])
+
+
+def test_real_marker():
+    path = ROOT / "configs/lab_cad/window_handle_marker.obj"
+    points = [line.split()[1:4] for line in path.read_text().splitlines() if line.startswith("v ")]
+    np.testing.assert_allclose(np.ptp(np.array(points, float), axis=0), [.0202, .0182, .050])
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == json.loads(path.with_name("manifest.json").read_text())["objects"][KEY]["sha256"]
+    assert digest in (ROOT / "configs/lab_yolo_registry.json").read_text()
+
+
+@pytest.mark.parametrize("shift", [[.05, 0, 0], [0, 0, .010], [0, -.10, 0]])
+def test_bad_travel_or_height(shift):
+    assert placement(OPEN + shift, CLOSED, -.040)["issues"]
+
+
+def test_endpoint_guard():
+    assert "workspace" in placement(OPEN + [.03,0,0], CLOSED + [.03,0,0], -.04)["message"]
+    assert "direction" in placement(CLOSED, OPEN, -.04)["message"]
+
+
+@pytest.mark.parametrize("reverse,review", [(False, False), (True, True), (True, False)])
+def test_two_stages_and_orientation_flip(tmp_path, reverse, review):
+    site = tmp_path / "site"
+    site.write_text(json.dumps(CAL))
+    (tmp_path / "lab.env").write_text(f"ROS_STATE_DIR={tmp_path}/ipc\nROS_STATE_TOPIC=/panda_hardware/state\n")
+    d = Decisions(TASK, task_path(TASK), site, None, task_stream=True)
+    history = StateHistory(d.pads)
+    history.status = "disarmed"
+    setup = Initialization(d, tmp_path, setup_only=review)
+    row = dict(tcp_base_m=[.435,-.038,.08875], width_m=.08, robot_state=dict(controller_status="disarmed"))
+
+    def sample(n, handle):
+        stamp = n * 125000000
+        f = replace(frame(n), acquisition_monotonic_ns=stamp)
+        pose = poses(TASK, n)
+        matrix = pose[KEY].T_frame_object
+        matrix[:3, 3] = handle + [-.1, 0., -.96]
+        if n % 2:
+            matrix[:3, :3] = np.diag([1., -1., -1.])
+        packet = SimpleNamespace(frame=f, poses=pose)
+        setup.sample(packet, row, (0, 1), history, stamp)
+        return f, pose
+
+    for n in range(1,31):
+        sample(n, OPEN if reverse else CLOSED)
+    assert setup.phase == "placement"
+    (tmp_path / "initial.ready").touch()
+    setup.guard(history, None, 31 * 125000000)
+    for n in range(32,61):
+        sample(n, CLOSED if reverse else OPEN)
+    if reverse and not review:
+        with pytest.raises(ValueError, match="direction"):
+            sample(61, CLOSED)
+        assert not json.loads((tmp_path / "setup.json").read_text())["setup_valid"]
+        return
+    f, pose = sample(61, CLOSED if reverse else OPEN)
+    data = json.loads((tmp_path / "setup.json").read_text())
+    assert data["setup_valid"] == (not reverse)
+    assert data["placement"]["stroke_m"] == pytest.approx(.205)
+    if not reverse:
+        np.testing.assert_allclose(data["goal_base_m"], CLOSED)
+        assert data["placement"]["closing_yaw_deg"] == pytest.approx(24.)
+    model = LabPolicy(TASK, mock=True)
+    report = first_prediction(data, model)
+    assert not report["requests_sent"] and report["prediction"]["execution_disabled"]
+    d.builder.goal = d.episode.goal
+    actual = d.builder.observe(f, pose, row["tcp_base_m"], row["width_m"])
+    np.testing.assert_allclose(report["observation"], actual, atol=1e-7)
+
+
+def test_review_with_bundled_expert(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from scripts import window_review
+    from panda_deployment.policy import LAB_WORLD_FROM_BASE
+
+    def capture(task, **kwargs):
+        assert task == TASK and kwargs["setup_only"] and not kwargs.get("task_stream")
+        data = dict(initial={KEY: dict(position_base_m=OPEN.tolist())},
+                    goal_world_m=(np.array(LAB_WORLD_FROM_BASE) @ np.r_[CLOSED,1])[:3].tolist(),
+                    tcp_base_m=[.435,-.038,.08875], width_m=.08, setup_valid=True,
+                    placement=placement(OPEN, CLOSED, -.04))
+        (tmp_path / "setup.json").write_text(json.dumps(data))
+
+    monkeypatch.setattr(window_review, "run_perception", capture)
+    assert window_review.review(tmp_path) == 0
+    report = json.loads((tmp_path / "review.json").read_text())
+    assert report["prediction"]["source"] == "native_sac"
+    assert len(report["observation"]) == 39
+    assert len(report["prediction"]["masked_action"]) == 4
+    assert np.isfinite(report["first_delta_along_close_mm"])

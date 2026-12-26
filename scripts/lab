@@ -6,7 +6,7 @@ usage() {
     echo 'Usage: ./scripts/lab TASK COMMAND'
     echo 'TASK: reach | push_cuboid | button | window_close | hammer'
     echo 'Opti: gripper | controller --confirm-fci-and-collision-settings | run | stop'
-    echo 'GPU:  check | policy (metaworld)'
+    echo 'GPU:  check | policy | review (window_close only, metaworld)'
 }
 case "$1" in
     --help|-h) usage; exit 0 ;;
@@ -40,7 +40,8 @@ case "$*" in
     exec ./scripts/panda_controller --task "$task" --start --confirm-fci-and-collision-settings ;;
   check)
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;
-  policy)
+  policy|review)
+    [[ $mode == policy || $task == window_close ]] || exit 2
     source scripts/lab_startup_common.sh
     load_lab_config
     [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
@@ -49,9 +50,9 @@ case "$*" in
     export REACH_POLICY_PYTHON="$(command -v python3)"
     unset ROS_HOSTNAME ROS_IPV6
     exec /usr/bin/env -u PYTHONPATH /bin/bash -ec '
-      setup_file=$1; task=$2; set --; source "$setup_file"
-      exec /usr/bin/python3 -B scripts/reach_session.py policy "$task"
-    ' lab "$ROS_SETUP" "$task" ;;
+      setup_file=$1; task=$2; mode=$3; set --; source "$setup_file"
+      exec /usr/bin/python3 -B scripts/reach_session.py "$mode" "$task"
+    ' lab "$ROS_SETUP" "$task" "$mode" ;;
   run)
     exec /usr/bin/python3 -B scripts/reach_session.py run "$task" ;;
   --help|-h) usage ;;

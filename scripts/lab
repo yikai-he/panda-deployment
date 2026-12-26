@@ -31,10 +31,12 @@ case "$*" in
   'controller --confirm-fci-and-collision-settings'|gripper)
     source "$HOME/yxt/catkin_ws/devel/setup.bash"
     export ROS_PACKAGE_PATH="$PROJECT:$ROS_PACKAGE_PATH"
-    /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task"
-    if [[ $mode == gripper ]]; then exit 0; fi
+    if [[ $mode == gripper ]]; then
+        exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task"
+    fi
     : "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti first}"
     export PANDA_ROBOT_ADDRESS
+    /usr/bin/python3 -B scripts/panda_gripper_init.py --prepare-task "$task"
     exec ./scripts/panda_controller --task "$task" --start --confirm-fci-and-collision-settings ;;
   check)
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;

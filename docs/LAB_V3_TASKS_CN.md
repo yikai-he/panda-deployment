@@ -4,7 +4,7 @@
 
 ## 五个 Expert 共用的启动入口
 
-两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。切换任务不会自动复位、转腕、松爪或重新激活夹爪。
+两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。切换任务不会自动复位机械臂或转腕。夹爪需要动作时，启动命令会单独提示确认。
 
 | 任务名 | 开始时 | 回合内 | 额外准备 |
 | --- | --- | --- | --- |
@@ -22,7 +22,11 @@
 2. 4090 运行 `./scripts/lab button policy`，核对本轮 setup.png，等待 BUTTON READY。录像可前置 `PANDA_VIDEO=overlay` 或 `PANDA_VIDEO=raw`。
 3. Opti 另一终端运行 `./scripts/lab button run`，启动一个 200 步回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
 
-控制器启动前自动只读检查夹爪，单独查看用 `./scripts/lab button gripper`。准备和启动时检查任务标识及当前反馈，运动前控制器再次检查实际端点、起点和联锁。若状态不符，先检查负载、接触、手指周围净空和夹爪驱动。仅当已复位且无负载时，才在 Opti 的 ROS 环境显式使用 `/usr/bin/python3 -B scripts/panda_gripper_init.py --activate`。激活会全行程开合。激活后显示 ready_open 仍可能是 gGTO=0，动态任务要求已确认张开指令的反馈 gGTO=1、gOBJ=3、gPR=0、gPO≤3。
+统一入口 `./scripts/lab TASK controller --confirm-fci-and-collision-settings` 先核对内置参数，再检查夹爪。单独只读查看用 `./scripts/lab TASK gripper`。
+
+- Reach 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Button、Window Close 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
+- 连续三帧已到位时直接继续，不发指令。处于另一端点或刚激活张开但缺少指令回显时，核对空载、净空、独占控制和所示参数，按提示输入 `open` 或 `close`。若从复位状态开始，同一次确认还包含激活的全行程开合。确认后重新读取反馈，到位后才启动控制器。
+- 反馈过期、接触、正在运动、未知中间位置、其他发布者占用或取消确认都会中止启动。不要自动释放可能夹持的物体。每轮 run 再检查起始端点。若需重新准备，先确认停稳并退出旧控制器，再运行 controller 命令。
 
 每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
 

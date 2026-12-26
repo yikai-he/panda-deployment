@@ -99,3 +99,98 @@ def test_endpoint_preflight_never_commands_gripper(monkeypatch, task):
             with pytest.raises(RuntimeError, match="No command sent"):
                 init.run(ros, NS, NS, False, task)
         ros.Publisher.assert_not_called()
+
+
+OPEN = dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=0, gPO=3)
+CLOSED = dict(OPEN, gPR=255, gPO=228)
+ACTIVATED = dict(OPEN, gGTO=0, gOBJ=0)
+
+
+@pytest.fixture
+def prepared_site(monkeypatch):
+    monkeypatch.setattr("panda_deployment.gripper._closed_gpo", 228)
+    monkeypatch.setattr(init.hc, "load_lab_controller", Mock())
+    monkeypatch.setattr(init, "session_grip", lambda task: (42, 5))
+    monkeypatch.setattr(init.sys.stdin, "isatty", lambda: True)
+
+
+@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_close", "button", "hammer"])
+def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
+    ros = driver(monkeypatch, [CLOSED if task == "reach" else OPEN] * 3)
+    assert init.prepare(ros, NS, NS, task) == 0
+    ros.Publisher.assert_not_called()
+
+
+@pytest.mark.parametrize("task,old,new,answer", [
+    ("reach", OPEN, CLOSED, "close"),
+    ("push_cuboid", CLOSED, OPEN, "open"),
+    ("button", ACTIVATED, OPEN, "open"),
+])
+def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer):
+    confirm = Mock(return_value=answer)
+    monkeypatch.setattr("builtins.input", confirm)
+    ros = driver(monkeypatch, [old] * 7 + [new] * 4)
+    assert init.prepare(ros, NS, NS, task) == 0
+    confirm.assert_called_once()
+    ros.Publisher.return_value.publish.assert_called_once_with(
+        NS(rACT=1, rGTO=1, rATR=0, rPR=new["gPR"], rSP=42, rFR=5))
+
+
+def test_prepare_reset_activates_then_confirms_open(monkeypatch, prepared_site):
+    confirm = Mock(return_value="open")
+    monkeypatch.setattr("builtins.input", confirm)
+    ros = driver(monkeypatch, [{}] * 8 + [dict(gACT=1, gSTA=1)] + [ACTIVATED] * 5 + [OPEN] * 4)
+    assert init.prepare(ros, NS, NS, "hammer") == 0
+    confirm.assert_called_once()
+    assert [c.args[0].rGTO for c in ros.Publisher.return_value.publish.call_args_list] == [0, 1]
+
+
+@pytest.mark.parametrize("bad", [dict(OPEN, gOBJ=i) for i in range(3)] + [
+    dict(CLOSED, gPO=229), dict(OPEN, gFLT=5), dict(ACTIVATED, gPO=120),
+    dict(ACTIVATED, gOBJ=2), dict(gACT=1, gSTA=1)])
+def test_prepare_refuses_uncertain_feedback(monkeypatch, prepared_site, bad):
+    ros = driver(monkeypatch, [bad])
+    with pytest.raises(RuntimeError):
+        init.prepare(ros, NS, NS, "reach")
+    ros.Publisher.assert_not_called()
+
+
+@pytest.mark.parametrize("answer,count", [("", 3), ("close", 3), ("close", 6)])
+def test_prepare_abort_or_contact_before_publish(monkeypatch, prepared_site, answer, count):
+    monkeypatch.setattr("builtins.input", lambda _: answer)
+    ros = driver(monkeypatch, [OPEN] * count + [dict(OPEN, gOBJ=1)])
+    with pytest.raises(RuntimeError):
+        init.prepare(ros, NS, NS, "reach")
+    ros.Publisher.return_value.publish.assert_not_called()
+
+
+def test_prepare_blocks_another_owner(monkeypatch, prepared_site):
+    ros = driver(monkeypatch, [], owner=True)
+    with pytest.raises(RuntimeError, match="another publisher"):
+        init.prepare(ros, NS, NS, "reach")
+    ros.Publisher.assert_not_called()
+
+
+def test_contact_after_submit_only_requests_stop(monkeypatch, prepared_site):
+    monkeypatch.setattr("builtins.input", lambda _: "close")
+    ros = driver(monkeypatch, [OPEN] * 7 + [dict(CLOSED, gOBJ=2, gPO=90)])
+    with pytest.raises(RuntimeError, match="contact"):
+        init.prepare(ros, NS, NS, "reach")
+    assert [c.args[0].rGTO for c in ros.Publisher.return_value.publish.call_args_list] == [1, 0]
+
+
+def test_missing_geometry_blocks_before_ros(monkeypatch):
+    monkeypatch.setattr(init.hc, "load_lab_controller", Mock(side_effect=ValueError("geometry")))
+    ros = Mock()
+    with pytest.raises(ValueError, match="geometry"):
+        init.prepare(ros, NS, NS, "push_cuboid")
+    assert not ros.mock_calls
+
+
+def test_prepare_refuses_running_controller(monkeypatch, prepared_site):
+    ros = driver(monkeypatch, [])
+    ros.get_master.return_value.getSystemState.return_value = (
+        1, "", [[(init.hc.STATE, ["/active"])], [], []])
+    with pytest.raises(RuntimeError, match="旧控制器"):
+        init.prepare(ros, NS, NS, "reach")
+    ros.Publisher.assert_not_called()

@@ -124,7 +124,7 @@ def stop_robotiq(pub, output_type, position, speed, force):
     pub.publish(output_type(rACT=1, rGTO=0, rATR=0, rPR=position, rSP=speed, rFR=force))
 
 
-def gripper_move(ros, sub, pub, feedback, output_type, position, speed, force, *, monitor=None, on_submit=None):
+def gripper_move(ros, sub, pub, feedback, output_type, position, speed, force, *, monitor=None, on_submit=None, precondition=None):
     """Submit and confirm one gripper position request."""
     command = output_type(rACT=1, rGTO=1, rATR=0, rPR=position, rSP=speed, rFR=force)
     deadline = time.monotonic() + SEND_WAIT_S
@@ -158,6 +158,8 @@ def gripper_move(ros, sub, pub, feedback, output_type, position, speed, force, *
                 check_gripper_owner(ros)
                 checked_publishers = True
                 continue  # Recheck feedback freshness after the Master call.
+            if precondition is not None:
+                precondition(sample)
             if at_target:
                 return "already_at_target", actual
             if ros.is_shutdown() or gripper_problem(feedback()) is not None:
@@ -182,7 +184,7 @@ def gripper_move(ros, sub, pub, feedback, output_type, position, speed, force, *
     raise RuntimeError("no fresh Robotiq feedback and unique command connection before timeout")
 
 
-def send_gripper(ros, input_type, output_type, position, speed, force):
+def send_gripper(ros, input_type, output_type, position, speed, force, *, precondition=None):
     check_gripper_topics(ros)
     latest = None
 
@@ -190,12 +192,29 @@ def send_gripper(ros, input_type, output_type, position, speed, force):
         nonlocal latest
         if gripper_problem(latest) is None:
             latest = gripper_feedback(message)
+            if (precondition is not None and isinstance(latest, dict)
+                    and latest["registers"]["gOBJ"] in (1, 2)):
+                latest["problem"] = "Robotiq contact during preparation"
+
+    submitted = False
+
+    def mark_submitted():
+        nonlocal submitted
+        submitted = True
 
     sub = ros.Subscriber(ROBOTIQ_INPUT, input_type, receive, queue_size=1)
     pub = None
     try:
         pub = ros.Publisher(ROBOTIQ_OUTPUT, output_type, queue_size=1)
-        return gripper_move(ros, sub, pub, lambda: latest, output_type, position, speed, force)
+        return gripper_move(ros, sub, pub, lambda: latest, output_type, position, speed, force,
+                            precondition=precondition, on_submit=mark_submitted)
+    except BaseException:
+        if submitted and precondition is not None:
+            check_gripper_owner(ros)
+            if pub.get_num_connections() != 1:
+                raise RuntimeError("Robotiq preparation stop connection unavailable")
+            stop_robotiq(pub, output_type, position, speed, force)
+        raise
     finally:
         sub.unregister()
         if pub is not None:

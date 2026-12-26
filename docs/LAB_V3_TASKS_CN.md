@@ -178,7 +178,7 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 
 表中参数来自训练环境，不能直接用作机械臂位移指令。各 YAML 的 `success` 记录训练判据类别。七任务的可观测状态判定见[回合管理](LAB_PERCEPTION_CN.md#回合管理与实测反馈)。
 
-- [公共契约](../src/panda_deployment/lab_tasks.py)校验 39 维观测、4 维动作、实测 TCP 参考、20 mm/轴、8 Hz、200 步，以及任务、夹爪、掩码、Home 和指垫中心。闭合 Home TCP 标称高度 74.86837 mm，实机偏移是估算值。动态任务的 88.75 mm 仅为仿真初始高度，实机动态 TCP 尚未标定。
+- [公共契约](../src/panda_deployment/lab_tasks.py)校验 39 维观测、4 维动作、实测 TCP 参考、20 mm/轴、8 Hz、200 步，以及任务、夹爪、掩码、Home 和指垫中心。闭合 Home TCP 标称高度 74.86837 mm，实机偏移是估算值。动态任务采用仿真模型估算 TCP，张开时 Home TCP 标称高度为 88.75 mm。
 - 正式任务读取仓库内的 `configs/tasks/<task>.yaml`。旧的 `configs/local/tasks` 覆盖文件不生效。替换推理权重时显式传入 `--checkpoint`。
 - 默认检查模型目录中的 manifest.json。也可在任一预览命令后加 `--contract 路径` 检查原生契约 JSON、含 contract 的配置或含 source_contract 的导出清单。该检查不读取 .pt 权重。缺少清单时 checked_contract 为 null，使用公共参数预览。missing_files 只表示文件缺失情况，不验证权重或数值一致性。
 - 旧版 Push 烟雾测试和旧版 Reach 权重不属于 lab-v3。禁止通过重命名文件或修改模型元数据替代任务适配。
@@ -238,16 +238,16 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 **Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器不会自动转腕，普通 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
 
-**旧配置迁移** 两台机器同步更新。四项任务的协议标识增加 `-sim` 后缀，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。按下文集中维护经过现场核验的工具参数。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
+**旧配置迁移** 两台机器同步更新。四项任务的协议标识增加 `-sim` 后缀，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 
-四项任务与其他物体任务共用 8 Hz 决策、单回合授权、任务发送端、超时保护和受控停机。第四维由策略控制，映射到 Robotiq 目标字节 0 至 255。程序不负责初始开爪、抓取规划或回合结束后的自动释放。硬件接触和碰撞联锁仍然有效。
+四项任务与其他物体任务共用 8 Hz 决策、单回合授权、任务发送端、超时保护和受控停机。第四维由策略控制，映射到 Robotiq 目标字节 0 至 255。统一控制器入口会按需提示准备夹爪。策略结束时不会自动释放。硬件接触和碰撞联锁仍然有效。
 
 ### 现场参数与离线核对
 
 1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
-2. 在 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL` 中集中维护实测开度表、独立 TCP 工作区和 Robotiq 速度及力上限 `robotiq_max_speed`、`robotiq_max_force`。三步入口另需在同一表内填入现场选定的运行字节 `robotiq_speed`、`robotiq_force`，均不得超过对应上限。缺少这些值时动态任务禁止启动。窗户的关闭位置与开窗方向由 `WINDOW_FIXTURE` 提供。
-3. 在多个开度分别测量两指垫中心。将两点的中点减去 EE 位置，再乘 EE 旋转矩阵的转置，得到 EE 系偏移。按开度升序把每组 [width, dx, dy, dz] 写入 pad_offsets_by_width_m，单位为米。两端共用内置标定表。至少两行，覆盖 0 到 0.080 m。运行时开度沿用原有 gPO 线性估计，观测按训练约定除以 0.085 m。现场应对照实际指距核验该估计。
-4. 实测 TCP 和动作目标使用当前反馈开度进行插值。检查工作空间时额外覆盖整张表的所有开度节点，防止开合过程中 TCP 离开批准范围。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
+2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。窗户的关闭位置与开窗方向仍需现场提供，见 `WINDOW_FIXTURE`。
+3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
+4. 估计 TCP 和动作目标使用当前反馈开度进行插值。检查工作空间时额外覆盖整张表的所有开度节点，防止开合过程中 TCP 离开批准范围。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 
 ```bash
 python3 scripts/lab_setup.py check --role controller --task hammer

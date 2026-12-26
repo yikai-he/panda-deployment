@@ -1496,7 +1496,11 @@ def test_hammer_preview_through_reader_and_state_only_controller(setup, tmp_path
             result = send_action_preview(ros, str, tmp_path, live_log=log)
             assert result["preview_accepted"] and result["execution_disabled"], result
             assert result["candidate_robotiq_rpr"] == 64
-            assert result["candidate_ee_target_base_m"] == pytest.approx([.25, .123, .5])
+            # Synthetic TCP (.25, .125, .43) starts outside the Hammer box.
+            # The read-only preview clips X/Z, preserving the requested -2 mm Y.
+            assert result["training_target_clipped"]
+            assert result["candidate_target_base_m"] == pytest.approx([.30, .123, .34])
+            assert result["candidate_ee_target_base_m"] == pytest.approx([.30, .123, .41])
         finally:
             sub.unregister()
     assert not ros.services and not robot.moves and not robot.stops

@@ -18,8 +18,26 @@ HAMMER_POLICY = LAB_POLICY_IDS["hammer"]
 SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")
 STREAM_POLICIES = (*OBJECT_POLICIES, HAMMER_POLICY)
 CONTROL = dict(sim_freq=200, control_freq=8, scale=.020, horizon=200, reference="measured")
-# Only measured physical geometry belongs here. Never infer it from simulation.
-DYNAMIC_TOOL = {}  # pad_offsets_by_width_m, tcp_workspace_{min,max}_base_m, robotiq_max_{speed,force}
+# Lab-v3 training URDF, symmetric pad midpoint. Hardware width 0..80 mm
+# parametrizes the inner gap from q=0.81 to q=0, linearly in gap (not angle).
+# Anchor open TCP at 88.75 mm above Base with hardware EE at 149 mm.
+# These are model estimates, not measured EE offsets or clearance guarantees.
+_PAD_DZ_MM = (
+    -74.131630, -74.313939, -74.370419, -74.301444, -74.106559,
+    -73.784459, -73.332955, -72.748887, -72.028016, -71.164854,
+    -70.152437, -68.982003, -67.642542, -66.120158, -64.397135,
+    -62.450533, -60.250000,
+)
+DYNAMIC_TCP_BOUNDS = ((.300, -.185, .023), (.700, .140, .340))
+DYNAMIC_TOOL = dict(
+    pad_offsets_by_width_m=tuple((i / 200., 0., 0., dz / 1000.)
+                                 for i, dz in enumerate(_PAD_DZ_MM)),
+    # ManiSkill configs/tasks.json, tcp_workspace_base_m. EE limits also apply.
+    tcp_workspace_min_base_m=DYNAMIC_TCP_BOUNDS[0],
+    tcp_workspace_max_base_m=DYNAMIC_TCP_BOUNDS[1],
+    # Site-confirmed Robotiq register bytes, independent of PhysX drive gains.
+    robotiq_speed=255, robotiq_force=5, robotiq_max_speed=255, robotiq_max_force=5,
+)
 WINDOW_FIXTURE = {}  # closed_marker_base_m, opening_axis_base
 LAB_EE_SPEED_WARNING_M_S = .040
 LAB_EE_SPEED_LIMIT_M_S = .080

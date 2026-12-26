@@ -8,7 +8,7 @@ import numpy as np
 
 from .control_protocol import PERIOD_NS, PUSH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, finite_vector, positive_int, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
-from .lab_tasks import CONTROL, DYNAMIC_POLICIES, LAB_POLICY_IDS, mode
+from .lab_tasks import CONTROL, DYNAMIC_POLICIES, DYNAMIC_TASKS, DYNAMIC_TCP_BOUNDS, LAB_POLICY_IDS, mode
 from .policy import LAB_WORLD_FROM_BASE, LAB_GRIPPER_ACTION, TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
 
 
@@ -24,9 +24,18 @@ def action_vector(value) -> np.ndarray:
 _LAB_BASE_FROM_WORLD = invert(np.asarray(LAB_WORLD_FROM_BASE, float))
 
 
-def _integrate_target(seed, delta):
+# Base -> World is a signed axis permutation plus translation, so the two
+# opposite corners suffice. Keep non-dynamic policy contracts unchanged.
+_DEFAULT_BOUNDS = (TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
+_DYNAMIC_BOUNDS = np.sort([
+    transform_point(np.asarray(LAB_WORLD_FROM_BASE, float), corner)
+    for corner in DYNAMIC_TCP_BOUNDS
+], axis=0)
+
+
+def _integrate_target(seed, delta, bounds):
     integrated = seed + delta
-    target = np.clip(integrated, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
+    target = np.clip(integrated, *bounds)
     return target, bool(np.any(integrated != target))
 
 
@@ -47,7 +56,8 @@ def lab_action_preview(task, action, tcp_world_m=None):
         seed = np.asarray(tcp_world_m, dtype=float)
         if seed.shape != (3,) or not np.isfinite(seed).all():
             raise ValueError("Expected finite measured TCP XYZ")
-        target, clipped = _integrate_target(seed, delta)
+        bounds = _DYNAMIC_BOUNDS if task in DYNAMIC_TASKS else _DEFAULT_BOUNDS
+        target, clipped = _integrate_target(seed, delta, bounds)
         result.update(target_tcp_base_m=transform_point(_LAB_BASE_FROM_WORLD, target).tolist(), clipped=clipped)
     return result
 
@@ -81,13 +91,13 @@ class Candidate:
 
 
 class PadCalibration:
-    """Measured [opening, dx, dy, dz] rows, all metres in the controller EE frame."""
+    """Tabulated [opening, dx, dy, dz] rows, all metres in the controller EE frame."""
 
     def __init__(self, rows):
         a = np.asarray(rows, dtype=float)
         if (a.ndim != 2 or a.shape[1] != 4 or len(a) < 2 or not np.isfinite(a).all()
                 or not 0 <= a[0, 0] < a[-1, 0] <= .085 or np.any(np.diff(a[:, 0]) <= 0)):
-            raise ValueError("Dynamic gripper needs a measured dynamic TCP table sorted by opening")
+            raise ValueError("Dynamic gripper needs a dynamic TCP table sorted by opening")
         self.table = a
 
     @property
@@ -192,6 +202,7 @@ class ActionAdapter:
             width = measurement.gripper_width_m
             actual_tcp = self.tcp_position_base(actual_ee, measurement.ee_quaternion_base_xyzw, width)
         measured_reference = self.control.reference == "measured"
+        bounds = _DYNAMIC_BOUNDS if self.pads is not None else _DEFAULT_BOUNDS
         seed = None if measured_reference else self.target_world_m
         if seed is None:
             if seed_tcp_world_m is None and actual_tcp is not None:
@@ -199,7 +210,7 @@ class ActionAdapter:
             seed = np.asarray(seed_tcp_world_m, dtype=np.float64)
             if seed.shape != (3,) or not np.isfinite(seed).all():
                 raise ValueError("measured TCP reference must be a finite policy-world XYZ")
-            if require_seed_in_bounds and (np.any(seed < TRAINING_TARGET_MIN_M) or np.any(seed > TRAINING_TARGET_MAX_M)):
+            if require_seed_in_bounds and (np.any(seed < bounds[0]) or np.any(seed > bounds[1])):
                 raise ValueError("measured TCP is outside the training target bounds")
         delta = raw[:3] * self.control.xyz_scale_m
         rate_limited = False
@@ -208,7 +219,7 @@ class ActionAdapter:
             rate_limited = length > max_increment_m
         reasons = ("target_increment_budget",) if rate_limited else ()
         increment = delta * (max_increment_m / length) if rate_limited else delta
-        target_world, training_clipped = _integrate_target(seed, increment)
+        target_world, training_clipped = _integrate_target(seed, increment, bounds)
         if training_clipped:
             reasons += ("training_target_bounds",)
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):

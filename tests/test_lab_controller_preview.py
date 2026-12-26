@@ -161,7 +161,9 @@ def test_reach_read_only_rejects_conflicts_before_connect(monkeypatch, tmp_path)
             with pytest.raises(SystemExit):
                 lab_task.main("controller", ["--task", "reach", flag, *bad])
         with pytest.raises(SystemExit):
-            lab_task.main("controller", ["--task", "hammer", flag, confirm])
+            lab_task.main("controller", ["--task", "hammer", flag, confirm, "--episode", str(path)])
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", ["--task", "hammer", "--state-only", confirm])
     launch.assert_not_called()
     for bad in (["--limits", "legacy.json"], ["--reset-config", "reset.json"],
                 ["--action-preview-config", str(path), "--robotiq-feedback", "true"]):

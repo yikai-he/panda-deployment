@@ -12,7 +12,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.lab_tasks import (
-    CLOSED_OFFSET, CONTROL, DYNAMIC_TASKS, HAMMER_START_XYZW, SITE_LIMIT_TASKS, ROOT, TASKS,
+    CLOSED_OFFSET, CONTROL, DYNAMIC_TASKS, DYNAMIC_TOOL, HAMMER_START_XYZW, SITE_LIMIT_TASKS, ROOT, TASKS,
     LAB_EE_SPEED_LIMIT_M_S, LAB_EE_SPEED_WARNING_M_S, task_path, check_training, home_tcp, load_task,
 )
 from panda_deployment.lab_site import check_geometry, episode_settings
@@ -35,7 +35,7 @@ def preview(cfg, path=None, action=None):
     control = read_contract(cfg, contract) if contract else CONTROL
     info = dict(cfg, control=control, required_start_ee_xyzw=HAMMER_START_XYZW if task == "hammer" else (0,0,0,1), training_home_tcp_base_m=home_tcp(task),
                 hardware_tcp_offset_ee_m=CLOSED_OFFSET if closed else None,
-                tcp_status="nominal_closed" if closed else "dynamic_geometry_required",
+                tcp_status="nominal_closed" if closed else "estimated_lab_v3_pad_midpoint",
                 missing_files=[] if artifact.is_file() else [n for n in ("manifest.json", "model.npz", "parity.npz")
                                if not (artifact / n).is_file()],
                 checked_contract=str(contract) if contract else None,
@@ -43,6 +43,8 @@ def preview(cfg, path=None, action=None):
                 measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S,
                 measured_ee_speed_limit_m_s=LAB_EE_SPEED_LIMIT_M_S,
                 execution_disabled=True)
+    if not closed:
+        info["dynamic_tool"] = DYNAMIC_TOOL
     if action is not None:
         from panda_deployment.action_adapter import lab_action_preview
         info.update(lab_action_preview(task, action))

@@ -64,6 +64,8 @@ def test_task_preview(task, tmp_path):
 @pytest.mark.parametrize("role,flags", [("controller", ["--start", "--confirm-fci-and-collision-settings"]),
                                          ("policy", ["--inference-only"])])
 def test_no_implicit_execution(role, flags, monkeypatch):
+    from panda_deployment import lab_tasks
+    monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", {})
     run = Mock(return_value=0)
     monkeypatch.setattr(cli.subprocess, "call", run)
     for task in TASKS:
@@ -321,8 +323,10 @@ def test_builtin_experiment(task, monkeypatch):
     from panda_deployment import lab_tasks, lab_site
     from panda_deployment.controller import load_lab_controller
     if task in DYNAMIC_TASKS:
-        with pytest.raises(ValueError, match="Robotiq"):
-            load_lab_controller(task, None)
+        with monkeypatch.context() as missing:
+            missing.setattr(lab_tasks, "DYNAMIC_TOOL", {})
+            with pytest.raises(ValueError, match="Robotiq"):
+                load_lab_controller(task, None)
     monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", dict(
         pad_offsets_by_width_m=[[0,0,0,-.08],[.08,0,0,-.06]],
         tcp_workspace_min_base_m=[.2,-.5,.01], tcp_workspace_max_base_m=[.8,.5,.5],
@@ -340,3 +344,71 @@ def test_builtin_experiment(task, monkeypatch):
     if task == "reach":
         assert settings["goal_world_m"] == "auto"
         assert settings["table_z_base_m"] == 0 and settings["reach_height_m"] == .15
+
+
+@pytest.mark.parametrize("task", DYNAMIC_TASKS)
+def test_sim_tool_shared_by_controller_and_preview(task, monkeypatch):
+    from panda_deployment import lab_tasks
+    from panda_deployment.controller import load_lab_controller
+
+    adapter, limits = load_lab_controller(task, None)
+    run = Mock(return_value=0)
+    monkeypatch.setattr(cli.subprocess, "call", run)
+    assert cli.main("controller", ["--task", task]) == 0
+    with pytest.raises(SystemExit):
+        cli.main("controller", ["--task", task, "--start"])
+    run.assert_not_called()
+    assert cli.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"]) == 0
+    assert f"lab_task:={task}" in run.call_args.args[0]
+    info = cli.preview(load_task(task))
+    assert info["execution_disabled"] and info["tcp_status"] == "estimated_lab_v3_pad_midpoint"
+    assert info["dynamic_tool"]["pad_offsets_by_width_m"] == limits.pad_offsets_by_width_m
+    assert limits.robotiq_caps == lab_tasks.session_grip(task) == (255, 5)
+    assert limits.tcp_workspace == ((.300, -.185, .023), (.700, .140, .340))
+    for width, dz in [(0., -.074131630), (.04, -.072028016), (.08, -.06025)]:
+        assert tuple(adapter.pads.offset(width)) == pytest.approx((0., 0., dz))
+    # The longest extension occurs near 10 mm, not at either endpoint.
+    with pytest.raises(RuntimeError, match="outside"):
+        limits.check_tcp((.435, -.038, .0972), (0., 0., 0., 1.), "test")
+    limits.check_tcp((.435, -.038, .0974), (0., 0., 0., 1.), "test")
+
+
+def test_pad_curve_matches_training_linkage():
+    from math import cos, sin
+    from panda_deployment.lab_tasks import DYNAMIC_TOOL
+
+    def gap(q):
+        return 2 * (30.6011 + 37.6*cos(q) - 43*sin(q) - 22.0203446692936 - 3.175)
+
+    table = DYNAMIC_TOOL["pad_offsets_by_width_m"]
+    assert len(table) == 17
+    for i, (width, dx, dy, dz) in enumerate(table):
+        assert (width, dx, dy) == (i * 5 / 1000, 0., 0.)
+        target = gap(.81) + width / .08 * (gap(0.) - gap(.81))
+        lo, hi = 0., .81
+        for _ in range(40):
+            q = (lo + hi) / 2
+            if gap(q) > target:
+                lo = q
+            else:
+                hi = q
+        extension = 37.6*sin(q) + 43*(cos(q) - 1)
+        assert abs(1000*dz + 60.25 + extension) < 1e-6
+
+
+@pytest.mark.parametrize("task", DYNAMIC_TASKS)
+def test_dynamic_training_bounds_match_on_both_hosts(task):
+    from panda_deployment.action_adapter import lab_action_preview
+    from panda_deployment.controller import load_lab_controller
+    adapter, _ = load_lab_controller(task, None)
+    for seed, sign, expected in [([.18, .855, .335], 1, [.7, -.185, .34]),
+                                 ([-.135, .465, .028], -1, [.3, .14, .023])]:
+        action = [sign, sign, sign, -1]
+        offline = lab_action_preview(task, action, seed)
+        from panda_deployment.control_protocol import RobotMeasurement
+        ee = (seed[1] - .16, -seed[0], seed[2] + .06025)
+        state = RobotMeasurement(1, ee, (0, 0, 0, 1), (0,)*7, (0,)*7, (0,)*6, .08)
+        preview = adapter.preview(action, measurement=state)
+        assert offline["clipped"] and preview.training_target_clipped
+        assert offline["target_tcp_base_m"] == pytest.approx(expected)
+        assert preview.candidate_target_base_m == pytest.approx(expected)

@@ -83,7 +83,8 @@ def test_site_init_and_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(site, "LOCAL", tmp_path)
     report = site.inspect(role="controller")
     assert report["reach.limits"] == "OK"
-    assert all((report[t + ".limits"] != "OK") == (t in site.DYNAMIC_TASKS) for t in site.SITE_LIMIT_TASKS)
+    assert all(report[t + ".limits"] == "OK" for t in site.SITE_LIMIT_TASKS)
+    assert all(report[t + ".gripper"] == "OK" for t in site.DYNAMIC_TASKS)
     with pytest.raises(ValueError):
         site.check_calibration(tmp_path)
     data, _ = camera_data()

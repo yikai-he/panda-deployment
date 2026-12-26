@@ -144,7 +144,14 @@ class Controller:
         with self.gripper_lock:
             sample = self.gripper_sample
         dynamic = getattr(self.limits, "pad_offsets_by_width_m", None) is not None
-        return gripper_width(sample, time.monotonic_ns(), dynamic=dynamic)
+        now = time.monotonic_ns()
+        width = gripper_width(sample, now, dynamic=dynamic)
+        if dynamic and self.diagnostics.open:
+            info = sample if isinstance(sample, dict) else {}
+            registers = info.get("registers", {})
+            if width is None or registers.get("gPO", 0) >= 229:
+                self.diagnostics.record_opening(now, info, width)
+        return width
 
     def read(self):
         previous, previous_commanded = self.sample, self.commanded_position

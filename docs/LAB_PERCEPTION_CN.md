@@ -87,7 +87,7 @@ python3 scripts/lab_perception.py --task hammer --config "$P" --live configs/loc
 python3 scripts/lab_perception.py --task push_cuboid --config "$P" --replay data/episode01 --episode configs/local/replay_cuboid.yaml --output outputs/cuboid_obs01
 ```
 
-首个有效决策复制当前帧到历史。断流、丢失、重注册或无效输入会清空历史。回放日志中的 observation_error 表示该决策缺乏有效输入。除 Reach 外，stabilize_yaw 默认关闭，开启后只在连续跟踪中为直立方块、长方体和按钮选择接近上一决策的等价偏航，不能解决首次注册或翻转歧义。Hammer 任务中钉盘的旋转由零位标定提供，移除旧 episode 中的 nail_rotation_base 和钉盘 CAD 偏移。
+首个有效决策复制当前帧到历史。断流、丢失、重注册或无效输入会清空历史。回放日志中的 observation_error 表示该决策缺乏有效输入。Reach、Push Cuboid、Button 自动处理各自的旋转对称性。按钮帽的短轴为局部 Z 轴。策略从 8 种等价旋转中选择短轴朝上、最接近参考方向的姿态，保留实测倾斜。首次及重置后参考 Base 轴，其余帧参考上一次决策。frames.jsonl 的 button_orientation 包含原始及策略使用的四元数与 Z 轴朝上分量。原始位姿、位置与下压判据不变。旧 push_cube 仍可用 stabilize_yaw 处理连续偏航。Hammer 任务中钉盘的旋转由零位标定提供，移除旧 episode 中的 nail_rotation_base 和钉盘 CAD 偏移。
 
 ### Reach 无标记红方块的方向
 

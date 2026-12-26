@@ -1529,7 +1529,17 @@ def test_dynamic_opti_width_does_not_confirm_command(opti_endpoint, target, obj,
     assert gripper.gripper_width(sample, now + gripper.ROBOTIQ_MAX_AGE_NS + 1, dynamic=True) is None
 
 
-@pytest.mark.parametrize("change", [dict(gPO=229), dict(gPO=255), dict(gFLT=5), dict(gACT=0),
+def test_button_229_only_estimates_width(opti_endpoint):
+    sample = gripper.gripper_feedback(SimpleNamespace(**dict(opti_endpoint, gPO=229)))
+    now = sample["host_observed_monotonic_ns"]
+    assert gripper.gripper_width(sample, now, dynamic=True) == 0.
+    assert gripper.gripper_width(sample, now) is None
+    assert not gripper.lab_closed(sample, now)
+    assert gripper.grip_outcome(sample, 255, now - 1) == (None, 229)
+    assert gripper.gripper_width(sample, now + gripper.ROBOTIQ_MAX_AGE_NS + 1, dynamic=True) is None
+
+
+@pytest.mark.parametrize("change", [dict(gPO=230), dict(gPO=229,gFLT=5), dict(gPO=255), dict(gFLT=5), dict(gACT=0),
                                     dict(gSTA=1), dict(gOBJ=4), dict(gGTO=2)])
 def test_dynamic_opti_rejects_bad_feedback(opti_endpoint, change):
     sample = gripper.gripper_feedback(SimpleNamespace(**dict(opti_endpoint, **change)))

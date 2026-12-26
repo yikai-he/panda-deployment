@@ -47,7 +47,9 @@ def gripper_width(sample, now, *, dynamic=False):
         # Continuous policies can reach the calibrated physical end stop at
         # rPR 253/254. Keep contact, command echo and endpoint checks separate.
         if dynamic:
-            return 0.0 if r["gPO"] == _closed_gpo else None
+            # One count beyond the Opti endpoint is also the zero of the
+            # original linear width model. Never extend _at_target or lab_closed.
+            return 0.0 if r["gPO"] in (_closed_gpo, _closed_gpo + 1) else None
         return 0.0 if _at_target(r, 255) else None
     # Preserve the existing conversion for intermediate positions and other drivers.
     width = (229 - r["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M

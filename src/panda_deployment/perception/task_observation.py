@@ -5,7 +5,7 @@ import numpy as np
 
 from ..lab_tasks import load_task
 from ..policy import LAB_WORLD_FROM_BASE
-from .cube_symmetry import upright_cuboid_rotation, upright_reach_rotation
+from .cube_symmetry import upright_button_rotation, upright_cuboid_rotation, upright_reach_rotation
 from .interfaces import TrackingStatus
 from .transforms import rotation_xyzw, transform_point, validate_transform
 
@@ -66,6 +66,7 @@ class TaskObservationBuilder:
         self.rotations = {}
         self.reach_orientation = None
         self.cuboid_orientation = None
+        self.button_orientation = None
 
     def observe(self, frame, poses, tcp_base_m, width_m):
         try:
@@ -109,16 +110,20 @@ class TaskObservationBuilder:
                 R = self.nail_rotation
             order = {"cube": 4, "cuboid": 2, "button_cap": 4}.get(key)
             cuboid = self.task == "push_cuboid" and key == "cuboid"
-            if cuboid or (self.task == "reach" and key == "cube"):
+            button = self.task == "button" and key == "button_cap"
+            if button or cuboid or (self.task == "reach" and key == "cube"):
                 # First reference is Base axes expressed in Policy World.
                 reference = self.rotations.get(key, self.world_base[:3, :3])
-                resolve = upright_cuboid_rotation if cuboid else upright_reach_rotation
+                resolve = {"button": upright_button_rotation, "push_cuboid": upright_cuboid_rotation,
+                           "reach": upright_reach_rotation}[self.task]
                 corrected = resolve(R, reference)
                 orientation = dict(
                     raw_world_xyzw=rotation_xyzw(R).tolist(),
                     policy_world_xyzw=rotation_xyzw(corrected).tolist(),
                     raw_z_dot_up=float(R[2, 2]), policy_z_dot_up=float(corrected[2, 2]))
-                if cuboid:
+                if button:
+                    self.button_orientation = orientation
+                elif cuboid:
                     self.cuboid_orientation = orientation
                 else:
                     self.reach_orientation = orientation

@@ -7,7 +7,8 @@ import sys
 import numpy as np
 
 from .experiment_log import write_json
-from .perception.cube_symmetry import upright_cuboid_rotation
+from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M
+from .perception.cube_symmetry import upright_button_rotation, upright_cuboid_rotation
 from .perception.task_observation import vector3
 from .perception.transforms import invert, transform_point
 
@@ -78,6 +79,31 @@ def push_placement(primary):
                     "Restart policy after repositioning.")
     return dict(in_training_range=inside, base_xy_mm=[x, y], yaw_deg=yaw,
                 shift_to_center_mm=[dx, dy], message=message)
+
+
+def button_placement(primary, goal):
+    """Report the Lab-v3 training distribution separately from TCP target limits."""
+    point = vector3(primary["position_base_m"])
+    x, y = point[:2] * 1000
+    rotation = upright_button_rotation(np.asarray(primary["rotation_base"]), np.eye(3))
+    yaw = float(np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0])))
+    dx, dy = 610 - x, -38 - y
+    inside = bool(abs(dx) <= 20 + 1e-8 and abs(dy) <= 60 + 1e-8 and abs(yaw) <= 8 + 1e-8)
+    low, high = np.asarray(DYNAMIC_TCP_BOUNDS)
+    margin = DYNAMIC_TCP_TARGET_MARGIN_M
+    gaps = np.minimum(goal - low, high - goal) * 1000
+    usable = bool(np.all(gaps >= margin * 1000 - 1e-8))
+    label = "In training range" if inside else "WARNING outside training range"
+    message = (f"{label}. Button Base XYZ ({x:.1f}, {y:.1f}, {point[2]*1000:.1f}) mm, yaw {yaw:+.1f} deg. "
+               "Training X 590..630, Y -98..22 mm, yaw +/-8 deg. "
+               f"Goal TCP margins XYZ (mm) {gaps.round(1).tolist()}.")
+    if not usable:
+        message += f" Goal outside usable TCP workspace (required margin {margin*1000:g} mm)."
+    if not inside or not usable:
+        message += (f" To center, shift button by Base X {dx:+.1f}, Y {dy:+.1f} mm. "
+                    "Check height and goal, align edges with Base axes, then restart policy.")
+    return dict(in_training_range=inside, base_xy_mm=[x, y], yaw_deg=yaw, shift_to_center_mm=[dx, dy],
+                goal_tcp_margins_mm=gaps.tolist(), goal_in_target_workspace=usable, message=message)
 
 
 def overlay(path, frame, base_camera, positions):
@@ -254,6 +280,12 @@ class Initialization:
                 print(f"Push goal Base +X {distance} mm (training {training} mm)", flush=True)
             data["placement"] = push_placement(primary)
             print(data["placement"]["message"], flush=True)
+        if self.episode.task == "button":
+            placement = data["placement"] = button_placement(primary, goal)
+            print(placement["message"], flush=True)
+            if not placement["goal_in_target_workspace"]:
+                write_json(self.output / "setup.json", dict(data, setup_valid=False))
+                raise ValueError(placement["message"])
         self.guard(history, packet, now)
         write_json(self.output / "setup.json", data)
         try:

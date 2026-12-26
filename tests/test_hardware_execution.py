@@ -252,7 +252,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     if case == "hammer_final_no_ack":
                         feedback.update(gPR=67)
                 if endpoint:
-                    feedback.update(gPO=228, gOBJ=3)
+                    feedback.update(gPO=229 if commands[-1].rPR == 254 else 228, gOBJ=3)
                 if delayed and len(commands) == 1:
                     feedback.update(gPO=10, gOBJ=3)
                 if case in ("hammer_pause_motion", "hammer_pause_pending") and len(receipts) == 1:
@@ -416,6 +416,9 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             return
         if endpoint:
             assert [r["stop_step"] for r, _ in receipts] == [3]*3
+            event = rows[0]["last_opening_event"]
+            assert event["width_m"] == 0
+            assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=254, gPO=229, gCU=0)
             assert [c.rPR for c in commands] == [253, 254, 255]
             assert len(receipts) == 3 and rows[0]["stop_confirmed"]
             assert results[-1].gripper_status == "at_target"

@@ -94,3 +94,25 @@ def test_reach_live_diagnostic_matches_builder_at_five_positions():
             if not n:
                 first = record["upright_action"]
             np.testing.assert_allclose(record["upright_action"], first, atol=1e-5)
+
+
+def test_button_c15ac05e_preserves_thin_axis_and_history():
+    from panda_deployment.perception.cube_symmetry import BUTTON_ROTATIONS, upright_button_rotation
+    raw = np.array([[.03172304,.99949663,.00036269],
+                    [.99899722,-.03169579,-.03159135],
+                    [-.03156390,.00136440,-.99950088]])
+    expected = raw @ np.array([[0,1,0],[1,0,0],[0,0,-1]])
+    assert len(BUTTON_ROTATIONS) == 8
+    builder = TaskObservationBuilder("button", CAL, GOAL)
+    for i, sym in enumerate(BUTTON_ROTATIONS):
+        obj = poses("button", i)
+        obj["button_cap"].T_frame_object[:3,:3] = raw @ sym
+        obs = builder.observe(frame(i), obj, [.4,0,.1], .08)
+        np.testing.assert_allclose(obs[7:11], rotation_xyzw(yaw(90) @ expected), atol=1e-6)
+        np.testing.assert_allclose(obs[25:29], obs[7:11], atol=1e-6)
+        assert builder.button_orientation["policy_z_dot_up"] == pytest.approx(.99950088)
+    # A sideways thin axis must not be reclassified as a different face.
+    side = np.array([[0,0,1],[0,1,0],[-1,0,0]])
+    assert upright_button_rotation(side, np.eye(3))[2,2] == 0
+    builder.reset_history()
+    assert builder.button_orientation is None

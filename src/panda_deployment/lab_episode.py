@@ -299,4 +299,6 @@ class Decisions:
             result["reach_orientation"] = self.builder.reach_orientation
         if getattr(self.builder, "cuboid_orientation", None) is not None:
             result["cuboid_orientation"] = self.builder.cuboid_orientation
+        if getattr(self.builder, "button_orientation", None) is not None:
+            result["button_orientation"] = self.builder.button_orientation
         return result

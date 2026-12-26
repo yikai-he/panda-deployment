@@ -21,6 +21,14 @@ CUBE_ROTATIONS = _cube_rotations()
 CUBOID_ROTATIONS = CUBE_ROTATIONS[np.abs(CUBE_ROTATIONS[:, 1, 1]) == 1]
 
 
+# The 65 x 65 x 20 mm button cap has a unique thin axis (local Z).
+BUTTON_ROTATIONS = CUBE_ROTATIONS[np.abs(CUBE_ROTATIONS[:, 2, 2]) == 1]
+
+
+def upright_button_rotation(rotation, reference):
+    return _upright_rotation(rotation, reference, BUTTON_ROTATIONS)
+
+
 def upright_reach_rotation(rotation, reference):
     return _upright_rotation(rotation, reference, CUBE_ROTATIONS)
 

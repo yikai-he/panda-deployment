@@ -66,6 +66,8 @@ class Scene:
         if self.task == "reach":
             x += .45  # synthetic camera translation adds another 100 mm in Base
         tracked = {k: replace(v, T_frame_object=T(x+i)) for i, (k,v) in enumerate(poses(self.task, self.n).items())}
+        if self.task == "button":
+            tracked["button_cap"].T_frame_object[:3, 3] = [.510+x, -.038, -.740]
         self.latest.publish(f, tracked, 1)
         return self.clock.tick(self.latest.read(), self.history, stamp)
 
@@ -77,7 +79,7 @@ class Scene:
 
 @pytest.mark.parametrize("task,goal", [
     ("push_cube", [.1,.11,2]), ("push_cuboid", [.25,0,2]), ("reach", [.55,0,.25]),
-    ("button", [.1,0,1.985]), ("window_open", [.32,0,2]), ("window_close", [.1,0,2]),
+    ("button", [.610,-.038,.245]), ("window_open", [.32,0,2]), ("window_close", [.1,0,2]),
     ("hammer", [1.066,0,2])])
 def test_auto_before_authorization(tmp_path, task, goal):
     scene = Scene(tmp_path, task)
@@ -326,3 +328,22 @@ def test_live_success_cap_ignores_pre_action_frames(tmp_path, monkeypatch, task)
     for step in (1, 2, 3):
         row = s.tick(status="moving", steps=step)
         assert row["policy"].get("stop_step") == (13 if step == 3 else None)
+
+
+@pytest.mark.parametrize("x,valid", [(.04, True), (.086, True), (.087, False), (.104, False)])
+def test_button_target_margin_and_placement(tmp_path, x, valid):
+    scene = Scene(tmp_path, "button")
+    if valid:
+        scene.hold(x=x)
+    else:
+        with pytest.raises(ValueError, match="outside usable TCP workspace"):
+            scene.hold(x=x)
+        assert scene.setup.phase != "ready"
+    data = json.loads((tmp_path / "setup.json").read_text())
+    assert data["setup_valid"] is valid
+    assert (tmp_path / "setup.png").is_file()
+    placement = data["placement"]
+    assert not placement["in_training_range"]
+    assert placement["goal_in_target_workspace"] is valid
+    assert placement["shift_to_center_mm"] == pytest.approx([-1000*x,0])
+    assert placement["goal_tcp_margins_mm"][0] == pytest.approx(90-1000*x)

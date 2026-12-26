@@ -102,6 +102,24 @@ def test_bad_start(rig, bad):
     rig.robot.move.assert_not_called()
 
 
+def test_lab_home_observed_pose_skips_move(rig):
+    states = iter(frame(i, math.radians(.181511426), .001289, O_T_EE_c=frame(i, 0).O_T_EE)
+                  for i in range(3))
+    type(rig.robot).state = property(lambda _: next(states))
+    emit = Mock()
+    home.run_home(rig.sdk, rig.robot, rig.home_limits, home.LAB_TASK_START, emit)
+    emit.assert_called_with("already_home")
+    rig.robot.move.assert_not_called()
+
+
+def test_lab_home_joint_drift_still_rejected(rig):
+    states = iter(before()[:3] + [frame(3, q=[.003] + [0]*6)])
+    type(rig.robot).state = property(lambda _: next(states))
+    with pytest.raises(RuntimeError, match="moved"):
+        home.run_home(rig.sdk, rig.robot, rig.home_limits, home.LAB_TASK_START, Mock())
+    rig.robot.move.assert_not_called()
+
+
 def test_start_change(rig):
     with pytest.raises(RuntimeError, match="moved"):
         rig.run(before()[:3] + [frame(3, .015)])
@@ -124,7 +142,7 @@ def test_failed_stop_preserves_reason(rig):
 
 
 def test_wrong_endpoint(rig):
-    with pytest.raises(RuntimeError, match="endpoint"):
+    with pytest.raises(RuntimeError, match="endpoint mismatch: measured .* rad, commanded .* rad"):
         rig.run(before()+[frame(i) for i in range(4,8)])
     assert "completed" not in rig.events
 
@@ -150,6 +168,7 @@ def test_shared_limits_without_json(monkeypatch, capsys):
     assert tuple(data["route"]["workspace_min_base_m"]) == limits.workspace_min
     assert tuple(data["route"]["workspace_max_base_m"]) == limits.workspace_max
     assert data["route"]["home_tolerance_m"] == .003
+    assert data["route"]["home_tolerance_rad"] == .005
     route = home.MA_START
     assert route.max_angular_speed_rad_s == .016
     sample = SimpleNamespace(ee_position_base_m=(.43460139, -.03787025, .14851935),

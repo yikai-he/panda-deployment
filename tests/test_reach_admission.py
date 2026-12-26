@@ -191,10 +191,12 @@ def test_reversal_probe_flags_incompatible_limits(rig):
 
 
 @pytest.mark.parametrize("task", list(hc.LAB_POLICY_IDS))
-@pytest.mark.parametrize("measured,commanded,allowed", [
-    (.00196, .00299, True), (.0031, 0., False), (0., .0031, False),
+@pytest.mark.parametrize("measured,commanded,rotation,cmd_rotation,allowed", [
+    (.00196, .00299, 0., 0., True), (.0031, 0., 0., 0., False), (0., .0031, 0., 0., False),
+    (.001289, 0., .003168, 0., True), (0., 0., .005, .005, True),
+    (0., 0., .005001, 0., False), (0., 0., 0., .005001, False),
 ])
-def test_lab_start_position_tolerance(rig, task, measured, commanded, allowed):
+def test_lab_start_pose_tolerance(rig, task, measured, commanded, rotation, cmd_rotation, allowed):
     from panda_deployment.cartesian_home import MA_START
     from panda_deployment.lab_tasks import DYNAMIC_POLICIES
 
@@ -204,7 +206,8 @@ def test_lab_start_position_tolerance(rig, task, measured, commanded, allowed):
     robot = SimpleNamespace(poll_motion=Mock(return_value=True))
     ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
     for i in range(2):
-        robot.state = frame(i, angle, measured, O_T_EE_c=frame(i, angle, commanded).O_T_EE)
+        robot.state = frame(i, angle + rotation, measured,
+                            O_T_EE_c=frame(i, angle + cmd_rotation, commanded).O_T_EE)
         ctrl.read()
     policy = hc.LAB_POLICY_IDS[task]
     pos = 0 if policy in DYNAMIC_POLICIES else 255
@@ -222,7 +225,7 @@ def test_admission_checks_start_not_reset_corridor(rig):
 
 @pytest.mark.parametrize("dx,angle,change,reason", [
     (.0031, 0, 0, "lab_reach_not_at_home"),
-    (0, .0021, 0, "lab_reach_not_at_home"),
+    (0, .0051, 0, "lab_reach_not_at_home"),
     (0, 0, .0005, "angular speed"),
 ])
 def test_route_free_start_still_checks_pose(rig, dx, angle, change, reason):

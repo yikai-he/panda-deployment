@@ -29,13 +29,13 @@ class HomePoseLimits:
     def at_home(self, sample, command, orientation, *, expected_xyzw=XYZW):
         return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
                 and max(orientation_error(q, expected_xyzw) for q in (sample.ee_quaternion_base_xyzw, orientation))
-                <= self.home_tolerance_rad)
+                <= self.home_tolerance_rad + 1e-12)  # acos roundoff at the boundary
 
 # Candidate thresholds, not measured hardware capabilities.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
 # Shared by Lab-v3 task admission and independent Cartesian Home.
-LAB_TASK_START = replace(MA_START, home_tolerance_m=.003)
+LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=.005)
 
 
 LAB_REST_SAMPLES = 3
@@ -134,11 +134,13 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
     if start_angle > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
         raise RuntimeError(f"direct Cartesian Home requires start orientation within "
                            f"{DIRECT_HOME_START_LIMIT_DEG} degrees of Home")
+    # Home acceptance must not relax the stationary pre-submission checks.
+    drift_limit = min(route.home_tolerance_rad, MA_START.home_tolerance_rad)
     if (math.dist(before.ee_position_base_m, start.ee_position_base_m) > limits.preview_tolerance
             or math.dist(current, cmd) > limits.preview_tolerance
-            or orientation_error(before.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw) > route.home_tolerance_rad
-            or orientation_error(rotation, quat) > route.home_tolerance_rad
-            or max(abs(a-b) for a, b in zip(before.joint_positions_rad, start.joint_positions_rad)) > route.home_tolerance_rad):
+            or orientation_error(before.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw) > drift_limit
+            or orientation_error(rotation, quat) > drift_limit
+            or max(abs(a-b) for a, b in zip(before.joint_positions_rad, start.joint_positions_rad)) > drift_limit):
         raise RuntimeError("robot moved during start checks")
     if not robot.poll_motion():
         raise RuntimeError("motion active before submission")
@@ -165,7 +167,12 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
                 settled = 0
                 continue
             if not route.at_home(sample, command, orientation):
-                raise RuntimeError("Cartesian Home endpoint mismatch")
+                raise RuntimeError(
+                    "Cartesian Home endpoint mismatch: "
+                    f"measured {1000*math.dist(sample.ee_position_base_m, HOME):.3f} mm, "
+                    f"{orientation_error(sample.ee_quaternion_base_xyzw, XYZW):.7f} rad, "
+                    f"commanded {1000*math.dist(command, HOME):.3f} mm, "
+                    f"{orientation_error(orientation, XYZW):.7f} rad")
             settled += 1
     except BaseException as exc:
         try:

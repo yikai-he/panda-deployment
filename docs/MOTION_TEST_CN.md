@@ -44,7 +44,7 @@ lab-v3 在授权时检查当前状态，首步提交前检查连续 3 帧新鲜�
 
 仅在现场已核验工具配置、Home、整个路径净空、FCI 独占、碰撞设置和物理停止装置后使用。先处理历史夹爪异常，确认当前反馈正常。加载现场 Noetic 与 Robotiq 工作空间，按[部署总流程第 2 至 3 节](REAL_DEPLOYMENT_CN.md) 设置网络、PANDA_ROBOT_ADDRESS 和 ROS_PACKAGE_PATH。
 
-先退出 state-only，等待 FCI 释放。运动测试和 lab-v3 Reach 仅检查任务工作区与当前起点，不规划复位，不传 `home_review` 或 `cartesian_home_config`。启动时实测和指令 EE 均须在 MA Home 的 3 mm 和 0.002 rad 容差内，实测角速度上限为 0.016 rad/s。起点不符时拒绝授权，不自动复位。每次测试仍须现场核对本次运动并单独授权。
+先退出 state-only，等待 FCI 释放。运动测试和 lab-v3 Reach 仅检查任务工作区与当前起点，不规划复位，不传 `home_review` 或 `cartesian_home_config`。启动时实测和指令 EE 均须在 MA Home 的 3 mm 和 0.005 rad 容差内，实测角速度上限为 0.016 rad/s。起点不符时拒绝授权，不自动复位。每次测试仍须现场核对本次运动并单独授权。
 
 启动前核对现场工具坐标，启动后确认摘要中的 `builtin://lab-v3/reach`。此模式不加载相机外参和模型。
 

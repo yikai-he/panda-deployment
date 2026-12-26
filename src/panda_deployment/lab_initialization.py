@@ -91,6 +91,7 @@ class Initialization:
         self.phase = "goal" if self.episode.mode == "capture" else "initial"
         self.samples = deque(maxlen=SAMPLES)
         self.deadline = self.generation = self.initial = self.captured = None
+        self.ready_stream = None
         self.after = -1
         print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
 
@@ -136,15 +137,24 @@ class Initialization:
         poses = {key: self.base_world @ self.builder.object_world(frame, packet.poses, key)
                  for key in self.builder.targets}
         positions = {key: pose[:3, 3] for key, pose in poses.items()}
-        if self.phase == "ready":
-            if generation != self.generation:
+        if self.phase in ("ready", "rechecking"):
+            if generation[1] != self.generation[1] or self.ready_stream != (frame.frame_id, frame.stream_epoch):
                 raise RuntimeError("Tracking or robot session changed after setup")
             if any(np.linalg.norm(p - self.initial[k]["position_base_m"]) > .010
                    for k, p in positions.items()):
                 raise RuntimeError("Object moved after setup, repeat initialization")
-            if status == "armed" and state.get("task_steps") != 0:
-                raise RuntimeError("Expected a fresh authorization at step zero")
-            return status == "armed"
+            if generation != self.generation:
+                if self.episode.task != "reach" or status != "disarmed" or history.authorization:
+                    raise RuntimeError("Tracking or robot session changed after setup")
+                if self.phase == "ready":
+                    self.deadline = now + TIMEOUT_NS
+                    self.phase = "rechecking"
+                    print("Reach tracking resumed. Rechecking original placement.", flush=True)
+                self.samples.clear()
+            if self.phase == "ready":
+                if status == "armed" and state.get("task_steps") != 0:
+                    raise RuntimeError("Expected a fresh authorization at step zero")
+                return status == "armed"
         if status != "disarmed":
             raise RuntimeError("Setup requires a disarmed controller")
         if self.samples:
@@ -165,6 +175,11 @@ class Initialization:
                 return False
             item["rotation_base"] = poses[key][:3, :3].tolist()
             estimates[key] = item
+        if self.phase == "rechecking":
+            # Never move the original reference or refreeze the goal during recovery.
+            self.guard(history, packet, now)
+            self.phase = "ready"
+            return False
         primary = estimates[self.builder.targets[0]]
         point = transform_point(self.builder.world_base, primary["position_base_m"])
         if self.phase == "goal":
@@ -207,6 +222,7 @@ class Initialization:
         except RuntimeError:
             write_json(self.output / "setup.json", dict(data, setup_valid=False))
             raise
+        self.ready_stream = (frame.frame_id, frame.stream_epoch)
         self.initial = estimates
         self.phase = "ready"
         print("SETUP READY. Goal Base [m]:", data["goal_base_m"], "Policy World [m]:", data["goal_world_m"],

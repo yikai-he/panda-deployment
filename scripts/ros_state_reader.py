@@ -59,10 +59,12 @@ def run_reader(directory, topic=TOPIC):
             subscriber.unregister()
 
 
-def live_policy_rows(path, *, latest=False, preview_only=False):
+def live_policy_rows(path, *, latest=False, preview_only=False, on_record=None):
     """Tail complete rows written after opening, including rows invalidating an observation."""
     def extract(line):
         row = json.loads(line)
+        if on_record is not None:
+            on_record(row)
         if preview_only and row.get("execution_disabled") is True and row.get("scheduler") == "tracking":
             return row.get("controller_preview") or {}
         return row.get("policy") or {}
@@ -275,7 +277,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
     raise RuntimeError("no fresh SAC actions or terminal task result received within 10 s")
 
 
-def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False, record=None):
+def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False, record=None,
+                        wait_task=None):
     if execute_xyz and live_log is None:
         raise ValueError("XYZ execution requires a fresh live Policy action")
     replies, results = deque(maxlen=8), deque(maxlen=8)
@@ -295,18 +298,21 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
             time.sleep(0.01)
         status = "armed" if execute_xyz else "disarmed"
         if execute_xyz:
-            if task:
-                rows = live_policy_rows(live_log, latest=True)
-                next(rows)  # Seek to EOF before authorization, including a possible first-frame success.
-            print("Waiting for one local Policy authorization on the control computer", file=sys.stderr, flush=True)
-            deadline = time.monotonic() + 10
-            while True:
-                ready = fresh_controller_snapshot(directory, status)
-                if ready is not None:
-                    break
-                if time.monotonic() >= deadline or ros.is_shutdown():
-                    raise RuntimeError("no fresh armed state received within 10 s")
-                time.sleep(0.01)
+            if task and wait_task is not None:
+                ready, rows = wait_task(endpoints)
+            else:
+                if task:
+                    rows = live_policy_rows(live_log, latest=True)
+                    next(rows)  # Seek to EOF before authorization, including a possible first-frame success.
+                print("Waiting for one local Policy authorization on the control computer", file=sys.stderr, flush=True)
+                deadline = time.monotonic() + 10
+                while True:
+                    ready = fresh_controller_snapshot(directory, status)
+                    if ready is not None:
+                        break
+                    if time.monotonic() >= deadline or ros.is_shutdown():
+                        raise RuntimeError("no fresh armed state received within 10 s")
+                    time.sleep(0.01)
             if task:
                 return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready, rows=rows, record=record)
         policy = wait_for_policy_action(live_log, ros, require_armed=execute_xyz) if live_log is not None else None

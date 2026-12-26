@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -eo pipefail
+PROJECT=$(cd -P -- "$(dirname "$(realpath "$0")")/.." && pwd)
+cd "$PROJECT"
+if [[ $1 == controller || $1 == run ]]; then
+    if [[ -f configs/local/opti.env ]]; then
+        source configs/local/opti.env
+    fi
+    export ROS_MASTER_URI="${ROS_MASTER_URI:?Set ROS_MASTER_URI on Opti}"
+    export ROS_IP="${ROS_IP:?Set ROS_IP on Opti}"
+fi
+case "$*" in
+  'controller --confirm-fci-and-collision-settings')
+    source /opt/ros/noetic/setup.bash
+    source "$HOME/yxt/catkin_ws/devel/setup.bash"
+    export ROS_PACKAGE_PATH="$PROJECT:$ROS_PACKAGE_PATH"
+    unset ROS_HOSTNAME ROS_IPV6
+    : "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti first}"
+    export PANDA_ROBOT_ADDRESS
+    exec ./scripts/panda_controller --task reach --start --confirm-fci-and-collision-settings ;;
+  policy)
+    source scripts/lab_startup_common.sh
+    load_lab_config
+    [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
+    prepare_state_directory create
+    # Keep the policy in its Conda environment. Only the supervisor imports Noetic.
+    export ROS_MASTER_URI ROS_IP ROS_STATE_DIR
+    export REACH_POLICY_PYTHON="$(command -v python3)"
+    unset ROS_HOSTNAME ROS_IPV6
+    exec /usr/bin/env -u PYTHONPATH /bin/bash -ec '
+      setup_file=$1; set --; source "$setup_file"
+      exec /usr/bin/python3 -B scripts/reach_session.py policy
+    ' reach "$ROS_SETUP" ;;
+  run)
+    source /opt/ros/noetic/setup.bash
+    unset ROS_HOSTNAME ROS_IPV6
+    exec /usr/bin/python3 -B scripts/reach_session.py run ;;
+  stop)
+    exec /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --stop ;;
+  *)
+    echo 'Opti: reach controller --confirm-fci-and-collision-settings | run (200 steps) | stop'
+    echo 'GPU:  reach policy (metaworld)'
+    [[ "$*" == --help ]] || exit 2 ;;
+esac

@@ -1,0 +1,126 @@
+"""Simulated ROS graph only. No robot, camera, sockets or authorization."""
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from scripts import reach_session as session
+
+SENDER = "/reach_policy_123"
+
+
+def state():
+    return dict(valid=True, session_id="controller", controller_status="disarmed", fault_reason=None,
+                measurement=dict(valid=True, robot_mode="Idle", gripper_width_m=0.))
+
+
+def graph():
+    return ([(session.READY, [SENDER]), (session.ACTION_PREVIEW_TOPIC, [SENDER]),
+             (session.HARDWARE_STATE_TOPIC, [session.CONTROLLER])],
+            [(session.ACTION_PREVIEW_TOPIC, [session.CONTROLLER])], [])
+
+
+def test_run_uses_one_local_grant_only(monkeypatch):
+    ros = Mock()
+    monkeypatch.setattr(session, "graph", lambda ros: graph())
+    call = Mock()
+    monkeypatch.setattr(session.subprocess, "run", call)
+    s = state()
+    s.update(timestamp_ns=session.time.time_ns())
+    ros.wait_for_message.side_effect = [
+        SimpleNamespace(data="controller", _connection_header={"callerid": SENDER}),
+        SimpleNamespace(data=json.dumps({"payload": s}))]
+    session.run(ros, str)
+    call.assert_called_once()
+    assert call.call_args[0][0][-4:] == ["--authorize-task", "200", "255", "5"]
+
+
+@pytest.mark.parametrize("reason", ["moving", "session", "stale", "future", "fault", "gripper",
+                                    "unknown", "duplicate", "subscriber", "invalid"])
+def test_refuse_start(reason):
+    s, g, age = state(), graph(), .01
+    if reason == "moving":
+        s["measurement"]["robot_mode"] = "Move"
+    if reason == "session":
+        s["session_id"] = "other"
+    if reason == "stale":
+        age = .101
+    if reason == "future":
+        age = -.01
+    if reason == "fault":
+        s["fault_reason"] = "fault"
+    if reason == "gripper":
+        s["measurement"]["gripper_width_m"] = .01
+    if reason == "unknown":
+        g[0].pop(0)
+    if reason == "duplicate":
+        g[0][1][1].append("/another")
+    if reason == "subscriber":
+        g[1].clear()
+    if reason == "invalid":
+        s["valid"] = False
+    with pytest.raises(RuntimeError):
+        session.check_start(g, s, SENDER, "controller", age)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed):
+    monkeypatch.setattr(session, "ROOT", tmp_path)
+    monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("REACH_POLICY_PYTHON", "/example/python")
+    (tmp_path / session.STATE_FILE).touch()
+    monkeypatch.setattr(session.reader, "read_snapshot", lambda d: {"reader_status": "receiving"})
+    monkeypatch.setattr(session, "graph", lambda ros: ([], [], []))
+    snap = dict(session_id="reader", controller_state=state())
+    armed = dict(session_id="reader", controller_state=dict(state(), controller_status="armed"))
+    if changed:
+        armed["controller_state"]["session_id"] = "other"
+    # Fast-forward ten minutes while continuing to receive fresh observations.
+    now = [0]
+    monkeypatch.setattr(session.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(session.time, "monotonic_ns", lambda: now[0] * 10**9)
+    monkeypatch.setattr(session.time, "sleep", lambda _: None)
+    events = iter(["initial", "setup_ready", "lost", "setup_ready", "armed"])
+
+    def snapshot(*args):
+        event = next(events)
+        if event == "initial":
+            return snap
+        if event == "armed":
+            return armed
+        now[0] += 200
+        with next(tmp_path.glob("outputs/*/frames.jsonl")).open("a") as out:
+            print(json.dumps(dict(scheduler=event, acquisition_monotonic_ns=session.time.monotonic_ns())), file=out)
+        return snap
+
+    monkeypatch.setattr(session.reader, "fresh_controller_snapshot", snapshot)
+    ros = Mock()
+    ros.is_shutdown.return_value = False
+    ros.Publisher.return_value.get_num_connections.return_value = 1
+    ros.Subscriber.return_value.get_num_connections.return_value = 1
+    def launch(cmd, **kwargs):
+        assert cmd[3:5] == ["policy", "--task"]
+        output = session.Path(cmd[-1])
+        output.mkdir(parents=True)
+        (output / "setup.json").write_text('{"setup_valid":true,"task":"reach"}')
+        (output / "frames.jsonl").touch()
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.return_value = 0
+        return child
+    monkeypatch.setattr(session.subprocess, "Popen", launch)
+    grant = Mock()
+    monkeypatch.setattr(session.subprocess, "run", grant)
+    send = Mock(return_value={"episode_outcome": "horizon"})
+    monkeypatch.setattr(session.reader, "send_task_actions", send)
+    if changed:
+        with pytest.raises(RuntimeError, match="session changed"):
+            session.policy(ros, str)
+        send.assert_not_called()
+    else:
+        session.policy(ros, str)
+        send.assert_called_once()
+    grant.assert_not_called()
+    assert now[0] == 600
+    assert ros.Publisher.return_value.publish.call_count == 2

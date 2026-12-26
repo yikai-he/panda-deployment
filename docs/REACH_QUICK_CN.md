@@ -1,0 +1,13 @@
+# Reach 三步启动
+
+首次在 Opti 的 configs/local/opti.env 中设置 ROS_MASTER_URI、ROS_IP、PANDA_ROBOT_ADDRESS。已有环境变量也可直接使用。沿用 Noetic 和 ~/yxt/catkin_ws/devel。4090 使用 metaworld 环境及 configs/local/lab.env，ROS_STATE_TOPIC 应为 /panda_hardware/state。
+
+保持 ROS Master、Robotiq 驱动在线，退出旧控制器及动作发送端。按实机流程确认 Home、闭爪反馈、工具、净空、FCI 独占、碰撞设置和物理急停。遇险按实验室急停流程处置。控制器上的软件停止命令为 `./scripts/reach stop`，关闭显示窗口不能停止机械臂。
+
+1. 在 Opti 运行 `./scripts/reach controller --confirm-fci-and-collision-settings`。保持前台运行。
+2. 在 4090 运行 `./scripts/reach policy`。自动复用或启动 Reader，创建独立目录并加载 Reach SAC。检查本轮 setup.png、目标和跟踪状态，等到 REACH READY。就绪后可持续等待，不限人工操作时间。待命时相机和日志仍在运行，长时间不用时退出 policy。
+3. 在 Opti 同一用户的另一个终端运行 `./scripts/reach run`。这就是本轮实机启动指令，内部沿用本地授权 200 步及固定闭爪参数 255、5。不要同时运行其他发送端或另发授权。达标后仍继续至步数上限或保护停止。
+
+待命时缺少新鲜、对齐的观测就会撤销就绪。仅在未授权、相机流和机器人状态会话未变时，Reach 跟踪恢复后会重新检查 30 个稳定样本，保留原始起点和目标。重新看到 REACH READY 后再执行 run。提前执行不会排队，恢复跟踪也不会自动启动。物体偏移超过 10 mm、Reader 或控制器会话变更时需重新初始化。
+
+Reader 启动等待 15 秒，policy 启动等待 180 秒，稳定采样窗口限时 15 秒。控制器授权后首步仍限时 10 秒，旧版独立发送命令不变。启动超时、状态异常或连接中断时不自动重试。检查控制器停稳回执、disarmed 和 Idle。两端结束后查看本轮 outputs/reach_real_*/episode.json 和 execution.jsonl，核对 evaluation_complete。已在运行的外部 Reader 保留，由 policy 启动的 Reader 随本轮退出。再次实验时若控制器保持运行且起点仍符合条件，只重复步骤 2、3。

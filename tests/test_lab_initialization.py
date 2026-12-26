@@ -185,3 +185,35 @@ def test_setup_only_live_threads(tmp_path, monkeypatch):
     assert not (tmp_path / "summary.csv").exists()
     for line in (output / "frames.jsonl").read_text().splitlines():
         assert not {"policy", "preview", "action", "observation"}.intersection(json.loads(line))
+
+
+def test_reach_recovers_same_stream_before_authorization(tmp_path):
+    s = Scene(tmp_path, "reach")
+    s.hold()
+    original = s.setup.initial
+    goal = s.setup.episode.goal.copy()
+    s.latest.generation += 1
+    for _ in range(29):
+        assert s.tick(x=.003)["scheduler"] == "setup_rechecking"
+    assert s.tick(x=.003)["scheduler"] == "setup_ready"
+    assert s.setup.initial is original
+    np.testing.assert_array_equal(s.setup.episode.goal, goal)
+    assert not s.calls
+    with pytest.raises(RuntimeError, match="moved"):
+        s.tick(x=.011)
+
+
+@pytest.mark.parametrize("change", ["stream", "robot", "armed", "early_grant"])
+def test_reach_recovery_never_carries_over_authorization_or_session(tmp_path, change):
+    s = Scene(tmp_path, "reach")
+    s.hold()
+    s.latest.generation += 1
+    if change == "stream":
+        s.tick(epoch=1)
+    if change == "robot":
+        s.history.generation += 1
+    if change == "early_grant":
+        s.tick()
+    with pytest.raises(RuntimeError, match="changed|Authorization"):
+        s.tick(epoch=int(change == "stream"), status="armed" if change in ("armed", "early_grant") else "disarmed")
+    assert not s.calls

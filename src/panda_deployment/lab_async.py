@@ -225,6 +225,8 @@ class DecisionClock:
             return skip("unaligned", str(exc))
         self.tcp_base = row["tcp_base_m"]
         state = row.get("robot_state") or {}
+        if setup and not state:
+            return skip("unaligned", "missing controller state at setup")
         if setup and (not setup.sample(packet, row, (packet.generation, state_generation), history, now)
                       or not self.task_stream):
             record.update(scheduler="setup_" + setup.phase, setup_samples=len(setup.samples))

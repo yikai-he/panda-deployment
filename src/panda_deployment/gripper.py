@@ -221,6 +221,47 @@ def send_gripper(ros, input_type, output_type, position, speed, force, *, precon
             pub.unregister()
 
 
+ROBOTIQ_ACK_TIMEOUT_NS = 500_000_000
+
+
+class TargetEcho:
+    """Track one dynamic rPR echo independently of the policy period and arrival at gPO."""
+
+    def __init__(self, target, sent_ns):
+        self.target = target
+        self.sent_ns = sent_ns
+        self.ack_ns = None
+        self.delayed = False
+
+    def observe(self, sample, now, next_tick, event):
+        # Caller checks connection, fault byte and sample freshness every poll.
+        stamp = sample["host_observed_monotonic_ns"]
+        r = sample["registers"]
+        echo = stamp > self.sent_ns and r["gGTO"] == 1 and r["gPR"] == self.target
+
+        def log(level, name):
+            event(level, name, rPR=self.target, sent_ns=self.sent_ns, feedback_ns=stamp,
+                  elapsed_ms=(now - self.sent_ns) / 1e6,
+                  ack_ms=None if self.ack_ns is None else (self.ack_ns - self.sent_ns) / 1e6,
+                  **r)
+
+        if self.ack_ns is not None:
+            if not echo:
+                log("ERROR", "robotiq_echo_lost")
+                return "robotiq_target_not_acknowledged"
+        elif echo and stamp - self.sent_ns <= ROBOTIQ_ACK_TIMEOUT_NS:
+            self.ack_ns = stamp
+            self.delayed = self.delayed or stamp > next_tick
+            log("INFO", "robotiq_ack")
+        elif now - self.sent_ns >= ROBOTIQ_ACK_TIMEOUT_NS:
+            log("ERROR", "robotiq_ack_timeout")
+            return "robotiq_target_not_acknowledged"
+        elif now >= next_tick and not self.delayed:
+            self.delayed = True
+            log("WARNING", "robotiq_waiting_for_echo")
+        return None
+
+
 class RegistrationGrip:
     """Observe a stopped Robotiq without opening, resetting or re-squeezing."""
     def __init__(self, sample, target, sent_ns, now):

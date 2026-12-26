@@ -24,7 +24,7 @@ class EventLog:
                 try:
                     level = {"INFO": logging.INFO, "WARNING": logging.WARNING, "ERROR": logging.ERROR,
                              "FAULT": logging.ERROR}[event["severity"]]
-                    logger.log(level, "Panda Reach %s", event)
+                    logger.log(level, "Panda %s", event)
                 except Exception:
                     pass
 

@@ -43,7 +43,7 @@ from panda_deployment.controller import (
     execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start, within_ttl,
 )
 from panda_deployment.gripper import (
-    RegistrationGrip, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
+    RegistrationGrip, TargetEcho, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
     gripper_move, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
@@ -281,6 +281,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     arm_sequence = 0
     task_settings = grip_pending = grip_sent = None
     grip_sent_ns = 0
+    grip_echo = None
 
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
@@ -317,7 +318,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return interrupted() or preview_sub.get_num_connections() != 1
 
     def send_grip_target(position):
-        nonlocal grip_sent, grip_sent_ns
+        nonlocal grip_sent, grip_sent_ns, grip_echo
         if position == grip_sent:
             return True
         try:
@@ -327,6 +328,9 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                          rSP=task_settings[0], rFR=task_settings[1])
             grip_sent, grip_sent_ns = position, time.monotonic_ns()
             gripper_pub.publish(output)
+            if dynamic_gripper:
+                grip_echo = TargetEcho(position, grip_sent_ns)
+                controller.diagnostics.event("INFO", "robotiq_sent", rPR=position, sent_ns=grip_sent_ns)
             return True
         except Exception:
             controller.log.exception("Robotiq task target submission failed")
@@ -391,6 +395,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             return None
         if execute_task and request.task:
             if not task_active or not progress.remaining:
+                return None
+            # A delayed echo can leave a decision based on the previous opening
+            # in the latest-only slot. Wait for a state sampled after the echo.
+            if (dynamic_gripper and grip_echo is not None and grip_echo.delayed
+                    and not resuming and not any(
+                        seq == request.state_sequence and grip_echo.ack_ns is not None
+                        and grip_echo.ack_ns <= stamp <= now and now - stamp <= 200_000_000
+                        for seq, stamp, _ in recent)):
                 return None
             skipped = request.state_sequence <= controller.last_command_sequence
             if policy_task in MEASURED_POLICIES:
@@ -594,7 +606,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             try:
                 diag.events = EventLog(controller.log)
                 resources.append(diag.events.close)
-                diag.event("INFO", "controller_started", controller_session_id=controller.session_id)
+                diag.event("INFO", "controller_started", controller_session_id=controller.session_id,
+                           policy_task=policy_task)
             except Exception:
                 diag.events = None
 
@@ -704,6 +717,21 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             controller.read()
             if reset_previews:
                 preview_reset(*reset_previews.popleft())
+            waiting_for_echo = False
+            feedback = controller.gripper_sample
+            now = time.monotonic_ns()
+            # Observe the command before a concurrent registration hold can
+            # replace its echo with the stop response. No blocking ROS waits.
+            if (dynamic_gripper and task_settings is not None and grip_sent is not None
+                    and controller.status == "moving" and controller.pause_started is None):
+                if not gripper_fresh(feedback, now):
+                    controller.stop("robotiq_feedback_unavailable")
+                else:
+                    fault = grip_echo.observe(feedback, now, progress.next_ns, controller.diagnostics.event)
+                    if fault:
+                        controller.stop(fault)
+                    waiting_for_echo = grip_echo.ack_ns is None
+            # Keep the independent sender watchdog active even while waiting.
             if execute_xyz and controller.status == "moving" and (
                     (disconnected := preview_sub.get_num_connections() != 1)
                     or (not controller.finishing_task
@@ -712,7 +740,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller.diagnostics.fail("xyz_action_sender_disconnected",
                                             "sender connection count != 1" if disconnected else "accepted action timeout")
                 controller.stop("xyz_action_sender_disconnected")
-            now = time.monotonic_ns()
             # Handle registration ahead of normal action cadence and contact
             # classification. It can only request a controlled stop, never a move.
             if (windowed and task_settings is not None and controller.status == "moving" and pending
@@ -734,11 +761,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     except RuntimeError as exc:
                         controller.log.error("Registration pause: %s", exc)
                         controller.stop("perception_pause_gripper_unsafe")
-                elif dynamic_gripper and grip_sent is not None and now >= progress.next_ns and (
-                        controller.gripper_sample["host_observed_monotonic_ns"] < grip_sent_ns
-                        or controller.gripper_sample["registers"]["gGTO"] != 1
-                        or controller.gripper_sample["registers"]["gPR"] != grip_sent):
-                    controller.stop("robotiq_target_not_acknowledged")
                 elif grip_sent is not None and grip_outcome(controller.gripper_sample, grip_sent, grip_sent_ns)[0] == "opening_contact":
                     controller.stop("robotiq_opening_contact")
             if (not state_only or execute_xyz) and not interrupted():
@@ -762,6 +784,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         accepted_steps = None
                         progress.authorize(steps)
                         grip_sent_ns = 0
+                        grip_echo = None
                         grip_sent = grip_pending = None
                         xyz_request = None
                         xyz_adapter.reset()
@@ -779,7 +802,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         continue
                 elif not state_only and pending:
                     publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
-                elif task_settings is not None and controller.status == "moving":
+                elif task_settings is not None and controller.status == "moving" and not waiting_for_echo:
                     if windowed and progress.completion_due(now):
                         last_grip = grip_sent
                         controller.stop(window_check=lambda: window_check(last_grip))
@@ -820,7 +843,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     preview_adapter.reset()
                     if execute_xyz and controller.status == "disarmed":
                         xyz_adapter.reset()
-                if (pending and not interrupted() and (not task_active or now >= progress.next_ns)
+                if (pending and not waiting_for_echo and not interrupted() and (not task_active or now >= progress.next_ns)
                         and not (windowed and controller.status == "armed"
                                  and controller.waiting_for_rest(time.monotonic_ns()))):
                     reply = handle_action(task_active, now)

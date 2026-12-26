@@ -37,6 +37,11 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
     *((task, "task_step_limit") for task in OBJECT_TASKS),
+    *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
+    ("hammer_stale_echo", "robotiq_feedback_unavailable"),
+    ("hammer_echo_cancel", "stop_requested"),
+    ("hammer_echo_fault", "robotiq_feedback_unavailable"),
+    ("hammer_echo_contact", "motion_supervision_failed"),
     ("hammer", "task_step_limit"), ("hammer_open_contact", "robotiq_opening_contact"),
     ("hammer_no_ack", "robotiq_target_not_acknowledged"), ("hammer_horizon", "task_step_limit"),
 ])
@@ -73,6 +78,9 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                                                            target_error_limit_m=.045))
         rig.site.write_text(json.dumps(config))
         limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
+    delayed = case.endswith("_delayed")
+    if delayed:
+        case = case[:-len("_delayed")]
     hammer = case.startswith("hammer")
     dynamic = hammer or case in DYNAMIC_TASKS
     if case in OBJECT_TASKS or hammer:
@@ -123,7 +131,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 raw.dq[5] = {"peak": -.007, "above_peak": .007001}.get(case, .0068)
         if case == "moving" and switches:
             raw.dq[0] = .02
-        if case == "contact" and len(receipts) == 2:
+        if (case == "contact" and len(receipts) == 2) or (
+                case == "hammer_echo_contact" and receipts and clock.ns - receipts[0][1] >= 160_000_000):
             raw.cartesian_contact[0] = 1
         return raw
     type(robot).state = property(state)
@@ -131,7 +140,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ros.get_master = lambda: NS(getSystemState=lambda: (1, "", [[], [], []]))
     ros.Publisher(hc.ACTION_PREVIEW_TOPIC, str, 1)
     ros.Publisher(hc.ROBOTIQ_INPUT, NS, 1)
-    ros.Subscriber(hc.ROBOTIQ_OUTPUT, NS, lambda m: commands.append(m.data), 1)
+    command_times = []
+    def on_output(m):
+        commands.append(m.data)
+        command_times.append(clock.ns)
+    ros.Subscriber(hc.ROBOTIQ_OUTPUT, NS, on_output, 1)
     ros.Subscriber(hc.RESULT, str, lambda m: results.append(hc.decode(m.data)), 1)
     def receipt(m):
         r = json.loads(m.data)
@@ -155,13 +168,33 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                         gPR=1 if case == "grip" and receipts else 255, gPO=255, gCU=0)
         if dynamic:
             feedback.update(gPR=0, gPO=3)
-            if commands and case != "hammer_no_ack":
+            elapsed = clock.ns - command_times[-1] if commands else 0
+            if commands and s.controller_status == "moving":
+                if case == "hammer_stale_echo":
+                    feedback = None
+                elif case.startswith("hammer_echo_"):
+                    if elapsed >= 160_000_000:
+                        if case == "hammer_echo_cancel":
+                            grants.append(b"stop")
+                        elif case == "hammer_echo_fault":
+                            feedback["gFLT"] = 14
+                elif delayed and elapsed < 200_000_000:
+                    # Only the previous target is visible at the first driver read.
+                    feedback.update(gPR=commands[-2].rPR if len(commands) > 1 else 0)
+                    if not 100_000_000 <= elapsed < 125_000_000:
+                        feedback = None
+            if (feedback is not None and commands and case != "hammer_no_ack"
+                    and not case.startswith("hammer_echo_") and
+                    (not delayed or s.controller_status != "moving" or elapsed >= 200_000_000)):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
+                if delayed and len(commands) == 1:
+                    feedback.update(gPO=10, gOBJ=3)
                 if case == "hammer_pause_motion" and len(receipts) == 1:
                     feedback.update(gGTO=commands[-1].rGTO, gOBJ=0)
                 if case == "hammer_pause_open" and s.controller_status == "moving":
                     feedback.update(gOBJ=1)
-        ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
+        if feedback is not None:
+            ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         if s.sequence == 2:
             if case in ("pause", "button", "hammer", "window_close", "push_cuboid"):
                 assert s.start_policy == adapter.policy_task
@@ -198,6 +231,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                   True, True, adapter.policy_task,
                                   [0,0,-.074] if case in OBJECT_TASKS and not dynamic else None, None,
                                   adapter.pads.calibration_id if dynamic else None)
+        if delayed:
+            action = replace(action, action=[sign]*3 + ([.5] if receipts else [10*2/255 - 1]))
         if "pause" in case and len(receipts) == 1:
             if s.controller_status == "armed":
                 return
@@ -251,10 +286,22 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["episode_id"] != rows[1]["episode_id"]
         assert not commands
     if dynamic:
-        assert commands[0].rPR == 191 and commands[0].rGTO == 1
+        assert commands[0].rPR == (10 if delayed else 191) and commands[0].rGTO == 1
+        if case == "hammer_no_ack":
+            assert len(receipts) == 1
+            assert 500_000_000 <= command_times[-1] - command_times[0] < 525_000_000
+        if case.startswith("hammer_echo_") or case == "hammer_stale_echo":
+            assert len(receipts) == 1 and command_times[-1] - command_times[0] < 500_000_000
         assert (commands[0].rSP, commands[0].rFR) == (20, 5)
         if reason == "task_step_limit":
-            if case == "hammer_pause_motion":
+            if delayed:
+                assert [c.rPR for c in commands] == [10, 191]
+                assert len(receipts) == 2
+                assert receipts[1][0]["submission_tcp_world_m"][2] == pytest.approx(
+                    .149 - .08 + .02 * (229 - 10) / 226)
+                assert 200_000_000 <= receipts[1][1] - receipts[0][1] < 250_000_000
+                assert 200_000_000 <= switches[0] - receipts[1][1] < 250_000_000
+            elif case == "hammer_pause_motion":
                 assert [c.rGTO for c in commands] == [1, 0, 1]
             else:
                 assert len(commands) == 1
@@ -265,7 +312,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 assert receipts[0][0]["submission_tcp_world_m"][2] == pytest.approx(.089)
                 assert receipts[1][0]["submission_tcp_world_m"][2] == pytest.approx(.079)
         else:
-            assert commands[-1].rGTO == 0 and rows[0]["final_controller_state"] == "fault"
+            assert commands[-1].rGTO == 0
+            assert rows[0]["final_controller_state"] == ("stopped" if case == "hammer_echo_cancel" else "fault")
     elif case in OBJECT_TASKS:
         assert len(receipts) == 2 and not commands
         assert rows[0]["policy_task"] == adapter.policy_task
@@ -349,3 +397,38 @@ def test_start_peak_requires_strict_last_sample_and_does_not_change_stop_limit()
         ctrl._record_rest()
         assert ctrl._rest_confirmed() is expected
     assert fm.stationary_issue([.0068]+[0.]*6) is not None
+
+
+@pytest.mark.parametrize("delay_ms", [102, 125, 204, 306, 408, 499, 500, 501])
+def test_dynamic_echo_deadline_and_timing_log(delay_ms):
+    sent = 1_000_000_000
+    echo = gripper.TargetEcho(10, sent)
+    events = []
+    def event(level, name, **details):
+        events.append((name, details))
+
+    def observe(delay, target, goto=1, poll_lag=0):
+        stamp = sent + delay * 1_000_000
+        sample = dict(host_observed_monotonic_ns=stamp,
+                      registers=dict(gGTO=goto, gPR=target, gPO=3, gOBJ=0))
+        return echo.observe(sample, stamp + poll_lag, sent + 125_000_000, event)
+
+    assert observe(0, 10) is None  # pre-existing same value is not a new echo
+    assert observe(50, 10, goto=0) is None
+    assert observe(100, 0) is None
+    assert echo.ack_ns is None
+    if delay_ms > 125:
+        assert observe(125, 0) is None
+        assert events[-1][0] == "robotiq_waiting_for_echo"
+    result = observe(delay_ms, 10, poll_lag=2_000_000)
+    if delay_ms > 500:
+        assert result == "robotiq_target_not_acknowledged"
+        assert echo.ack_ns is None and events[-1][0] == "robotiq_ack_timeout"
+        return
+    assert result is None and events[-1][0] == "robotiq_ack"
+    assert echo.delayed == (delay_ms > 125)
+    assert events[-1][1]["ack_ms"] == delay_ms
+    assert events[-1][1]["gPO"] == 3  # command echo does not imply arrival
+    assert observe(delay_ms + 102, 10) is None
+    assert observe(delay_ms + 204, 0) == "robotiq_target_not_acknowledged"
+    assert events[-1][0] == "robotiq_echo_lost"

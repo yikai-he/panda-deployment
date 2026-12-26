@@ -1,4 +1,5 @@
 """Robotiq feedback validation, ownership and supervised single moves."""
+from pathlib import Path
 import time
 
 from .franky_motion import POLL_S
@@ -11,6 +12,41 @@ ROBOTIQ_MAX_WIDTH_M = 0.08
 ROBOTIQ_MOVE_TIMEOUT_S = 5.0
 ROBOTIQ_POSITION_TOLERANCE = 3  # Encoder counts, including the observed open endpoint offset.
 SEND_WAIT_S = 3.0
+PROFILE_PATH = Path(__file__).resolve().parents[2] / "configs/local/robotiq.profile"
+_closed_gpo = None
+
+
+def load_gripper_profile(path=PROFILE_PATH):
+    """Load once before ROS startup. Never learn an endpoint from live feedback."""
+    global _closed_gpo
+    try:
+        profile = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        _closed_gpo = None
+        return
+    if profile != "opti-2f85-228":
+        raise ValueError(f"Unknown Robotiq profile in {path}")
+    _closed_gpo = 228
+
+
+def _at_target(r, position):
+    if (not robotiq_ready(r) or r["gGTO"] != 1 or r["gOBJ"] != 3
+            or r["gPR"] != position):
+        return False
+    if position == 255 and _closed_gpo is not None:
+        return r["gPO"] == _closed_gpo
+    return abs(r["gPO"] - position) <= ROBOTIQ_POSITION_TOLERANCE
+
+
+def gripper_width(sample, now):
+    if not gripper_fresh(sample, now):
+        return None
+    r = sample["registers"]
+    if _closed_gpo is not None and r["gPO"] >= _closed_gpo:
+        return 0.0 if _at_target(r, 255) else None
+    # Preserve the existing conversion for intermediate positions and other drivers.
+    width = (229 - r["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M
+    return min(ROBOTIQ_MAX_WIDTH_M, max(0.0, width))
 
 
 def robotiq_ready(registers):
@@ -19,11 +55,7 @@ def robotiq_ready(registers):
 
 def lab_closed(sample, now):
     """Require an already closed, empty gripper. Contact is not endpoint confirmation."""
-    if not gripper_fresh(sample, now):
-        return False
-    r = sample["registers"]
-    return (robotiq_ready(r) and r["gGTO"] == 1 and r["gOBJ"] == 3
-            and r["gPR"] == 255 and abs(r["gPO"] - 255) <= ROBOTIQ_POSITION_TOLERANCE)
+    return gripper_fresh(sample, now) and _at_target(sample["registers"], 255)
 
 
 def lab_open(sample, now):
@@ -44,7 +76,7 @@ def grip_outcome(sample, grip_sent, grip_sent_ns):
         return None, actual
     if registers["gOBJ"] == 2 and actual <= grip_sent:
         return "closing_contact", actual
-    if registers["gOBJ"] == 3 and abs(actual - grip_sent) <= ROBOTIQ_POSITION_TOLERANCE:
+    if _at_target(registers, grip_sent):
         return "at_target", actual
     return ("opening_contact" if registers["gOBJ"] == 1 else None), actual
 
@@ -117,7 +149,7 @@ def gripper_move(ros, sub, pub, feedback, output_type, position, speed, force, *
 
         registers = sample["registers"]
         actual = registers["gPO"]
-        at_target = registers["gOBJ"] == 3 and abs(actual - position) <= ROBOTIQ_POSITION_TOLERANCE
+        at_target = _at_target(registers, position)
         echo = registers["gGTO"] == 1 and registers["gPR"] == position
         if submitted_ns is None:
             if registers["gGTO"] == 1 and registers["gOBJ"] == 0:
@@ -126,7 +158,7 @@ def gripper_move(ros, sub, pub, feedback, output_type, position, speed, force, *
                 check_gripper_owner(ros)
                 checked_publishers = True
                 continue  # Recheck feedback freshness after the Master call.
-            if registers["gPR"] == position and at_target:
+            if at_target:
                 return "already_at_target", actual
             if ros.is_shutdown() or gripper_problem(feedback()) is not None:
                 raise RuntimeError("Robotiq submission interrupted")

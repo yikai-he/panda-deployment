@@ -20,7 +20,7 @@ from .franky_motion import (
     stop_motion, validate_cartesian_target,
 )
 from .franky_readonly import FrankyReadOnlyBackend
-from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_fresh, lab_open, lab_closed
+from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_width, lab_open, lab_closed
 from .lab_tasks import DYNAMIC_POLICIES, HAMMER_POLICY, HAMMER_START_XYZW, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS
 from .perception.transforms import transform_point
 
@@ -140,10 +140,7 @@ class Controller:
     def _gripper_width(self):
         with self.gripper_lock:
             sample = self.gripper_sample
-        if gripper_fresh(sample, time.monotonic_ns()):
-            width = (229 - sample["registers"]["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M
-            return min(ROBOTIQ_MAX_WIDTH_M, max(0.0, width))
-        return None
+        return gripper_width(sample, time.monotonic_ns())
 
     def read(self):
         previous, previous_commanded = self.sample, self.commanded_position

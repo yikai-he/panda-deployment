@@ -30,6 +30,8 @@ def inspect(sample):
     if hc.robotiq_ready(r):
         if r["gGTO"] and r["gOBJ"] != 3:
             return "busy_or_contact"
+        if r["gGTO"] and r["gPR"] == 255:
+            return "closed_endpoint_unconfirmed"
         return "ready_open" if r["gPO"] <= hc.ROBOTIQ_POSITION_TOLERANCE else "active_not_open"
     return "invalid"
 
@@ -96,6 +98,7 @@ def main():
     parser.add_argument("--activate", action="store_true", help="从无故障复位状态激活，夹爪会全行程开合")
     args = parser.parse_args()
     try:
+        hc.load_gripper_profile()
         import rospy
         from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as Input
         from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_output as Output

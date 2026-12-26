@@ -46,7 +46,7 @@ from panda_deployment.gripper import (
     ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
-    gripper_move, lab_closed, robotiq_ready, send_gripper, stop_robotiq,
+    gripper_move, lab_closed, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
 )
 from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
@@ -904,6 +904,8 @@ def main(argv=None):
     )):
         parser.error("unrecognized arguments: " + " ".join(launch_args))
     try:
+        if args.mode in ("serve", "gripper"):
+            load_gripper_profile()
         if args.mode == "reset":
             if args.interactive:
                 if any(value is not None for value in (args.config, args.limits, args.start_ee_base_m,

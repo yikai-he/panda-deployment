@@ -1501,3 +1501,66 @@ def test_hammer_preview_through_reader_and_state_only_controller(setup, tmp_path
             sub.unregister()
     assert not ros.services and not robot.moves and not robot.stops
     assert ROBOTIQ_OUTPUT not in ros.publishers
+
+
+@pytest.fixture
+def opti_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(gripper, "_closed_gpo", None)
+    path = tmp_path / "robotiq.profile"
+    path.write_text("opti-2f85-228\n")
+    gripper.load_gripper_profile(path)
+    return dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=255, gPO=228, gFLT=0, gCU=0)
+
+
+def test_opti_endpoint_manual_move(gripper_bus, opti_endpoint):
+    bus = gripper_bus
+    bus.after = [opti_endpoint]
+    assert send_gripper(bus.ros, SimpleNamespace, SimpleNamespace, 255, 255, 5) == ("completed", 228)
+    bus.publisher.publish.assert_called_once()
+    assert bus.publisher.publish.call_args.args[0].rPR == 255
+
+
+def test_opti_endpoint_readback(opti_endpoint, tmp_path):
+    from scripts.panda_gripper_init import inspect
+    sample = gripper.gripper_feedback(SimpleNamespace(**opti_endpoint))
+    now = sample["host_observed_monotonic_ns"]
+    assert inspect(sample) == "ready_closed"
+    assert gripper.gripper_width(sample, now) == 0.0
+    assert gripper.grip_outcome(sample, 255, now - 1) == ("at_target", 228)
+    assert gripper.grip_outcome(sample, 255, now + 1)[0] is None
+    stale = now + gripper.ROBOTIQ_MAX_AGE_NS + 1
+    assert not gripper.lab_closed(sample, stale)
+    assert gripper.gripper_width(sample, stale) is None
+    path = tmp_path / "missing"
+    gripper.load_gripper_profile(path)
+    assert inspect(sample) == "closed_endpoint_unconfirmed"
+    assert gripper.gripper_width(sample, now) == pytest.approx(0.08 / 226)
+    path.write_text("228")
+    with pytest.raises(ValueError, match="Unknown Robotiq profile"):
+        gripper.load_gripper_profile(path)
+
+
+@pytest.mark.parametrize("change", [
+    dict(gOBJ=2), dict(gOBJ=1), dict(gOBJ=0), dict(gGTO=0), dict(gPR=228),
+    dict(gACT=0), dict(gSTA=1), dict(gFLT=5), dict(gPO=227), dict(gPO=229), dict(gPO=255),
+])
+def test_opti_endpoint_rejects_unconfirmed_close(opti_endpoint, change):
+    sample = gripper.gripper_feedback(SimpleNamespace(**dict(opti_endpoint, **change)))
+    now = sample["host_observed_monotonic_ns"]
+    assert not gripper.lab_closed(sample, now)
+    assert gripper.gripper_width(sample, now) != 0.0
+    outcome, _ = gripper.grip_outcome(sample, 255, now - 1)
+    assert outcome != "at_target"
+    if change == dict(gOBJ=2):
+        assert outcome == "closing_contact"
+
+
+@pytest.mark.parametrize("setup", ["robotiq"], indirect=True)
+def test_opti_endpoint_state_only_width(opti_endpoint, setup):
+    ros, robot, latest = setup
+    for changes, width in [({}, 0.0), (dict(gOBJ=2), None), (dict(gPR=0, gPO=3), 0.08)]:
+        ros.subscribers[ROBOTIQ_INPUT](SimpleNamespace(**dict(opti_endpoint, **changes)))
+        latest = wait(lambda: matching(ros, STATE, lambda state: state.sequence > latest.sequence
+                                      and state.valid and state.measurement.gripper_width_m == width))
+        assert latest.controller_status == "disarmed"
+    assert not robot.moves

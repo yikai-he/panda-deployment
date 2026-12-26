@@ -79,8 +79,22 @@ rostopic echo -n 1 /Robotiq2FGripperRobotInput
 - `ready_open` 仅表示已激活并张开，不能授权 lab-v3 Reach。仅在无故障的 `reset` 状态且无负载、手指和物体已清场时，才可单独运行 `/usr/bin/python3 -B scripts/panda_gripper_init.py --activate`。输入 activate 后夹爪会全行程开合。
 - 若激活后短暂出现 `active_not_open`，待完全停止后用无参数命令复查。未就绪、非零 gFLT 或反馈异常时停止排查，不循环重置。消息类型无法加载时检查当前终端是否 source 了 catkin 工作空间。
 
-- Reach 授权前须按现场独立夹爪流程确认空载闭合。无参数检查应显示 `ready_closed`。仅接受新鲜、已激活、无故障、gGTO=1、gPR=255、gOBJ=3 且 gPO 在 252–255 的反馈。该判据沿用位置回显容差 3，需现场核对实际闭合端点。gOBJ=2 为闭合遇阻，不满足条件。旧宽度公式在 gPO=229 已输出零，不能单独据此判定闭合。
+- Reach 授权前须按现场独立夹爪流程确认空载闭合。无参数检查应显示 `ready_closed`。要求反馈新鲜、已激活、无故障、gGTO=1、gPR=255、gOBJ=3，默认接受 gPO 252–255。gOBJ=2 为闭合遇阻，不能据此判定空载闭合。若返回 `closed_endpoint_unconfirmed`，先核实末端读数和指垫接触情况，不要反复发送闭合命令。
 - Reach 控制器不自动闭爪。第四维固定 +1，回执中的目标 255 表示所需状态。授权、执行和末步确认均检查反馈，闭合丢失会停止。独立 Cartesian Home 不发送夹爪指令。
+
+### OptiPlex 夹爪的可选闭合端点
+
+仅适用于现场已复核的这台 2F-85。一次闭合后的多帧反馈只算一次观察。按实验室流程独立复核多次空载闭合，确认指垫接触无缝隙且每次停止后 gPO 均稳定为 228，再在 OptiPlex 仓库根目录启用。激活过程中的瞬时 229 不计入。更换夹爪或指垫后应停用并重新核实。
+
+先退出旧控制器，保留夹爪驱动。以下命令只写入本地配置并读取反馈，不覆盖已有文件。
+
+```bash
+mkdir -p configs/local
+(set -C; printf '%s\n' opti-2f85-228 > configs/local/robotiq.profile) &&
+    /usr/bin/python3 -B scripts/panda_gripper_init.py
+```
+
+启动时读取配置，未知配置会报错。启用后全闭请求仍发送 255，只接受 gPO 精确等于 228 且满足上述状态条件的反馈。此时状态宽度为 0 m。gPO ≥ 228 但无法确认全闭时宽度不可用。中间开度保留原换算。按第 3 节重新启动 state-only，核对 4090 的新状态。要恢复默认判据，停掉控制器，将配置移出原路径再重启。4090 无需配置端点。
 
 ## 3. 状态发布与启动检查
 

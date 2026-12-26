@@ -97,7 +97,19 @@ Lab-v3 Reach 默认在生成 39 维观测时处理立方体的 24 种旋转对�
 python3 scripts/reach_live_review.py
 ```
 
-脚本读取 `configs/local/lab.env` 的 ROS_STATE_DIR，也可用 `--state-dir` 指定。使用 `configs/local/L515-table-review-01/color_plane_candidate.yaml`、估算闭爪 TCP、假定布面 Z 为 0，按首个方块 XY 和 150 mm 高度冻结诊断目标。用同一批观测分别维护两条历史，比较 `raw_delta_mm` 与 `upright_delta_mm` 的 Base 请求位移。结果保存在 `outputs/reach_diagnostic_*/review.json`。脚本不发布命令，不改变标定状态。正式流程仍需独立核实外参、桌面高度及 TCP。
+脚本读取 `configs/local/lab.env` 的 ROS_STATE_DIR，也可用 `--state-dir` 指定。使用 `configs/local/L515-table-review-01/color_plane_candidate.yaml`、估算闭爪 TCP、假定布面 Z 为 0，按首个方块 XY 和 150 mm 高度冻结诊断目标。用同一批观测分别维护两条历史，比较 `raw_delta_mm` 与 `upright_delta_mm` 的 Base 请求位移。结果保存在 `outputs/reach_diagnostic_*/review.json`。默认只在本机计算，不发布 ROS 请求。正式流程仍需独立核实外参、桌面高度及 TCP。
+
+### Reach 双机只读联合预览
+
+OptiPlex 按[控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)启动 Reach，确认启动摘要为 `execution_mode=preview`，仅运行一个控制器。保持 4090 Reader 接收新鲜的 `disarmed` 状态、机械臂 Idle、夹爪空载闭合。4090 在 metaworld 环境运行以下命令。
+
+```bash
+python3 scripts/reach_live_review.py --controller-preview
+```
+
+视觉进程使用当前 Python，子进程从 `configs/local/lab.env` 加载 Noetic 环境，使用系统 Python。仅向预览话题发送姿态修正后的 Reach 动作，不请求授权、执行或夹爪动作。最多读取 300 帧，收集 20 次预览。发送前检查图像和状态接收时间距当前均不超过 100 ms。过期数据、会话变化、超时或拒绝会导致跳帧或中止。不要使用旧日志重发请求。
+
+每次运行创建新的 `outputs/reach_diagnostic_*/`。逐条回执写入 `receipts.jsonl`，正常结束时 `review.json` 汇总 `previews_accepted`、`clipped` 和 `max_round_trip_ms`。往返时间含本机进程通信，未包含视觉推理。预览接受仅说明候选目标通过控制器的预览检查。标定状态仍为未验证，日志只保存在本机。
 
 
 固定闭爪任务实时使用 --episode 时还需运行已有 ROS Reader，填写 IPC 目录和测量的闭爪 TCP 偏移。按 8 Hz 目标频率调度，沿用 0.2 s 状态和图像帧龄上限。四个动态任务的实时观测使用下文的实测指垫偏移表。回放使用逐帧记录的动态 TCP。诊断输出尚未经过硬件验收。

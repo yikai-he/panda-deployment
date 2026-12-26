@@ -1,9 +1,11 @@
-"""4090 diagnostic only. Local IPC + live camera, no ROS publisher or action stream."""
+"""4090 diagnostic only. Local by default, optional ROS preview without execution."""
 import argparse
 import json
 import sys
 import time
 from collections import Counter
+from contextlib import ExitStack
+from itertools import islice
 from pathlib import Path
 import numpy as np
 import yaml
@@ -70,6 +72,7 @@ def main():
     from panda_deployment.perception.sources import LiveFrameSource
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, help="Defaults to ROS_STATE_DIR in configs/local/lab.env")
+    parser.add_argument("--controller-preview", action="store_true", help="Send 20 upright Reach previews, no execution")
     args = parser.parse_args()
     local = root / "configs/local"
     directory = args.state_dir or site_environment(local)["ROS_STATE_DIR"]
@@ -92,8 +95,15 @@ def main():
     data, skips = [], Counter()
     i = 0
     prev = last = epoch = None
-    with LiveFrameSource(create_camera(cam), no_frame_timeout_s=live["source"]["no_frame_timeout_s"]) as frames:
-        for i, f in enumerate(frames, 1):
+    receipts = []
+    with ExitStack() as stack:
+        if args.controller_preview:
+            sys.path.insert(0, str(root))
+            from scripts.reach_preview_bridge import ros_channel, submit
+            stream = stack.enter_context(ros_channel(Path(directory).resolve()))
+            log = stack.enter_context((out/"receipts.jsonl").open("x"))
+        frames = stack.enter_context(LiveFrameSource(create_camera(cam), no_frame_timeout_s=live["source"]["no_frame_timeout_s"]))
+        for i, f in enumerate(islice(frames, 300), 1):
             p = pipe.process_frame(f).get("cube")
             t = f.acquisition_monotonic_ns
             if epoch is not None and f.stream_epoch != epoch:
@@ -120,13 +130,22 @@ def main():
                     skips["history_gap"] += 1
                 pose = T @ validate_transform(np.array(p.T_frame_object, float))
                 prev, result = compare(model, episode, pose, r, prev)
+                if args.controller_preview:
+                    if time.monotonic_ns() - min(t, r["robot_state_receive_monotonic_ns"]) > 100_000_000:
+                        skips["expired_after_inference"] += 1
+                        prev = None
+                        continue
+                    receipts.append(submit(stream, log, r, result, f.frame_number, t))
                 last = t
                 data.append(dict(**result, frame=int(f.frame_number), skew_ms=abs(r["state_perception_receive_skew_ms"]),
                                  state_age_ms=r["robot_state_age_ms"], acquisition_ns=t))
-            if len(data) >= 20 or i >= 300:
+            if len(data) >= 20:
                 break
     report = dict(execution_disabled=True, calibration_verified=False, tcp_estimated=True,
                   assumed_table_z_m=0., frames=i, samples=len(data), skips=dict(skips))
+    if args.controller_preview:
+        report.update(previews_accepted=len(receipts), clipped=sum(int(x[1]) for x in receipts),
+                      max_round_trip_ms=max((x[0] for x in receipts), default=None), receipts=str(out/"receipts.jsonl"))
     if data:
         report["orientations"] = [dict(frame=d["frame"], raw_world_xyzw=d["raw_world_xyzw"],
                                       upright_world_xyzw=d["upright_world_xyzw"]) for d in data]

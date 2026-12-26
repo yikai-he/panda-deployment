@@ -278,4 +278,6 @@ class Decisions:
                                       executed_steps=row.get("executed_steps") if self.reader else None)
         if self.builder.reach_orientation is not None:
             result["reach_orientation"] = self.builder.reach_orientation
+        if getattr(self.builder, "cuboid_orientation", None) is not None:
+            result["cuboid_orientation"] = self.builder.cuboid_orientation
         return result

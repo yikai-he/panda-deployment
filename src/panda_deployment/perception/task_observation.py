@@ -5,7 +5,7 @@ import numpy as np
 
 from ..lab_tasks import load_task
 from ..policy import LAB_WORLD_FROM_BASE
-from .cube_symmetry import upright_reach_rotation
+from .cube_symmetry import upright_cuboid_rotation, upright_reach_rotation
 from .interfaces import TrackingStatus
 from .transforms import rotation_xyzw, transform_point, validate_transform
 
@@ -65,6 +65,7 @@ class TaskObservationBuilder:
         self.previous = None
         self.rotations = {}
         self.reach_orientation = None
+        self.cuboid_orientation = None
 
     def observe(self, frame, poses, tcp_base_m, width_m):
         try:
@@ -107,14 +108,20 @@ class TaskObservationBuilder:
             if key == "nail_disk" and self.nail_rotation is not None:
                 R = self.nail_rotation
             order = {"cube": 4, "cuboid": 2, "button_cap": 4}.get(key)
-            if self.task == "reach" and key == "cube":
+            cuboid = self.task == "push_cuboid" and key == "cuboid"
+            if cuboid or (self.task == "reach" and key == "cube"):
                 # First reference is Base axes expressed in Policy World.
                 reference = self.rotations.get(key, self.world_base[:3, :3])
-                corrected = upright_reach_rotation(R, reference)
-                self.reach_orientation = dict(
+                resolve = upright_cuboid_rotation if cuboid else upright_reach_rotation
+                corrected = resolve(R, reference)
+                orientation = dict(
                     raw_world_xyzw=rotation_xyzw(R).tolist(),
                     policy_world_xyzw=rotation_xyzw(corrected).tolist(),
                     raw_z_dot_up=float(R[2, 2]), policy_z_dot_up=float(corrected[2, 2]))
+                if cuboid:
+                    self.cuboid_orientation = orientation
+                else:
+                    self.reach_orientation = orientation
                 R = corrected
             elif self.stabilize_yaw and order and key in self.rotations:
                 R = nearest_yaw(R, self.rotations[key], order)

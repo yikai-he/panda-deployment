@@ -7,6 +7,7 @@ import sys
 import numpy as np
 
 from .experiment_log import write_json
+from .perception.cube_symmetry import upright_cuboid_rotation
 from .perception.task_observation import vector3
 from .perception.transforms import invert, transform_point
 
@@ -60,6 +61,23 @@ def load_reference(path, builder, nail=None):
     for item in ref["initial"].values():
         vector3(item["position_base_m"])
     return ref
+
+
+def push_placement(primary):
+    """Advisory only. Use the Push expert's initial distribution in Base."""
+    x, y = np.asarray(primary["position_base_m"])[:2] * 1000
+    rotation = upright_cuboid_rotation(np.asarray(primary["rotation_base"]), np.eye(3))
+    yaw = float(np.degrees(np.arctan2(-rotation[0, 1], rotation[1, 1])))
+    dx, dy = 530 - x, -38 - y
+    inside = bool(abs(dx) <= 5 and abs(dy) <= 20 and abs(yaw) <= 5)
+    label = "In training range" if inside else "WARNING outside training range"
+    message = (f"{label}. Base XY ({x:.1f}, {y:.1f}) mm, yaw {yaw:+.1f} deg. "
+               "Training X 525..535, Y -58..-18 mm, long edge along Base Y (+/-5 deg).")
+    if not inside:
+        message += (f" To center, shift object by Base X {dx:+.1f}, Y {dy:+.1f} mm. "
+                    "Restart policy after repositioning.")
+    return dict(in_training_range=inside, base_xy_mm=[x, y], yaw_deg=yaw,
+                shift_to_center_mm=[dx, dy], message=message)
 
 
 def overlay(path, frame, base_camera, positions):
@@ -228,6 +246,9 @@ class Initialization:
                     goal_source="reference" if self.reference else self.episode.mode,
                     captured_goal=self.captured, frame_number=frame.frame_number, timestamp_ns=frame.timestamp_ns,
                     tcp_base_m=vector3(row["tcp_base_m"]).tolist(), width_m=row["width_m"], setup_valid=True)
+        if self.episode.task == "push_cuboid":
+            data["placement"] = push_placement(primary)
+            print(data["placement"]["message"], flush=True)
         self.guard(history, packet, now)
         write_json(self.output / "setup.json", data)
         try:

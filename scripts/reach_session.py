@@ -176,6 +176,8 @@ def policy(ros, string, task="reach"):
                     else:
                         if ready is None:
                             ready = ros.Publisher(ready_topic(task), string, queue_size=1)
+                            if "placement" in data:
+                                print(data["placement"]["message"], flush=True)
                             print(f"{label} READY. Check", output / "setup.png",
                                   f"then on Opti: {command(task)} run", flush=True)
                         ready.publish(session)

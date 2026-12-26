@@ -250,12 +250,18 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 - 每个目标的确认上限为 500 ms。反馈失效、断连、故障、人工停止和原运动监督继续生效。机器人采样间隔上限仍为 100 ms，夹爪反馈最大年龄为 300 ms。发送端 500 ms 动作看门狗独立运行，等待回显不会重置它。迟到的回显不解除已锁定的故障。
 - Opti 日志记录 `robotiq_sent`、`robotiq_waiting_for_echo`、`robotiq_ack`、`robotiq_ack_timeout` 和 `robotiq_echo_lost`。用 `sent_ns` 对应同一条指令，`ack_ms` 是发送到本机观察到匹配反馈的时间差。反馈事件含 gPR、gPO、gGTO 和 gOBJ。超时或已确认的回显丢失会触发 `robotiq_target_not_acknowledged`。
 
+### Push Cuboid 摆放和姿态
+
+将 40 × 80 × 40 mm 长方体的长边沿 Base Y 摆放，中心靠近 Base X 530 mm、Y −38 mm。训练初态范围为 X 525–535 mm、Y −58 至 −18 mm，偏航 ±5°。Policy 启动后在终端及 `setup.json` 的 `placement` 中给出偏差。超出范围只提示，按建议移动道具后需重启 Policy，重新采样初态。自动目标始终从实测初态沿 Base +X 平移 200 mm。
+
+策略在保持长轴的八种等价姿态中优先选局部 Z 朝上的方向，首帧参考 Base，后续参考上一帧。实测倾斜和位置保留。决策记录的 `cuboid_orientation` 包含原始和策略使用的 World 四元数。
+
 ### 现场参数与离线核对
 
 1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
 2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。窗户的关闭位置与开窗方向仍需现场提供，见 `WINDOW_FIXTURE`。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
-4. 估计 TCP 和动作目标使用当前反馈开度进行插值。检查工作空间时额外覆盖整张表的所有开度节点，防止开合过程中 TCP 离开批准范围。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
+4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，边界向内留 1 nm 处理浮点舍入。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 
 ```bash
 python3 scripts/lab_setup.py check --role controller --task hammer

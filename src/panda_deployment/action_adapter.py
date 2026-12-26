@@ -186,7 +186,7 @@ class ActionAdapter:
 
     def preview(self, action, *, seed_tcp_world_m=None, measurement: RobotMeasurement | None = None,
                 commanded_orientation=None, require_seed_in_bounds=False, allow_stationary=False,
-                max_increment_m=None) -> Candidate:
+                max_increment_m=None, dynamic_tcp_workspace=None) -> Candidate:
         raw = action_vector(action)
         if self.policy_task in LAB_POLICY_IDS.values() and not self.pads and raw[3] != LAB_GRIPPER_ACTION:
             raise ValueError("lab-v3 requires the fixed-closed gripper action")
@@ -225,6 +225,27 @@ class ActionAdapter:
         if require_seed_in_bounds and not allow_stationary and np.array_equal(target_world, seed):
             raise ValueError("policy XYZ target does not advance inside the training bounds")
         target_base, ee_target = self._target_poses(target_world, desired_orientation, width)
+        if self.pads is not None and dynamic_tcp_workspace is not None:
+            # One EE target must work at every opening. Piecewise linear pad
+            # interpolation attains its component extrema at table knots.
+            rotation = rotation_matrix_xyzw(desired_orientation)
+            offsets = self.pads.table[:, 1:] @ rotation.T
+            lower, upper = dynamic_tcp_workspace
+            # Keep roundoff inside the strict hardware check (1 nm).
+            low = np.maximum(lower, DYNAMIC_TCP_BOUNDS[0]) - offsets.min(axis=0) + 1e-9
+            high = np.minimum(upper, DYNAMIC_TCP_BOUNDS[1]) - offsets.max(axis=0) - 1e-9
+            if not np.all(low <= high):
+                raise ValueError("No feasible TCP workspace across gripper openings")
+            bounded = np.clip(ee_target, low, high)
+            if not np.array_equal(bounded, ee_target):
+                # Never turn clipping into a recovery move from outside the box.
+                if np.any(np.abs(bounded - ee_target) > np.abs(np.asarray(actual_ee) - ee_target) + 1e-9):
+                    raise ValueError("Dynamic TCP clipping would reverse the requested motion")
+                ee_target = tuple(bounded.tolist())
+                tcp = bounded + rotation @ self.pads.offset(width)
+                target_base = tuple(tcp.tolist())
+                target_world = transform_point(self.world_from_base, tcp)
+                reasons += ("dynamic_tcp_workspace",)
         gripper = float(raw[3])
         driver = 0.41 * (1 + gripper) if self.policy_task == PUSH_TASK else None
         return Candidate(tuple(raw.tolist()), tuple(delta.tolist()), tuple(target_world.tolist()), target_base,

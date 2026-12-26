@@ -754,6 +754,7 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
                             raise ValueError("Lab preview requires closed gripper feedback")
                     candidate = adapter.preview(request.action,
                                                 measurement=controller.measurement if reach else measurement,
+                                                dynamic_tcp_workspace=getattr(controller.limits, "dynamic_tcp_workspace", None),
                                                 commanded_orientation=(controller.measurement.commanded_ee_quaternion_base_xyzw
                                                                        if reach else None))
                     result.update(candidate.preview_fields())
@@ -836,6 +837,7 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
                     reply[field] = transform_point(adapter.world_from_base, tcp_base).tolist()
             candidate = adapter.preview(request.action, measurement=measurement,
                                         commanded_orientation=measurement.commanded_ee_quaternion_base_xyzw,
+                                        dynamic_tcp_workspace=(controller.limits.dynamic_tcp_workspace if adapter.pads else None),
                                         require_seed_in_bounds=not reach, allow_stationary=request.task,
                                         max_increment_m=max_increment_m)
             reply.update(requested_xyz_m=candidate.delta_policy_world_m,

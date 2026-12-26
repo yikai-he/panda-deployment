@@ -67,7 +67,7 @@ def run(ros, string, task="reach"):
     wire = ros.wait_for_message(HARDWARE_STATE_TOPIC, string, timeout=2.)
     state = json.loads(wire.data)["payload"]
     check_start(graph(ros), state, sender, msg.data, (time.time_ns()-state["timestamp_ns"])/1e9, task)
-    print(f"Starting one {STEPS}-step {task} episode. Software stop: {command(task)} stop", flush=True)
+    print(f"Starting one {task} episode (up to {STEPS} steps). Software stop: {command(task)} stop", flush=True)
     subprocess.run([sys.executable, "-B", "scripts/panda_hardware_controller.py",
                     "xyz-access", "--authorize-task", str(STEPS), str(speed), str(force)], check=True)
 

@@ -106,10 +106,14 @@ class Episode:
         if preview is not None and preview.task != self.task:
             raise ValueError("Episode and policy task mismatch")
         if executed_steps is not None:
-            if type(executed_steps) is not int or not self.steps <= executed_steps <= CONTROL["horizon"]:
+            if type(executed_steps) is not int or not self.steps <= executed_steps <= self.metrics.step_limit:
                 raise ValueError("Invalid controller step count")
             self.steps = executed_steps
         progress = self.evaluate(obs, evidence)
+        if executed_steps == 0:
+            # Armed observations may be repeated before the first accepted action.
+            self.streak.reset()
+            progress.update(success_streak=0, success_confirmed=False)
         progress["execution_disabled"] = executed_steps is None
         result = {"observation": obs.tolist(), "episode": progress}
         if not self.terminal:
@@ -151,7 +155,7 @@ class Episode:
             self.terminal = fault
         else:
             self.metrics.record(self.steps, inside)
-            if self.steps == CONTROL["horizon"]:
+            if self.steps == self.metrics.step_limit:
                 self.terminal = "horizon"
         return dict(completed_intervals=self.steps, goal_world_m=self.goal.tolist(), distance_m=distance,
                     geometry_reached=None if inside is None else bool(inside),

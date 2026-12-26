@@ -57,11 +57,11 @@ class Scene:
         self.setup = Initialization(d, path)
         self.clock = lab_async.DecisionClock(d, task_stream=True, setup=self.setup)
 
-    def tick(self, x=0, status="disarmed", epoch=0):
+    def tick(self, x=0, status="disarmed", epoch=0, steps=0):
         self.n += 1
         stamp = self.n * 125000000
         self.history.add(dict(state(stamp), status="ok", controller_sequence=self.n,
-                              controller_status=status, task_steps=0, task_start_sequence=0))
+                              controller_status=status, task_steps=steps, task_start_sequence=0))
         f = replace(frame(self.n), acquisition_monotonic_ns=stamp, stream_epoch=epoch)
         if self.task == "reach":
             x += .45  # synthetic camera translation adds another 100 mm in Base
@@ -287,3 +287,42 @@ def test_reach_frozen_goal_reaches_policy(tmp_path, x, monkeypatch):
     monkeypatch.setattr(lab_async.time, "monotonic_ns", lambda: s.n * 125000000)
     assert "policy" in s.tick(x=x+.002, status="armed")
     np.testing.assert_allclose(s.calls[0][36:], [0., .71+x, .15], atol=1e-7)
+
+
+@pytest.mark.parametrize("fixed,confirmed,limit", [(False,51,61), (False,199,200), (True,51,200)])
+def test_success_budget(tmp_path, monkeypatch, fixed, confirmed, limit):
+    if fixed:
+        monkeypatch.setenv("PANDA_FIXED_HORIZON", "1")
+    s = Scene(tmp_path, "push_cuboid")
+    monkeypatch.setattr(lab_async.time, "monotonic_ns", lambda: s.n * 125000000)
+    s.hold()
+    s.tick(status="armed")
+    for step in range(confirmed-2, confirmed+1):
+        row = s.tick(.15, "moving", steps=step)
+        if step < confirmed:
+            assert "stop_step" not in row["policy"]
+    assert s.clock.step_limit == limit
+    assert row["policy"].get("stop_step", 200) == limit
+    if limit > confirmed+1:
+        assert s.tick(0, "moving", steps=confirmed+1)["policy"].get("stop_step", 200) == limit
+    assert s.tick(0, "moving", steps=limit)["scheduler"] == "settling"
+    final = s.tick(0, "disarmed", steps=limit)
+    assert "policy" not in final
+    report = s.setup.episode.metrics.report()
+    assert report["evaluation_complete"] and report["episode_success"] and not report["final_success"]
+
+
+@pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
+def test_live_success_cap_ignores_pre_action_frames(tmp_path, monkeypatch, task):
+    monkeypatch.delenv("PANDA_FIXED_HORIZON", raising=False)
+    s = Scene(tmp_path, task)
+    monkeypatch.setattr(lab_async.time, "monotonic_ns", lambda: s.n * 125000000)
+    s.hold()
+    s.tick(status="armed")
+    index = 0 if task == "reach" else 11 if task == "hammer" else 4
+    s.setup.episode.goal[:] = s.calls[-1][index:index+3]
+    for _ in range(3):
+        assert s.tick(status="armed")["episode"]["success_streak"] == 0
+    for step in (1, 2, 3):
+        row = s.tick(status="moving", steps=step)
+        assert row["policy"].get("stop_step") == (13 if step == 3 else None)

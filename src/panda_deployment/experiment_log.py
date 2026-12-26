@@ -159,7 +159,7 @@ def print_summary(output, result=None):
         verdict = label[data.get("task_success") if complete else None]
         steps = data.get("executed_steps")
         if steps is None and type(result.get("task_steps_remaining")) is int and data.get("horizon"):
-            steps = data["horizon"] - result["task_steps_remaining"]
+            steps = (result.get("stop_step") or data["horizon"]) - result["task_steps_remaining"]
 
         def flag(name):
             return {True: "yes", False: "no", None: "unknown"}[data.get(name)]
@@ -171,6 +171,9 @@ def print_summary(output, result=None):
                  f"Observations at goal {data.get('success_steps', 0)}/{data.get('observed_steps', 0)}"]
         if data.get("success_ratio") is not None:
             lines[-1] += f" ({data['success_ratio']:.1%})"
+        if data.get("post_success_steps") is not None:
+            lines.append(f"Confirmed at step {data.get('success_confirmed_step') or '-'}    "
+                         f"Stop limit {data['step_limit']}    Post-success budget {data['post_success_steps']}")
         if data.get("task") == "reach" and (output / "frames.jsonl").is_file():
             minimum = last = None
             with (output / "frames.jsonl").open(encoding="utf-8") as frames:

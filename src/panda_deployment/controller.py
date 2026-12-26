@@ -632,13 +632,20 @@ class Controller:
         accepted = self.status == "moving"
         sample = self.sample
         grip = (None, None)
-        if self.streaming:
+        # Normal dynamic windows brake the arm on schedule. Only defer the
+        # finger stop on this path, never on a fault or manual interruption.
+        defer_grip = window and diag.policy in DYNAMIC_POLICIES and not fault
+
+        def finish_grip():
             try:
-                grip = self.stop_gripper()
+                return self.stop_gripper()
             except Exception as exc:
                 diag.fail("robotiq_stop_unconfirmed", exc)
-                grip = ("stop_unconfirmed", None)
                 self.log.exception("Robotiq task stop failed")
+                return "stop_unconfirmed", None
+
+        if self.streaming and not defer_grip:
+            grip = finish_grip()
         if self.fault_reason is None:
             self.fault_reason = fault
         if grip[0] == "stop_unconfirmed":
@@ -690,14 +697,35 @@ class Controller:
             # Join may block. Recheck the sender, local stop and fixed-closed feedback
             # before reporting completion or allowing another authorization.
             try:
-                issue = window_check()
+                issue = None
+                if confirmed and not interrupt_failed:
+                    issue = window_check()
+                    while defer_grip and issue == "gripper_pending":
+                        time.sleep(POLL_S)
+                        previous = sample
+                        sample = self.reader.read_state()
+                        check_sample_timing(sample, previous, self.limits)
+                        check_motion_safety(sample, self.raw, self.limits, active=True)
+                        if sample.robot_mode != "Idle" or stationary_issue(sample.joint_velocities_rad_s):
+                            raise RuntimeError("arm lost stationary confirmation during final gripper wait")
+                        commanded, _ = commanded_pose(self.raw)
+                        if math.dist(sample.ee_position_base_m, commanded) > self.limits.tracking_error_limit_m:
+                            raise RuntimeError("tracking error during final gripper wait")
+                        check_motion_envelope(sample, self.start, self.command.target_ee_position_base_m,
+                                              self.limits, stream=True)
+                        issue = window_check()
             except Exception as exc:
+                confirmed = False
                 issue = "controlled_stop_state_failed"
                 diag.fail(issue, exc)
+            if defer_grip:
+                grip = finish_grip()
             if confirmed is not True or interrupt_failed:
                 confirmed = False
-                issue = self.fault_reason or "controlled_stop_failed"
-            elif grip[0] != "at_target" and not (diag.policy in DYNAMIC_POLICIES and grip[0] == "closing_contact"):
+                issue = self.fault_reason or issue or "controlled_stop_failed"
+            elif grip[0] == "stop_unconfirmed" and issue == "stop_requested":
+                issue = "robotiq_stop_unconfirmed"
+            elif not issue and grip[0] != "at_target" and not (diag.policy in DYNAMIC_POLICIES and grip[0] == "closing_contact"):
                 issue = "robotiq_stop_unconfirmed"
             if issue and issue != "stop_requested":
                 diag.fail(issue)

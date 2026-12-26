@@ -225,6 +225,7 @@ class EpisodeDiagnostics:
         self.response_sums = [0.] * 5
         self.window_geometry = self.window_due_ns = None
         self.stop_feedback = None
+        self.final_gripper = None
         self.echo_count = self.echo_over_period = self.pre_echo_skips = 0
         self.last_echo_ns = None
         self.after_echo_ns = self.after_echo_count = 0
@@ -539,6 +540,7 @@ class EpisodeDiagnostics:
                     received_hz=received / elapsed if elapsed else None,
                     discarded_hz=discarded / elapsed if elapsed else None,
                     accepted_hz=self.accepted / elapsed if elapsed else None)
+                row["final_gripper"] = self.final_gripper
                 row["dynamic_timing"] = dict(
                     policy_hz=1e9 / self.period_ns if self.period_ns else None,
                     echo_count=self.echo_count, echo_over_period=self.echo_over_period,

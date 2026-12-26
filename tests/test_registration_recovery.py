@@ -101,7 +101,7 @@ def test_sender_heartbeat_beyond_ten_seconds(monkeypatch):
         current["controller_state"].update(sequence=230, pause_sequence=10)
         yield dict(sample_ns=clock.ns, source="native_sac", action_ready_monotonic_ns=clock.ns,
                    execution_mode="inference_only", action_valid=True, observation_valid=True,
-                   task=LAB_REACH_TASK, action=[0,0,0,1], robot_state=dict(status="ok",
+                   task=LAB_REACH_TASK, stop_step=12, action=[0,0,0,1], robot_state=dict(status="ok",
                    controller_status="moving", controller_sequence=225, pause_sequence=10,
                    reader_session_id="reader", controller_session_id="session"))
 
@@ -109,7 +109,7 @@ def test_sender_heartbeat_beyond_ten_seconds(monkeypatch):
         req = decode(wire)
         messages.append(req)
         if isinstance(req, ActionPreview):
-            assert req.resume_sequence == 10
+            assert req.resume_sequence == 10 and req.stop_step == 12
             results.append(encode(MotionResult("session", 225, clock.time_ns(), "stopped", "task_step_limit")))
 
     result = reader.send_task_actions(FakeRos(), NS(publish=publish), [], deque(), results,
@@ -173,3 +173,12 @@ def test_real_decision_clock_reinfers_from_stopped_sample(monkeypatch):
     assert decisions.observe.call_args[0][2]["tcp_base_m"][0] == .41
     assert "policy" in tick(8, steps=2)
     assert recovery.resumed == 1
+
+
+@pytest.mark.parametrize("limit", [0, -1, 201, True, 2.5, "12"])
+def test_invalid_stop_step(limit):
+    request = ActionPreview("session", 1, "a"*32, [0,0,0,1], True, True, LAB_REACH_TASK)
+    with pytest.raises(ValueError, match="stop step"):
+        replace(request, stop_step=limit)
+    with pytest.raises(ValueError, match="stop step"):
+        replace(request, stop_step=10, task=False, execute_xyz=False)

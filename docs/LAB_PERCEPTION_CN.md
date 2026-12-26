@@ -214,20 +214,21 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 
 Hammer 的结果只描述压入深度。若需要核实是否由锤头有效击打，可另行查阅实验录像。旧回放的 axial_contact 和 valid_drive 不参与计分。明确报告 blocked、object_lost 或 invalid_contact 为真时，故障优先终止。视觉暂时丢失只重置连续计数，不等同于确认物体掉落。
 
-固定时域包含初始观测、200 次动作和各动作后的观测，合计 201 次观测。初始观测可用于确定目标和生成首个动作，不计入第 1 至 200 步的成功统计。首次达标和连续达标均不会中断轨迹。
+固定时域包含初始观测、200 次动作和各动作后的观测，合计 201 次观测。初始观测可用于确定目标和生成首个动作，不计入第 1 至 200 步的成功统计。固定时域模式下达标不缩短轨迹。五个实机任务默认使用[成功确认后的步数上限](LAB_V3_TASKS_CN.md)，首次连续达标后最多再接纳 10 步，总步数不超过 200。
 
 | 字段 | 含义 |
 |---|---|
 | geometry_reached | 当前观测的几何条件 |
-| success_streak / success_confirmed | 连续有效达标次数及是否达到 success_frames，供抗噪分析 |
+| success_streak / success_confirmed | 连续有效达标次数及是否达到 success_frames，实机默认据此确定剩余步数 |
 | episode_success | 已计分的动作后观测中是否曾经达标 |
-| final_success | 第 200 步后的几何结果，缺失时为 null |
+| final_success | 有效末步停稳后的几何结果，缺失时为 null |
+| success_confirmed_step / post_success_steps / step_limit | 实机首次触发缩短规则的确认步、确认后最多追加步数及计划上限。固定模式前两项为 null |
 | first_success_step | 首次达标的动作编号，从 1 开始，从未达标时为 null |
 | success_steps / observed_steps | 达标步数和有有效几何样本的不同动作步数 |
 | success_ratio | success_steps 除以 observed_steps，无有效样本时为 null |
-| evaluation_complete | 是否已采集有效的第 200 步终态 |
+| evaluation_complete | 是否已采集有效的末步终态 |
 
-实机根据控制器反馈计步，每步只取首次有效的对齐观测。缺失的步不插补，不沿用之前的成功状态。若 observed_steps 小于 200，应标记有缺样。回放和 Mock 使用虚拟动作步数。跟踪丢失会重置连续计数，保留已经记录的首次达标和累计次数。故障和提前停止独立记录，已达标也不能覆盖故障。跨任务比较统一读取 episode_success 与 final_success，避免用兼容字段 task_success 代替两项指标。
+实机根据控制器反馈计步，每步只取首次有效的对齐观测。缺失的步不插补，不沿用之前的成功状态。若 observed_steps 小于实际执行步数，应标记有缺样。回放和 Mock 使用虚拟动作步数。跟踪丢失会重置连续计数，保留已经记录的首次达标和累计次数。故障和提前停止独立记录，已达标也不能覆盖故障。跨任务比较统一读取 episode_success 与 final_success，避免用兼容字段 task_success 代替两项指标。
 
 ### 导出七任务完整模拟回合
 

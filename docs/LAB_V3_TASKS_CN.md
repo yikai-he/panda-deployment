@@ -20,7 +20,7 @@
 
 1. Opti 运行 `./scripts/lab button controller --confirm-fci-and-collision-settings`。
 2. 4090 运行 `./scripts/lab button policy`，核对本轮 setup.png，等待 BUTTON READY。录像可前置 `PANDA_VIDEO=overlay` 或 `PANDA_VIDEO=raw`。
-3. Opti 另一终端运行 `./scripts/lab button run`，启动一个 200 步回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
+3. Opti 另一终端运行 `./scripts/lab button run`，启动一个最多 200 步的回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
 
 统一入口 `./scripts/lab TASK controller --confirm-fci-and-collision-settings` 先核对内置参数，再检查夹爪。单独只读查看用 `./scripts/lab TASK gripper`。
 
@@ -44,13 +44,17 @@
 
 预览显示 `execution_disabled: true`。最后两条命令的 Base 请求增量都是 [0, −10, −10] mm。Button 和 Hammer 均保留第四维 −1。预览只转换动作，未进行 IK、轨迹、接触、制动距离或净空验证。
 
-## 七任务固定时域评估
+<a id="七任务固定时域评估"></a>
 
-七个 Lab-v3 任务均按 8 Hz、200 步评估，名义动作时长 25 秒。达到几何目标只更新统计，策略继续根据最新观测输出动作。最后一步完成后不再请求动作。独立的人工停止、授权步数、通信看门狗、夹爪反馈、碰撞和运动监督始终有效。
+## 实机步数上限与固定时域评估
 
-- 正式评估须在控制机独立授权 200 步。短授权保留给现场检查，结束后不自动补步或续授权。控制器的 horizon 仅表示已用完授权步数。短授权、中断、缺失终态均不能计作完整评估。
+七个 Lab-v3 任务的频率为 8 Hz，最多接纳 200 步。Reach、Push Cuboid、Button、Window Close 和 Hammer 实机默认在首次连续达标后最多再接纳 10 步。成功确认使用 success_frames，默认连续 3 个有效决策帧。初始观测和等待启动的帧不计入。以首次确认时的控制器步数为准，例如第 51 步确认，上限为 61，第 196 步确认则仍为 200。后续离开目标、重复达标或暂停恢复均不延长。人工停止、故障及其他保护可以更早结束回合。
+
+需要固定 200 步对比时，在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`，例如 `PANDA_FIXED_HORIZON=1 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy`。两种模式应分开统计。旧任务 push_cube 和 window_open、离线回放及 Mock 保持原有时域。
+
+- 控制机按原流程授权最多 200 步。策略在动作中附带绝对步数上限 stop_step，控制器仅在接纳动作时收紧预算。短授权不被延长。控制器的 horizon 仅表示已用完有效预算。核对 episode.json 的 step_limit、executed_steps、evaluation_complete 及两端的停止记录。
 - 两台机器同步更新部署代码。控制器在 RobotState 中回传 task_start_sequence 和 task_steps，分别标识本次授权和已接受动作数量。重复推理、跳帧、拒绝的动作不增加控制器步数。旧的提前结束请求不再受支持。
-- 第 200 个动作后的最终评分使用控制器确认停稳并回到 disarmed 后的有效新观测。保持相机和 Reader 工作，等待终态记录后再复位。七任务在发现停稳后最多等 2 秒，超时记为 missing_final_observation，final_success 保持 null。
+- 有效步数上限处的最终评分使用控制器确认停稳并回到 disarmed 后的有效新观测。保持相机和 Reader 工作，等待终态记录后再复位。七任务在发现停稳后最多等 2 秒，超时记为 missing_final_observation，final_success 保持 null。
 - 七任务统一读取 frames.jsonl 的 episode 及 episode.json。仅将 evaluation_complete 为 true 的回合纳入完整评估，同时核对控制器停稳记录与 observed_steps。详见[指标说明](LAB_PERCEPTION_CN.md#基于观测的成功判定)。
 
 ## 单文件策略部署
@@ -156,7 +160,7 @@ python3 scripts/lab_perception.py --task push_cube --live configs/local/camera.y
 | `episode.json` | 推理端统计、执行步数、成功指标、状态和耗时分位数。可捕获的中断和运行异常会保留已有计分，标记评估不完整 |
 | 上一级 `summary.csv` | 推理端和发送端分别在结束时按 run_id 更新同一行，含策略耗时 P50/P95、成功指标、sent、accepted、rejected 和停止原因 |
 
-等两个进程退出后再分析。空列表示缺少记录。accepted 和 rejected 统计发送端收到的匹配回执。接纳请求不保证机械臂已到位，丢失回执也可能使计数与控制器不同。对照 executed_steps、execution_outcome、stop_reason 和控制端停稳记录。短授权也可能产生 horizon，完整评估仍须检查 200 步及 evaluation_complete。
+等两个进程退出后再分析。空列表示缺少记录。accepted 和 rejected 统计发送端收到的匹配回执。接纳请求不保证机械臂已到位，丢失回执也可能使计数与控制器不同。对照 executed_steps、execution_outcome、stop_reason 和控制端停稳记录。短授权也可能产生 horizon，应检查 executed_steps 是否达到 step_limit 并核对 evaluation_complete。
 
 配置摘要用于比对版本，复现实验需另存对应的现场配置和权重。日志不复制完整配置、模型、原始 RGB-D 序列或视频。初始化会保存部分标定值和带标记的现场照片，分享前检查内容。进程被强制杀死、断电或磁盘故障时可能只有部分文件。启动失败或中断后使用新目录。已有不同表头的 summary.csv 会保留并提示冲突。
 
@@ -249,7 +253,8 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 每个新 rPR 只发送一次。控制器逐次轮询，要求发送后的新反馈满足 gGTO=1 且 gPR 等于请求值。gPO 是实际位置，夹爪收到目标时可能仍在运动。末步到位及接触判定单独执行。
 
 - 四个动态任务按 8 Hz 请求动作。非末步在等待夹爪回显时仍可接纳新鲜 XYZ，使用最新实测位姿和开度计算目标。控制器要求动作引用的机器人样本年龄不超过 200 ms。夹爪每次只允许一条未确认指令。回显等待期间或延迟回显后引用旧状态时，跳过本次夹爪分量，不缓存补发。机械臂可能在夹爪尚未到位时运动。
-- 末步须等待上一条回显，延迟回显后还要等引用新状态的决策。末步夹爪目标同样要通过回显和原有到位或闭合接触判断。注册暂停、断连、故障、张开接触等仍按原流程处理。
+- 末步须等待上一条回显，延迟回显后还要等引用新状态的决策。最后一个动作被接纳后，机械臂在一个动作周期结束时按原计划受控停车。即使夹爪尚未回显，也不延迟机械臂制动。确认停稳后保持机械臂静止监督，单独等待夹爪到位或有效闭合接触。到位反馈须在末步接纳后 500 ms 内取得，制动时间计入该预算。原指令回显时限单独从发送时刻计算。故障、人工停止、张开接触、断连、反馈失效和超时仍按保护流程结束。
+- 控制器事件 robotiq_final 记录末步指令、寄存器反馈、发送与采样时刻、经过时间及异常。控制器摘要 final_gripper 保留最后一次检查。仅 gPO 等于目标且 gOBJ 仍为 0 时不能判定到位。
 - 4090 遇到跟踪帧时间晚于最近机器人状态时，最多等 25 ms 补齐右端样本。仍要求同一段有效历史、原有的采样间隔和新鲜度，无法插值则跳过。可查看 `episode.json` 中的 `timing_ms.alignment_wait` 与 `scheduler.unaligned`。
 - 每个目标的确认上限为 500 ms。反馈失效、断连、故障、人工停止和原运动监督继续生效。机器人采样间隔上限仍为 100 ms，夹爪反馈最大年龄为 300 ms。发送端 500 ms 动作看门狗独立运行，等待回显不会重置它。迟到的回显不解除已锁定的故障。
 - Opti 日志记录 `robotiq_sent`、`robotiq_waiting_for_echo`、`robotiq_ack`、`robotiq_ack_timeout` 和 `robotiq_echo_lost`。用 `sent_ns` 对应同一条指令，`ack_ms` 是发送到本机观察到匹配反馈的时间差。反馈事件含 gPR、gPO、gGTO 和 gOBJ。超时或已确认的回显丢失会触发 `robotiq_target_not_acknowledged`。

@@ -4,7 +4,7 @@ import math
 import numpy as np
 
 from .control_protocol import RECOVERY_NS
-from .lab_tasks import CONTROL, LAB_POLICY_IDS
+from .lab_tasks import LAB_POLICY_IDS
 from .perception.cube_symmetry import CUBE_ROTATIONS
 
 
@@ -62,7 +62,7 @@ class RegistrationRecovery:
             if latest:
                 now = max(now, latest[0])
             state = latest[2] if latest else {}
-            if state.get("task_steps") == CONTROL["horizon"] and self.started is None:
+            if state.get("task_steps") == clock.step_limit and self.started is None:
                 return clock.tick(packet, history, now)
             if self.started is not None and self.ack and state and state.get("pause_sequence") is None:
                 if state["task_steps"] != self.steps + 1:
@@ -70,7 +70,7 @@ class RegistrationRecovery:
                 self.duration += now - self.started
                 self.resumed += 1
                 self.started = self.ack = None
-                if state["task_steps"] == CONTROL["horizon"]:
+                if state["task_steps"] == clock.step_limit:
                     return clock.tick(packet, history, now)
                 print("Perception resumed at step", state["task_steps"], flush=True)
             if epoch != self.seen:

@@ -209,6 +209,7 @@ class ActionPreview:
     finish: Optional[str] = None
     pad_calibration_id: Optional[str] = None
     resume_sequence: Optional[int] = None
+    stop_step: Optional[int] = None
 
     def __post_init__(self):
         check_session_id(self.session_id)
@@ -221,6 +222,10 @@ class ActionPreview:
             raise ValueError("execute_xyz must be boolean")
         if type(self.task) is not bool or (self.task and not self.execute_xyz):
             raise ValueError("task requires XYZ execution")
+        if self.stop_step is not None and (
+                type(self.stop_step) is not int or not 1 <= self.stop_step <= CONTROL["horizon"]
+                or not self.task or self.policy_task not in LAB_POLICY_IDS.values()):
+            raise ValueError("invalid Lab-v3 stop step")
         if self.resume_sequence is not None:
             positive_int(self.resume_sequence, "resume_sequence")
             if not self.task or self.policy_task not in LAB_POLICY_IDS.values() or self.state_sequence <= self.resume_sequence:
@@ -310,7 +315,7 @@ def encode(message):
         raise ValueError("unsupported control message")
     payload = asdict(message)
     if kind == "action_preview":
-        for field in ("execute_xyz", "task", "policy_task", "tcp_offset_ee_m", "finish", "pad_calibration_id", "resume_sequence"):
+        for field in ("execute_xyz", "task", "policy_task", "tcp_offset_ee_m", "finish", "pad_calibration_id", "resume_sequence", "stop_step"):
             if not payload[field]:
                 del payload[field]
     if kind == "motion_result" and payload["detail"] is None:

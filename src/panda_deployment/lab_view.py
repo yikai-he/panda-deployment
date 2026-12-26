@@ -57,7 +57,7 @@ def render(builder, episode, rgb, K, objects, tcp, goal, status, progress, sampl
         return True
 
     step = progress.get("completed_intervals", "-")
-    lines = [f"{task}   {status.upper()}   {step}/{CONTROL['horizon']}"]
+    lines = [f"{task}   {status.upper()}   {step}/{progress.get('step_limit', CONTROL['horizon'])}"]
     if debug and rates:
         lines.append(rates)
     if status in ("setup_initial", "setup_goal"):

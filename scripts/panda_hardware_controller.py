@@ -43,10 +43,10 @@ from panda_deployment.controller import (
     execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start, within_ttl,
 )
 from panda_deployment.gripper import (
-    RegistrationGrip, TargetEcho, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
+    RegistrationGrip, TargetEcho, ROBOTIQ_ACK_TIMEOUT_NS, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
-    gripper_move, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
+    gripper_move, gripper_problem, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
 )
 from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
@@ -413,6 +413,13 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         if execute_task and request.task:
             if not task_active or not progress.remaining:
                 return None
+            # A live success cap can only shorten the local grant. Commit it
+            # with an accepted action, never on a stale or rejected preview.
+            remaining = progress.remaining
+            if request.stop_step is not None:
+                if not windowed or accepted_steps is None or request.stop_step <= accepted_steps:
+                    return None
+                remaining = min(remaining, request.stop_step - accepted_steps)
             # The arm uses fresh measured feedback independently of rPR. Never
             # replace an unacknowledged goal or replay a deferred finger command.
             if dynamic_gripper and grip_echo is not None and not resuming:
@@ -424,7 +431,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     grip_hold = "awaiting_echo"
                 elif grip_echo.delayed and stamp < grip_echo.ack_ns:
                     grip_hold = "pre_echo_state"
-                if grip_hold and progress.remaining == 1:
+                if grip_hold and remaining == 1:
                     controller.diagnostics.pre_echo_skips += 1
                     return None
             skipped = request.state_sequence <= controller.last_command_sequence
@@ -462,6 +469,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 reply["pause_duration_ms"] = (submitted_ns - controller.pause_started) / 1e6
                 controller.pause_started = controller.pause_sequence = controller.pause_position = None
                 controller.log.info("Perception recovery complete, resumed after %.1f ms", reply["pause_duration_ms"])
+            progress.remaining = remaining
             interval, arm_interval = progress.accept(submitted_ns, reply["arm_submitted"])
             if windowed:
                 accepted_steps += 1
@@ -481,8 +489,12 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     else:
                         grip_hold = "unchanged" if unchanged else "sent"
                 reply.update(gripper_dispatch=grip_hold, active_robotiq_rpr=grip_sent)
+                if windowed and not progress.remaining and grip_hold != "failed":
+                    record_final_grip(controller.gripper_sample, time.monotonic_ns(), "submitted")
             elif not fixed:
                 grip_pending = candidate.candidate_robotiq_rpr
+            if request.stop_step is not None:
+                reply["stop_step"] = accepted_steps + progress.remaining
             reply.update(task_steps_remaining=progress.remaining,
                          target_robotiq_rpr=candidate.candidate_robotiq_rpr, policy_hz=policy_hz,
                          action_update_hz=1e9 / interval if interval else None,
@@ -496,19 +508,49 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return (gripper_fresh(controller.gripper_sample, now)
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
 
+    def record_final_grip(sample, now, phase, issue=None):
+        info = sample if isinstance(sample, dict) else {}
+        entry = dict(phase=phase, rPR=grip_sent, sent_ns=grip_sent_ns,
+                     command=dict(rACT=1, rGTO=1, rATR=0, rPR=grip_sent, rSP=task_settings[0], rFR=task_settings[1]),
+                     feedback_ns=info.get("host_observed_monotonic_ns"),
+                     registers=info.get("registers"), problem=gripper_problem(sample),
+                     elapsed_ms=(now - progress.last_message_ns) / 1e6, issue=issue)
+        previous = controller.diagnostics.final_gripper
+        if not previous or (phase, entry["feedback_ns"], issue) != (
+                previous["phase"], previous["feedback_ns"], previous["issue"]):
+            controller.diagnostics.event("INFO", "robotiq_final", **entry)
+        controller.diagnostics.final_gripper = entry
+
     def window_check(last_grip):
         poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
+        sample = controller.gripper_sample
+        now = time.monotonic_ns()
+        issue = None
         if preview_sub.get_num_connections() != 1:
-            return "xyz_action_sender_disconnected"
-        if not grip_health(time.monotonic_ns()):
-            return "robotiq_stop_unconfirmed"
+            issue = "xyz_action_sender_disconnected"
+        elif interrupted():
+            issue = "stop_requested"
+        elif (not gripper_fresh(sample, now)
+              or gripper_pub.get_num_connections() != 1 or gripper_sub.get_num_connections() != 1):
+            issue = "robotiq_stop_unconfirmed"
+        elif dynamic_gripper:
+            issue = grip_echo.observe(sample, now, grip_sent_ns + task_period_ns, controller.diagnostics.event)
+            outcome, _ = grip_outcome(sample, last_grip, grip_sent_ns)
+            final_deadline = progress.last_message_ns + ROBOTIQ_ACK_TIMEOUT_NS
+            if not issue:
+                if outcome == "opening_contact":
+                    issue = "robotiq_opening_contact"
+                elif now >= controller.deadline_ns:
+                    issue = "motion_completion_timeout"
+                elif (grip_echo.ack_ns is None or outcome not in ("at_target", "closing_contact")
+                      or sample["host_observed_monotonic_ns"] > final_deadline):
+                    issue = ("gripper_pending" if now < final_deadline
+                             else "robotiq_stop_unconfirmed")
+        elif not lab_closed(sample, now):
+            issue = "lab_reach_gripper_not_closed"
         if dynamic_gripper:
-            outcome, _ = grip_outcome(controller.gripper_sample, last_grip, grip_sent_ns)
-            if last_grip is None or outcome not in ("at_target", "closing_contact"):
-                return "robotiq_stop_unconfirmed"
-        elif not lab_closed(controller.gripper_sample, time.monotonic_ns()):
-            return "robotiq_stop_unconfirmed"
-        return "stop_requested" if interrupted() else None
+            record_final_grip(sample, now, "after_arm_stop", issue)
+        return issue
 
     def stop_gripper():
         nonlocal grip_pending, grip_sent
@@ -773,6 +815,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             # replace its echo with the stop response. No blocking ROS waits.
             if (dynamic_gripper and task_settings is not None and grip_sent is not None
                     and controller.status == "moving" and paused_grip is None):
+                if windowed and not progress.remaining:
+                    record_final_grip(feedback, now, "braking_pending")
                 if not gripper_fresh(feedback, now):
                     controller.stop("robotiq_feedback_unavailable")
                 else:
@@ -852,9 +896,11 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         continue
                 elif not state_only and pending:
                     publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
-                elif task_settings is not None and controller.status == "moving" and not waiting_for_echo:
+                elif task_settings is not None and controller.status == "moving" and (not waiting_for_echo or windowed):
                     if windowed and progress.completion_due(now):
                         last_grip = grip_sent
+                        if dynamic_gripper:
+                            record_final_grip(controller.gripper_sample, now, "arm_stop_due")
                         controller.stop(window_check=lambda: window_check(last_grip))
                         grant_after_ns = time.monotonic_ns()
                         pending.clear()

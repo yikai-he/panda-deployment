@@ -56,7 +56,9 @@ def test_bound_site_cli(task, rig, monkeypatch, capsys):
 
 @pytest.mark.parametrize("task", OBJECT_TASKS)
 @pytest.mark.parametrize("source", ["bc", "native_sac"])
-def test_decision_to_task_transport(task, source, tmp_path):
+@pytest.mark.parametrize("fixed", [False, True])
+def test_decision_to_task_transport(task, source, tmp_path, monkeypatch, fixed):
+    monkeypatch.setenv("PANDA_FIXED_HORIZON", str(int(fixed)))
     (tmp_path / "site").write_text(json.dumps(CAL))
     dynamic = task in DYNAMIC_TASKS
     geometry = dict(pad_offsets_by_width_m=TABLE) if dynamic else dict(tcp_offset_ee_m=OFFSET)
@@ -85,9 +87,12 @@ def test_decision_to_task_transport(task, source, tmp_path):
     reached = tick(4, "moving", 1)
     assert reached["episode"]["episode_success"] and reached["policy"]["action_valid"]
     assert reached["policy_ms"] >= 0
-    assert "policy" in tick(5, "moving", 199)
-    assert "policy" not in tick(6, "moving", 200)
-    final = tick(7, "disarmed", 200)
+    cap = 11 if dynamic and not fixed else None
+    limit = cap or 200
+    assert reached["policy"].get("stop_step") == cap
+    assert "policy" in tick(5, "moving", limit - 1)
+    assert "policy" not in tick(6, "moving", limit)
+    final = tick(7, "disarmed", limit)
     assert final["episode"]["status"] == "horizon" and "policy" not in final
     assert final["episode"]["episode_success"] and final["episode"]["observed_steps"] == 3
     assert final["episode"]["final_success"] is (task == "button")
@@ -109,6 +114,7 @@ def test_decision_to_task_transport(task, source, tmp_path):
         result = reader.send_task_actions(NS(is_shutdown=lambda: False), NS(publish=publish), [], deque(),
                                           results, None, None, initial, rows=iter([policy, reached["policy"]]))
     assert len(sent) == 2 and sent[0].action == (.1,.2,0,-.5 if dynamic else 1) and sent[1].finish is None
+    assert sent[0].stop_step is None and sent[1].stop_step == cap
     assert result["task_success"] is None and result["episode_outcome"] == "horizon"
 
 

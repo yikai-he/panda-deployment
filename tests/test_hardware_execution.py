@@ -45,6 +45,13 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
     *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
+    ("hammer_final_stale", "robotiq_stop_unconfirmed"),
+    ("hammer_final_no_ack", "robotiq_target_not_acknowledged"),
+    ("hammer_final_cancel", "stop_requested"),
+    ("hammer_final_moving", "task_step_limit"),
+    ("hammer_final_timeout", "robotiq_stop_unconfirmed"),
+    ("hammer_final_fault", "robotiq_stop_unconfirmed"),
+    ("hammer_final_open", "robotiq_opening_contact"),
     ("hammer_stale_echo", "robotiq_feedback_unavailable"),
     ("hammer_echo_cancel", "stop_requested"),
     ("hammer_echo_fault", "robotiq_feedback_unavailable"),
@@ -141,7 +148,30 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     robot.join_motion.side_effect = join
 
     waiting_samples = []
+    final_case = case.startswith("hammer_final_")
+
     def state(_):
+        # Independent gripper callbacks continue during synchronous arm braking.
+        if switches and commands and commands[-1].rGTO and (stream or delayed or final_case):
+            elapsed = clock.ns - command_times[-1]
+            if final_case or elapsed >= 200_000_000:
+                feedback = dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gPR=commands[-1].rPR,
+                                gPO=116, gOBJ=2, gCU=0)
+                if final_case:
+                    feedback.update(gPO=69, gOBJ=0)
+                    if elapsed >= 250_000_000:
+                        if case == "hammer_final_cancel":
+                            grants.append(b"stop")
+                        elif case == "hammer_final_moving":
+                            feedback.update(gOBJ=3)
+                        elif case == "hammer_final_open":
+                            feedback.update(gOBJ=1)
+                        elif case == "hammer_final_fault":
+                            feedback.update(gFLT=14)
+                if case == "hammer_final_no_ack":
+                    feedback.update(gPR=67)
+                if case != "hammer_final_stale":
+                    ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         raw = frame(0, angle=-math.pi/4 if hammer else 0)
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
@@ -217,6 +247,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     and not case.startswith("hammer_echo_") and
                     (not (delayed or stream) or s.controller_status != "moving" or elapsed >= 200_000_000)):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
+                if final_case:
+                    feedback.update(gPO=commands[-1].rPR, gOBJ=0 if len(commands) == 2 else 3)
+                    if case == "hammer_final_no_ack":
+                        feedback.update(gPR=67)
                 if endpoint:
                     feedback.update(gPO=228, gOBJ=3)
                 if delayed and len(commands) == 1:
@@ -232,7 +266,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 assert s.start_policy == adapter.policy_task
             steps = 200 if case == "two" else 2
             if endpoint:
-                steps = 3
+                steps = 200
             if stream or case == "hammer_no_ack":
                 steps = 200 if trace else 9
             grants.append(f"{clock.ns} {steps} 20 5".encode())
@@ -267,7 +301,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                   True, True, adapter.policy_task,
                                   [0,0,-.074] if case in OBJECT_TASKS and not dynamic else None, None,
                                   adapter.pads.calibration_id if dynamic else None)
+        if final_case:
+            action = replace(action, action=[sign]*3 + [(69 if receipts else 67)*2/255 - 1])
         if endpoint:
+            action = replace(action, stop_step=200 if receipts else 3)
             # f326c786: the last two sent targets were 253 and 254. Follow
             # with a synthetic 255 to exercise strict terminal confirmation.
             if commands and elapsed > 0:
@@ -360,7 +397,25 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["episode_id"] != rows[1]["episode_id"]
         assert not commands
     if dynamic:
+        if final_case:
+            assert [c.rPR for c in commands[:2]] == [67, 69]
+            assert 125_000_000 <= switches[0] - receipts[-1][1] < 150_000_000
+            final = rows[0]["final_gripper"]
+            if case.endswith(("timeout", "no_ack")):
+                assert 500 <= final["elapsed_ms"] < 525
+            elif case.endswith("stale"):
+                assert 300 <= final["elapsed_ms"] < 500
+            else:
+                assert 250 <= final["elapsed_ms"] < 275
+            assert final["registers"]["gPO"] == 69
+            assert final["command"] == dict(rACT=1, rGTO=1, rATR=0, rPR=69, rSP=20, rFR=5)
+            if reason != "task_step_limit":
+                assert commands[-1].rGTO == 0 and rows[0]["final_controller_state"] != "disarmed"
+            if reason == "task_step_limit":
+                assert len(commands) == 2 and results[-1].gripper_status == "at_target"
+            return
         if endpoint:
+            assert [r["stop_step"] for r, _ in receipts] == [3]*3
             assert [c.rPR for c in commands] == [253, 254, 255]
             assert len(receipts) == 3 and rows[0]["stop_confirmed"]
             assert results[-1].gripper_status == "at_target"
@@ -404,7 +459,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 assert receipts[1][0]["submission_tcp_world_m"][2] == pytest.approx(
                     .149 - .08 + .02 * (229 - 10) / 226)
                 assert 200_000_000 <= receipts[1][1] - receipts[0][1] < 250_000_000
-                assert 200_000_000 <= switches[0] - receipts[1][1] < 250_000_000
+                assert 125_000_000 <= switches[0] - receipts[1][1] < 150_000_000
+                final = rows[0]["final_gripper"]
+                assert final["elapsed_ms"] >= 200
+                assert dict(final["registers"]) == dict(gACT=1, gSTA=3, gFLT=0, gGTO=1,
+                                                       gPR=191, gPO=116, gOBJ=2, gCU=0)
             elif case in ("hammer_pause_motion", "hammer_pause_pending"):
                 assert [c.rGTO for c in commands] == [1, 0, 1]
             else:

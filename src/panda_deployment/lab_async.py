@@ -4,6 +4,7 @@ from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
+import os
 from threading import Condition, Event, Lock
 import time
 
@@ -90,10 +91,10 @@ class StateHistory:
                 return self.session, self.authorization
             return None
 
-    def completed(self, session, start):
+    def completed(self, session, start, step_limit=CONTROL["horizon"]):
         with self.lock:
             return (self.status == "disarmed" and (self.session, self.authorization) == session
-                    and self.progress == (start, CONTROL["horizon"]))
+                    and self.progress == (start, step_limit))
 
     def aligned(self, stamp, now):
         with self.lock:
@@ -195,6 +196,13 @@ class DecisionClock:
         self.last = self.generation = self.last_stamp = None
         self.accepted = 0
         self.resume_after = None
+        fixed = os.getenv("PANDA_FIXED_HORIZON", "0") if task_stream else "1"
+        if fixed not in ("0", "1"):
+            raise ValueError("PANDA_FIXED_HORIZON must be 0 or 1")
+        shorten = task_stream and fixed == "0" and policy.task in ("reach", *DYNAMIC_TASKS)
+        self.post_success_steps = 10 if shorten else None
+        self.confirmed_step = None
+        self.step_limit = CONTROL["horizon"]
 
     def tick(self, packet, history, now):
         self.tcp_base = None
@@ -202,7 +210,7 @@ class DecisionClock:
         if setup:
             setup.guard(history, packet, now)
         record = dict(tick_ns=now, execution_disabled=not self.task_stream)
-        final = self.session is not None and history.completed(self.session, self.start_sequence)
+        final = self.session is not None and history.completed(self.session, self.start_sequence, self.step_limit)
         if final and self.final_deadline is None:
             self.final_deadline = now + 2_000_000_000
         expired = final and now >= self.final_deadline
@@ -254,7 +262,7 @@ class DecisionClock:
             status = state.get("controller_status")
             steps = state.get("task_steps")
             if final:
-                if (status != "disarmed" or steps != CONTROL["horizon"]
+                if (status != "disarmed" or steps != self.step_limit
                         or state.get("task_start_sequence") != self.start_sequence):
                     return skip("settling", "waiting for post-stop observation")
             else:
@@ -272,7 +280,7 @@ class DecisionClock:
                         or (self.moving and status == "armed")):
                     raise RuntimeError("New controller authorization requires a fresh episode")
                 self.moving = status == "moving"
-                if steps == CONTROL["horizon"]:
+                if steps >= self.step_limit:
                     return skip("settling", "waiting for confirmed controller stop")
             row["executed_steps"] = steps
         generation = packet.generation, state_generation
@@ -295,7 +303,7 @@ class DecisionClock:
         preview = result.get("preview", {})
         if self.task_stream:
             ready = time.monotonic_ns()
-            authorized = (history.completed(self.session, self.start_sequence) if final
+            authorized = (history.completed(self.session, self.start_sequence, self.step_limit) if final
                           else history.active_session() == self.session)
             if (history.generation != state_generation or not authorized
                     or not 0 <= ready - bracket[0] <= MAX_AGE):
@@ -307,6 +315,12 @@ class DecisionClock:
                     record["episode"].update(status="invalid_terminal_observation", task_success=None)
                 return skip("stale", "state expired during inference")
             if not self.decisions.episode.terminal and "action" in result:
+                if (self.post_success_steps is not None and self.confirmed_step is None
+                        and steps > 0 and record["episode"].get("success_confirmed")):
+                    self.confirmed_step = steps
+                    self.step_limit = min(CONTROL["horizon"], steps + self.post_success_steps)
+                    self.decisions.episode.metrics.step_limit = self.step_limit
+                    print(f"Success confirmed at step {steps}. Stop by step {self.step_limit}.", flush=True)
                 policy = self.decisions.preview
                 record["policy"] = dict(
                     execution_mode="inference_only", task=LAB_POLICY_IDS[policy.task],
@@ -316,6 +330,9 @@ class DecisionClock:
                     observation_valid=True, action_valid=True,
                     action=record.pop("action"),
                     action_ready_monotonic_ns=ready, sample_ns=bracket[0])
+                if self.step_limit < CONTROL["horizon"]:
+                    record["policy"]["stop_step"] = self.step_limit
+            record["episode"]["step_limit"] = self.step_limit
         elif (state.get("controller_status") == "disarmed" and preview.get("source") in ("native_sac", "bc")
                 and preview.get("execution_disabled") is True
                 and history.generation == state_generation and time.monotonic_ns() - bracket[0] <= MAX_AGE):
@@ -488,7 +505,9 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                                if first_decision is not None and now > first_decision else None)
     summary.update(decisions.episode.metrics.report())
     if task_stream:
-        summary.update(recovery.report(now))
+        summary.update(recovery.report(now), step_limit=clock.step_limit,
+                       post_success_steps=clock.post_success_steps,
+                       success_confirmed_step=clock.confirmed_step)
         summary["executed_steps"] = (history.progress[1] if history.progress and clock.session
                                      and history.session == clock.session[0]
                                      and history.progress[0] == clock.start_sequence else None)

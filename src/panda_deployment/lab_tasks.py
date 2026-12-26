@@ -68,6 +68,7 @@ class GoalStreak:
 class HorizonMetrics:
     """Score one valid post-action observation per step. Step zero is the reset state."""
     def __init__(self):
+        self.step_limit = CONTROL["horizon"]
         self.last = self.observed = self.successes = 0
         self.first = self.final = None
 
@@ -80,7 +81,7 @@ class HorizonMetrics:
             self.successes += 1
             if self.first is None:
                 self.first = step
-        if step == CONTROL["horizon"]:
+        if step == self.step_limit:
             self.final = bool(inside)
 
     def report(self):

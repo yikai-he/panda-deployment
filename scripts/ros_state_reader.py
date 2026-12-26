@@ -281,6 +281,7 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                                                 policy["action"],
                                                 execute_xyz=True, task=True,
                                                 resume_sequence=observed.get("pause_sequence"),
+                                                stop_step=policy.get("stop_step"),
                                                 pad_calibration_id=policy.get("pad_calibration_id"),
                                                 tcp_offset_ee_m=policy.get("tcp_offset_ee_m") if policy.get("task") in STREAM_POLICIES else None,
                                                 policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))
@@ -289,7 +290,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                         if record:
                             record("sent", dict(session_id=session, state_sequence=sequence,
                                                 request_id=request.request_id, task=policy.get("task"),
-                                                action=request.action, sample_ns=policy.get("sample_ns")))
+                                                action=request.action, sample_ns=policy.get("sample_ns"),
+                                                stop_step=request.stop_step))
                         last_sequence = sequence
         time.sleep(0.01)
     raise RuntimeError("no fresh SAC actions or terminal task result received within 10 s")

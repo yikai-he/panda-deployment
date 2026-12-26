@@ -96,12 +96,17 @@ def policy(ros, string):
                                   "--visualize", "--checkpoint", "experts/reach/best.pt",
                                   "--output", str(output)], env=env)
         setup = output / "setup.json"
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + 300
         while not setup.is_file():
             if time.monotonic() >= deadline:
                 raise RuntimeError("Policy setup timed out")
             if model.poll() is not None or ros.is_shutdown():
-                raise RuntimeError("Policy exited before setup")
+                raise RuntimeError(f"Policy exited before setup. Inspect {output}/frames.jsonl")
+            snap = reader.fresh_controller_snapshot(directory, "disarmed")
+            if (not snap or snap["session_id"] != initial["session_id"]
+                    or snap["controller_state"]["session_id"] != session
+                    or not idle(snap["controller_state"])):
+                raise RuntimeError("Robot session lost or no longer disarmed/Idle during setup")
             time.sleep(.1)
         data = json.loads(setup.read_text())
         if data.get("setup_valid") is not True or data["task"] != "reach":

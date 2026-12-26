@@ -13,6 +13,7 @@ from .perception.transforms import invert, transform_point
 SAMPLES = 30
 MIN_SPAN_NS = 2_000_000_000
 TIMEOUT_NS = 15_000_000_000
+REACH_INITIAL_NS = 120_000_000_000
 MAX_STD = np.array([.002, .002, .003])
 MAX_DRIFT = .002
 REPEAT_TOLERANCE = .005
@@ -95,6 +96,12 @@ class Initialization:
         self.after = -1
         print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
 
+    @property
+    def timeout_ns(self):
+        if self.episode.task == "reach" and self.phase == "initial":
+            return REACH_INITIAL_NS
+        return TIMEOUT_NS
+
     def guard(self, history, packet, now):
         with history.lock:
             status, grants = history.status, history.authorization
@@ -113,13 +120,13 @@ class Initialization:
                                      and sys.stdin.readline()):
                 self.phase = "initial"
                 self.after = now
-                self.deadline = now + TIMEOUT_NS
+                self.deadline = now + self.timeout_ns
                 print("Sampling initial placement", flush=True)
             return
         if self.deadline is None and packet is not None:
-            self.deadline = now + TIMEOUT_NS
+            self.deadline = now + self.timeout_ns
         if self.deadline is not None and now >= self.deadline:
-            raise TimeoutError(f"No stable aligned {self.phase} within 15 s")
+            raise TimeoutError(f"No stable aligned {self.phase} within {self.timeout_ns // 1_000_000_000} s")
 
     def sample(self, packet, row, generation, history, now):
         """Return True only for a matching, newly armed first decision."""
@@ -147,8 +154,8 @@ class Initialization:
                 if self.episode.task != "reach" or status != "disarmed" or history.authorization:
                     raise RuntimeError("Tracking or robot session changed after setup")
                 if self.phase == "ready":
-                    self.deadline = now + TIMEOUT_NS
                     self.phase = "rechecking"
+                    self.deadline = now + self.timeout_ns
                     print("Reach tracking resumed. Rechecking original placement.", flush=True)
                 self.samples.clear()
             if self.phase == "ready":

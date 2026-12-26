@@ -10,4 +10,4 @@
 
 待命时缺少新鲜、对齐的观测就会撤销就绪。仅在未授权、相机流和机器人状态会话未变时，Reach 跟踪恢复后会重新检查 30 个稳定样本，保留原始起点和目标。重新看到 REACH READY 后再执行 run。提前执行不会排队，恢复跟踪也不会自动启动。物体偏移超过 10 mm、Reader 或控制器会话变更时需重新初始化。
 
-Reader 启动等待 15 秒，policy 启动等待 180 秒，稳定采样窗口限时 15 秒。控制器授权后首步仍限时 10 秒，旧版独立发送命令不变。启动超时、状态异常或连接中断时不自动重试。检查控制器停稳回执、disarmed 和 Idle。两端结束后查看本轮 outputs/reach_real_*/episode.json 和 execution.jsonl，核对 evaluation_complete。已在运行的外部 Reader 保留，由 policy 启动的 Reader 随本轮退出。再次实验时若控制器保持运行且起点仍符合条件，只重复步骤 2、3。
+Reader 启动等待 15 秒，policy 进程启动和初始化总限时 300 秒。Reach 首次稳定采样限时 120 秒，每 5 秒打印进度和近期异常，跟踪恢复时复查仍限时 15 秒。控制器授权后首步仍限时 10 秒，旧版独立发送命令不变。启动超时、状态异常或连接中断时不自动重试。检查控制器停稳回执、disarmed 和 Idle。两端结束后查看本轮 outputs/reach_real_*/episode.json 和 execution.jsonl，核对 evaluation_complete。已在运行的外部 Reader 保留，由 policy 启动的 Reader 随本轮退出。再次实验时若控制器保持运行且起点仍符合条件，只重复步骤 2、3。

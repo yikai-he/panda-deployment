@@ -217,3 +217,25 @@ def test_reach_recovery_never_carries_over_authorization_or_session(tmp_path, ch
     with pytest.raises(RuntimeError, match="changed|Authorization"):
         s.tick(epoch=int(change == "stream"), status="armed" if change in ("armed", "early_grant") else "disarmed")
     assert not s.calls
+
+
+def test_reach_initial_window_can_recover_after_15_seconds(tmp_path):
+    s = Scene(tmp_path, "reach")
+    s.tick()
+    for _ in range(130):
+        s.n += 1
+        assert s.clock.tick(None, s.history, s.n * 125000000)["scheduler"] == "initializing"
+    assert not (tmp_path / "setup.json").exists()
+    s.hold()
+    assert s.setup.phase == "ready"
+    assert not s.calls
+
+
+def test_reach_setup_remains_bounded_and_blocks_early_grant(tmp_path):
+    s = Scene(tmp_path, "reach")
+    s.tick()
+    with pytest.raises(TimeoutError, match="120 s"):
+        s.clock.tick(None, s.history, 121_000_000_000)
+    with pytest.raises(RuntimeError, match="Authorization"):
+        s.tick(status="armed")
+    assert not s.calls

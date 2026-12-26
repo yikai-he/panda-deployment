@@ -318,7 +318,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
     pipeline_ready = Event()
     latest = Latest(decisions.builder.targets)
     history = StateHistory(decisions.pads)
-    from .lab_initialization import Initialization, TIMEOUT_NS
+    from .lab_initialization import Initialization, SAMPLES
     setup = Initialization(decisions, output) if task_stream or setup_only else None
     clock = DecisionClock(decisions, task_stream=task_stream, setup=setup)
     timings = defaultdict(list)
@@ -366,6 +366,9 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                 from .lab_view import start_view
                 viewer = start_view(decisions)
             due = started = time.monotonic_ns()
+            report_at = started + 5_000_000_000
+            setup_issues = Counter()
+            longest = 0
             last_decision = first_decision = None
             paused = False
             while True:
@@ -378,7 +381,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                 packet = latest.read()
                 now = time.monotonic_ns()
                 if setup and setup.deadline is None and pipeline_ready.is_set():
-                    setup.deadline = now + TIMEOUT_NS
+                    setup.deadline = now + setup.timeout_ns
                 missed = max(0, (now - due) // PERIOD)
                 summary["missed_ticks"] += missed
                 due += (missed + 1) * PERIOD
@@ -389,6 +392,19 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                     decisions.reset_history()
                 record = clock.tick(packet, history, now)
                 counts[record["scheduler"]] += 1
+                if setup and setup.phase in ("initial", "rechecking") and pipeline_ready.is_set():
+                    longest = max(longest, len(setup.samples))
+                    issue = record.get("observation_error")
+                    if issue:
+                        setup_issues[str(issue)] += 1
+                    elif len(setup.samples) == SAMPLES:
+                        setup_issues["window failed stability checks"] += 1
+                    if now >= report_at:
+                        print(f"REACH SETUP {setup.phase}" if decisions.episode.task == "reach" else "SETUP",
+                              f"samples={len(setup.samples)}/{SAMPLES} best={longest}",
+                              "recent issues", setup_issues.most_common(3), flush=True)
+                        setup_issues.clear()
+                        report_at = now + 5_000_000_000
                 if "observation" in record:
                     if first_decision is None:
                         first_decision = now

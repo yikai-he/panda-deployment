@@ -124,3 +124,23 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed):
     grant.assert_not_called()
     assert now[0] == 600
     assert ros.Publisher.return_value.publish.call_count == 2
+
+
+def test_changed_session_while_collecting_never_creates_sender(monkeypatch, tmp_path):
+    monkeypatch.setattr(session, "ROOT", tmp_path)
+    monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("REACH_POLICY_PYTHON", "/example/python")
+    (tmp_path / session.STATE_FILE).touch()
+    monkeypatch.setattr(session.reader, "read_snapshot", lambda d: {"reader_status": "receiving"})
+    initial = dict(session_id="reader", controller_state=state())
+    changed = dict(session_id="reader", controller_state=dict(state(), session_id="replacement"))
+    monkeypatch.setattr(session.reader, "fresh_controller_snapshot", Mock(side_effect=[initial, changed]))
+    child = Mock()
+    child.poll.return_value = None
+    monkeypatch.setattr(session.subprocess, "Popen", Mock(return_value=child))
+    ros = Mock()
+    ros.is_shutdown.return_value = False
+    with pytest.raises(RuntimeError, match="Robot session lost"):
+        session.policy(ros, str)
+    ros.Publisher.assert_not_called()
+    child.send_signal.assert_called_once()

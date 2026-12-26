@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, SITE_LIMIT_TASKS, load_task, task_path
+from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, SITE_LIMIT_TASKS, load_task, task_path, session_grip
 from panda_deployment.lab_site import site_environment, read, check_geometry, validate_camera
 
 CONFIG = ROOT / "configs"
@@ -106,6 +106,8 @@ def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
         if "hammer" in tasks:
             check("nail_axis", lambda: nail_axis(read(CONFIG / "lab_perception.yaml")))
     for task in tasks:
+        if task in DYNAMIC_TASKS:
+            check(task + ".gripper", session_grip, task)
         if role != "controller":
             check(task + ".assets", assets, task)
             check(task + ".episode", lambda: check_episode(LOCAL, task))

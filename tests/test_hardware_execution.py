@@ -163,6 +163,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     feedback.update(gOBJ=1)
         ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         if s.sequence == 2:
+            if case in ("pause", "button", "hammer", "window_close", "push_cuboid"):
+                assert s.start_policy == adapter.policy_task
             steps = 200 if case == "two" else 2
             grants.append(f"{clock.ns} {steps} 20 5".encode())
         if case == "cancel_wait" and waiting_samples:

@@ -118,6 +118,7 @@ class RobotState:
     task_steps: Optional[int] = None
     task_start_sequence: Optional[int] = None
     pause_sequence: Optional[int] = None
+    start_policy: Optional[str] = None
 
     @classmethod
     def from_payload(cls, payload):
@@ -130,6 +131,10 @@ class RobotState:
 
     def __post_init__(self):
         check_header(self.session_id, self.sequence, self.timestamp_ns, self.frame_id)
+        if self.start_policy is not None and (
+                self.start_policy not in LAB_POLICY_IDS.values() or self.controller_status != "disarmed"
+                or not self.valid or self.fault_reason is not None):
+            raise ValueError("invalid Lab-v3 gripper start state")
         if self.pause_sequence is not None:
             positive_int(self.pause_sequence, "pause_sequence")
             if (self.controller_status != "moving" or self.task_steps is None or not self.valid
@@ -312,6 +317,8 @@ def encode(message):
         del payload["detail"]
     if kind == "motion_result" and payload["gripper_status"] is None:
         del payload["gripper_status"], payload["gripper_gpo"]
+    if kind == "robot_state" and payload["start_policy"] is None:
+        del payload["start_policy"]
     if kind == "robot_state" and payload["pause_sequence"] is None:
         del payload["pause_sequence"]
     if kind == "robot_state" and payload["task_steps"] is None:

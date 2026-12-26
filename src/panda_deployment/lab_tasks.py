@@ -77,6 +77,22 @@ def mode(task):
     return "policy_controlled" if task in DYNAMIC_TASKS else "fixed_closed"
 
 
+def session_grip(task):
+    """Operating bytes are distinct from the validated hardware ceilings."""
+    if task == "reach":
+        return 255, 5  # fixed closed, never actuated by the policy
+    if task not in DYNAMIC_TASKS:
+        raise ValueError("No expert session for this task")
+    values = []
+    for name in ("speed", "force"):
+        value = DYNAMIC_TOOL.get("robotiq_" + name)
+        limit = DYNAMIC_TOOL.get("robotiq_max_" + name)
+        if type(value) is not int or type(limit) is not int or not 0 <= value <= limit <= 255:
+            raise ValueError(f"Missing or invalid built-in Robotiq {name} and limit for {task}")
+        values.append(value)
+    return tuple(values)
+
+
 def home_tcp(task):
     return [.435, -.038, .08875 if mode(task) == "policy_controlled" else CLOSED_Z]
 

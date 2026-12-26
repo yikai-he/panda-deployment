@@ -84,3 +84,18 @@ def test_closed_status_is_read_only(monkeypatch, capsys):
     assert init.run(ros, NS, NS, False) == 0
     assert "ready_closed" in capsys.readouterr().out
     ros.Publisher.assert_not_called()
+
+
+@pytest.mark.parametrize("task", ["reach", "button", "window_close", "push_cuboid", "hammer"])
+def test_endpoint_preflight_never_commands_gripper(monkeypatch, task):
+    opened = dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=0, gPO=3)
+    closed = dict(opened, gPR=255, gPO=255)
+    monkeypatch.setattr("panda_deployment.gripper._closed_gpo", None)
+    for feedback in (opened, closed, dict(opened, gGTO=0), dict(opened, gOBJ=2), {}):
+        ros = driver(monkeypatch, [feedback])
+        if feedback == (closed if task == "reach" else opened):
+            assert init.run(ros, NS, NS, False, task) == 0
+        else:
+            with pytest.raises(RuntimeError, match="No command sent"):
+                init.run(ros, NS, NS, False, task)
+        ros.Publisher.assert_not_called()

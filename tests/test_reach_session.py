@@ -11,7 +11,7 @@ SENDER = "/reach_policy_123"
 
 
 def state():
-    return dict(valid=True, session_id="controller", controller_status="disarmed", fault_reason=None,
+    return dict(start_policy=session.LAB_POLICY_IDS["reach"], valid=True, session_id="controller", controller_status="disarmed", fault_reason=None,
                 measurement=dict(valid=True, robot_mode="Idle", gripper_width_m=0.))
 
 
@@ -65,7 +65,9 @@ def test_refuse_start(reason):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed):
+@pytest.mark.parametrize("task", ["reach", *session.DYNAMIC_TASKS])
+def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
+    configure_grip(monkeypatch)
     monkeypatch.setattr(session, "ROOT", tmp_path)
     monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("REACH_POLICY_PYTHON", "/example/python")
@@ -73,7 +75,10 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed):
     monkeypatch.setattr(session.reader, "read_snapshot", lambda d: {"reader_status": "receiving"})
     monkeypatch.setattr(session, "graph", lambda ros: ([], [], []))
     snap = dict(session_id="reader", controller_state=state())
-    armed = dict(session_id="reader", controller_state=dict(state(), controller_status="armed"))
+    snap["controller_state"].update(start_policy=session.LAB_POLICY_IDS[task])
+    if task != "reach":
+        snap["controller_state"]["measurement"]["gripper_width_m"] = .08
+    armed = dict(session_id="reader", controller_state=dict(snap["controller_state"], controller_status="armed"))
     if changed:
         armed["controller_state"]["session_id"] = "other"
     # Fast-forward ten minutes while continuing to receive fresh observations.
@@ -100,10 +105,11 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed):
     ros.Publisher.return_value.get_num_connections.return_value = 1
     ros.Subscriber.return_value.get_num_connections.return_value = 1
     def launch(cmd, **kwargs):
-        assert cmd[3:5] == ["policy", "--task"]
+        assert cmd[3:6] == ["policy", "--task", task]
+        assert f"experts/{task}/best.pt" in cmd
         output = session.Path(cmd[-1])
         output.mkdir(parents=True)
-        (output / "setup.json").write_text('{"setup_valid":true,"task":"reach"}')
+        (output / "setup.json").write_text(json.dumps(dict(setup_valid=True, task=task)))
         (output / "frames.jsonl").touch()
         child = Mock()
         child.poll.return_value = None
@@ -116,14 +122,15 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed):
     monkeypatch.setattr(session.reader, "send_task_actions", send)
     if changed:
         with pytest.raises(RuntimeError, match="session changed"):
-            session.policy(ros, str)
+            session.policy(ros, str, task)
         send.assert_not_called()
     else:
-        session.policy(ros, str)
+        session.policy(ros, str, task)
         send.assert_called_once()
     grant.assert_not_called()
     assert now[0] == 600
     assert ros.Publisher.return_value.publish.call_count == 2
+    assert ros.Publisher.call_args[0][0] == session.ready_topic(task)
 
 
 def test_changed_session_while_collecting_never_creates_sender(monkeypatch, tmp_path):
@@ -144,3 +151,47 @@ def test_changed_session_while_collecting_never_creates_sender(monkeypatch, tmp_
         session.policy(ros, str)
     ros.Publisher.assert_not_called()
     child.send_signal.assert_called_once()
+
+
+def configure_grip(monkeypatch):
+    from panda_deployment import lab_tasks
+    monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", dict(
+        robotiq_speed=20, robotiq_force=5, robotiq_max_speed=30, robotiq_max_force=10))
+
+
+@pytest.mark.parametrize("task", session.DYNAMIC_TASKS)
+def test_dynamic_run_requires_same_task_and_open_feedback(task, monkeypatch):
+    configure_grip(monkeypatch)
+    topic = session.ready_topic(task)
+    sender = f"/{task}_policy_123"
+    g = graph()
+    g[0][:2] = [(topic, [sender]), (session.ACTION_PREVIEW_TOPIC, [sender])]
+    monkeypatch.setattr(session, "graph", lambda ros: g)
+    call = Mock()
+    monkeypatch.setattr(session.subprocess, "run", call)
+    s = state()
+    s["measurement"]["gripper_width_m"] = .08
+    for other in (None, *session.DYNAMIC_TASKS):
+        if other != task:
+            s["start_policy"] = session.LAB_POLICY_IDS.get(other)
+            with pytest.raises(RuntimeError):
+                session.check_start(g, s, sender, "controller", 0., task)
+    s.update(start_policy=session.LAB_POLICY_IDS[task], timestamp_ns=session.time.time_ns())
+    ros = Mock()
+    ros.wait_for_message.side_effect = [
+        SimpleNamespace(data="controller", _connection_header={"callerid": sender}),
+        SimpleNamespace(data=json.dumps({"payload": s}))]
+    session.run(ros, str, task)
+    call.assert_called_once()
+    assert call.call_args[0][0][-4:] == ["--authorize-task", "200", "20", "5"]
+
+
+def test_missing_or_excessive_gripper_settings(monkeypatch):
+    from panda_deployment import lab_tasks
+    monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", {})
+    with pytest.raises(ValueError):
+        session.run(Mock(), str, "button")
+    configure_grip(monkeypatch)
+    lab_tasks.DYNAMIC_TOOL["robotiq_force"] = 11
+    with pytest.raises(ValueError):
+        session.run(Mock(), str, "button")

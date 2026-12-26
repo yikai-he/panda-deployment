@@ -1,4 +1,4 @@
-"""One Reach session. Only an explicit local run command can arm the controller."""
+"""One Lab-v3 expert session. Only an explicit local run command can arm the controller."""
 from itertools import chain
 import json
 import os
@@ -15,25 +15,37 @@ from scripts import ros_state_reader as reader
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC
 from panda_deployment.experiment_log import log_execution, print_summary
 from panda_deployment.robot_state import STATE_FILE
+from panda_deployment.lab_tasks import CONTROL, DYNAMIC_TASKS, LAB_POLICY_IDS, session_grip
 
-READY = "/panda_hardware/reach_ready"
+
+def ready_topic(task):
+    return f"/panda_hardware/{task}_ready"
+
+
+def command(task):
+    return "./scripts/reach" if task == "reach" else f"./scripts/lab {task}"
+
+
+READY = ready_topic("reach")
 CONTROLLER = "/panda_hardware_controller"
-STEPS = 200
+STEPS = CONTROL["horizon"]
 
 
-def idle(state):
+def idle(state, task="reach"):
     m = state["measurement"]
     return (state["controller_status"] == "disarmed" and state["valid"] and not state["fault_reason"]
-            and m["valid"] and m["robot_mode"] == "Idle" and m["gripper_width_m"] == 0.)
+            and m["valid"] and m["robot_mode"] == "Idle"
+            and state.get("start_policy") == LAB_POLICY_IDS[task]
+            and m["gripper_width_m"] == (0. if task == "reach" else .08))
 
 
-def check_start(graph, state, sender, session, age):
+def check_start(graph, state, sender, session, age, task="reach"):
     pubs, subs = map(dict, graph[:2])
-    if (not sender or not sender.startswith("/reach_policy_") or pubs.get(READY) != [sender]
+    if (not sender or not sender.startswith(f"/{task}_policy_") or pubs.get(ready_topic(task)) != [sender]
             or pubs.get(ACTION_PREVIEW_TOPIC) != [sender] or subs.get(ACTION_PREVIEW_TOPIC) != [CONTROLLER]
             or pubs.get(HARDWARE_STATE_TOPIC) != [CONTROLLER]):
-        raise RuntimeError("Expected one Reach sender and one controller")
-    if not idle(state) or session != state["session_id"] or not 0 <= age <= .1:
+        raise RuntimeError(f"Expected one {task} sender and one controller")
+    if not idle(state, task) or session != state["session_id"] or not 0 <= age <= .1:
         raise RuntimeError("Expected fresh disarmed/Idle state from the current session")
 
 
@@ -44,18 +56,20 @@ def graph(ros):
     return result
 
 
-def run(ros, string):
+def run(ros, string, task="reach"):
+    speed, force = session_grip(task)
+    topic = ready_topic(task)
     # No queued start: refuse immediately if the live sender has not registered.
-    if not dict(graph(ros)[0]).get(READY):
-        raise RuntimeError("Wait for REACH READY on the GPU")
-    msg = ros.wait_for_message(READY, string, timeout=2.)
+    if not dict(graph(ros)[0]).get(topic):
+        raise RuntimeError(f"Wait for {task.upper()} READY on the GPU")
+    msg = ros.wait_for_message(topic, string, timeout=2.)
     sender = msg._connection_header.get("callerid")
     wire = ros.wait_for_message(HARDWARE_STATE_TOPIC, string, timeout=2.)
     state = json.loads(wire.data)["payload"]
-    check_start(graph(ros), state, sender, msg.data, (time.time_ns()-state["timestamp_ns"])/1e9)
-    print("Starting one 200-step Reach episode. Software stop: ./scripts/reach stop", flush=True)
+    check_start(graph(ros), state, sender, msg.data, (time.time_ns()-state["timestamp_ns"])/1e9, task)
+    print(f"Starting one {STEPS}-step {task} episode. Software stop: {command(task)} stop", flush=True)
     subprocess.run([sys.executable, "-B", "scripts/panda_hardware_controller.py",
-                    "xyz-access", "--authorize-task", str(STEPS), "255", "5"], check=True)
+                    "xyz-access", "--authorize-task", str(STEPS), str(speed), str(force)], check=True)
 
 
 def stop_child(proc):
@@ -68,9 +82,12 @@ def stop_child(proc):
             proc.wait(timeout=5)
 
 
-def policy(ros, string):
+def policy(ros, string, task="reach"):
+    session_grip(task)
+    endpoint = "closed" if task == "reach" else "open"
+    label = task.upper()
     directory = Path(os.environ["ROS_STATE_DIR"])
-    output = ROOT / "outputs" / ("reach_real_" + uuid.uuid4().hex)
+    output = ROOT / "outputs" / (task + "_real_" + uuid.uuid4().hex)
     owned = model = None
     result = {}
     try:
@@ -83,19 +100,19 @@ def policy(ros, string):
                 raise RuntimeError("Reader startup failed, check existing Reader")
             if (directory / STATE_FILE).exists():
                 initial = reader.fresh_controller_snapshot(directory, "disarmed")
-                if initial and idle(initial["controller_state"]):
+                if initial and idle(initial["controller_state"], task):
                     break
             if time.monotonic() > deadline or ros.is_shutdown():
-                raise RuntimeError("No fresh disarmed/Idle state with closed gripper")
+                raise RuntimeError(f"No fresh disarmed/Idle {task} controller with confirmed {endpoint} gripper")
             time.sleep(.05)
         session = initial["controller_state"]["session_id"]
-        print("Reach output", output, flush=True)
+        print(f"{label} output", output, flush=True)
         env = os.environ.copy()
         env["PANDA_PARENT_SUMMARY"] = "1"
         env.pop("PYTHONPATH", None)
         model = subprocess.Popen([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/lab_task.py", "policy",
-                                  "--task", "reach", "--inference-only",
-                                  "--visualize", "--checkpoint", "experts/reach/best.pt",
+                                  "--task", task, "--inference-only",
+                                  "--visualize", "--checkpoint", f"experts/{task}/best.pt",
                                   "--output", str(output)], env=env)
         setup = output / "setup.json"
         deadline = time.monotonic() + 300
@@ -107,12 +124,12 @@ def policy(ros, string):
             snap = reader.fresh_controller_snapshot(directory, "disarmed")
             if (not snap or snap["session_id"] != initial["session_id"]
                     or snap["controller_state"]["session_id"] != session
-                    or not idle(snap["controller_state"])):
+                    or not idle(snap["controller_state"], task)):
                 raise RuntimeError("Robot session lost or no longer disarmed/Idle during setup")
             time.sleep(.1)
         data = json.loads(setup.read_text())
-        if data.get("setup_valid") is not True or data["task"] != "reach":
-            raise RuntimeError("Invalid Reach setup")
+        if data.get("setup_valid") is not True or data["task"] != task:
+            raise RuntimeError(f"Invalid {task} setup")
         if dict(graph(ros)[0]).get(ACTION_PREVIEW_TOPIC):
             raise RuntimeError("Another action sender is running")
 
@@ -141,7 +158,7 @@ def policy(ros, string):
                         raise RuntimeError("Controller session changed")
                     if ready is not None and state["controller_status"] == "armed":
                         return snap, rows
-                    if not idle(state):
+                    if not idle(state, task):
                         raise RuntimeError("Unexpected state before start")
                     decision = next(rows)
                     if decision:
@@ -155,12 +172,12 @@ def policy(ros, string):
                         if ready is not None:
                             ready.unregister()
                             ready = None
-                            print("Reach paused. Waiting for fresh aligned tracking.", flush=True)
+                            print(f"{label} paused. Waiting for fresh aligned tracking.", flush=True)
                     else:
                         if ready is None:
-                            ready = ros.Publisher(READY, string, queue_size=1)
-                            print("REACH READY. Check", output / "setup.png",
-                                  "then on Opti: ./scripts/reach run", flush=True)
+                            ready = ros.Publisher(ready_topic(task), string, queue_size=1)
+                            print(f"{label} READY. Check", output / "setup.png",
+                                  f"then on Opti: {command(task)} run", flush=True)
                         ready.publish(session)
                     time.sleep(.02)
                 raise RuntimeError("ROS shut down before start")
@@ -188,9 +205,12 @@ def policy(ros, string):
 if __name__ == "__main__":
     import rospy
     from std_msgs.msg import String
-    mode, = sys.argv[1:]
-    rospy.init_node("reach_" + mode, anonymous=True, disable_rostime=True, disable_signals=True)
+    mode, *tasks = sys.argv[1:]
+    task = tasks[0] if tasks else "reach"
+    if len(tasks) > 1 or task not in ("reach", *DYNAMIC_TASKS):
+        raise SystemExit("Unknown expert task")
+    rospy.init_node(task + "_" + mode, anonymous=True, disable_rostime=True, disable_signals=True)
     try:
-        {"policy": policy, "run": run}[mode](rospy, String)
+        {"policy": policy, "run": run}[mode](rospy, String, task)
     finally:
-        rospy.signal_shutdown("Reach session ended")
+        rospy.signal_shutdown(f"{task} session ended")

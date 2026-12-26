@@ -46,7 +46,7 @@ from panda_deployment.gripper import (
     RegistrationGrip, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
-    gripper_move, lab_closed, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
+    gripper_move, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
 )
 from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
@@ -800,6 +800,11 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             if task_settings is not None and controller.status not in ("armed", "moving"):
                 task_settings = None
             state = controller.state()
+            if (windowed and state.valid and state.controller_status == "disarmed"
+                    and state.fault_reason is None and state.measurement.robot_mode == "Idle"):
+                endpoint = lab_open if dynamic_gripper else lab_closed
+                if endpoint(controller.gripper_sample, time.monotonic_ns()):
+                    state = replace(state, start_policy=policy_task)
             # This measurement precedes any command handled below. Keep the final count
             # visible on fresh disarmed samples after a confirmed stop.
             if windowed and accepted_steps is not None:

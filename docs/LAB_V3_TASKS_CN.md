@@ -2,6 +2,32 @@
 
 首次准备现场文件请先看[七任务离线标定和现场预检](LAB_SETUP_CN.md)。
 
+## 五个 Expert 共用的启动入口
+
+两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。切换任务不会自动复位、转腕、松爪或重新激活夹爪。
+
+| 任务名 | 开始时 | 回合内 | 额外准备 |
+| --- | --- | --- | --- |
+| `reach` | 闭合 | 固定闭合 | 40 mm 方块 |
+| `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向 200 mm 的目标 |
+| `button` | 张开 | 策略控制 | 按钮处于释放状态 |
+| `window_close` | 张开 | 策略控制 | 标定关窗位置与开窗方向，初始打开 |
+| `hammer` | 张开 | 策略控制 | 钉盘零位与轴向、专用 −45° Home 和往返路线 |
+
+**首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
+
+现场条件和参数均核实后，用同一任务名完成三步。以下以 Button 为例。
+
+1. Opti 运行 `./scripts/lab button controller --confirm-fci-and-collision-settings`。
+2. 4090 运行 `./scripts/lab button policy`，核对本轮 setup.png，等待 BUTTON READY。录像可前置 `PANDA_VIDEO=overlay` 或 `PANDA_VIDEO=raw`。
+3. Opti 另一终端运行 `./scripts/lab button run`，启动一个 200 步回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
+
+控制器启动前自动只读检查夹爪，单独查看用 `./scripts/lab button gripper`。准备和启动时检查任务标识及当前反馈，运动前控制器再次检查实际端点、起点和联锁。若状态不符，先检查负载、接触、手指周围净空和夹爪驱动。仅当已复位且无负载时，才在 Opti 的 ROS 环境显式使用 `/usr/bin/python3 -B scripts/panda_gripper_init.py --activate`。激活会全行程开合。激活后显示 ready_open 仍可能是 gGTO=0，动态任务要求已确认张开指令的反馈 gGTO=1、gOBJ=3、gPR=0、gPO≤3。
+
+每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
+
+## 离线核对
+
 两台电脑使用同一份任务名和训练契约。在仓库根目录运行以下命令即可离线检查，无需启动 ROS、机械臂、相机、夹爪。已有策略文件的任务会运行离线推理。
 
 ```bash
@@ -215,7 +241,7 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 ### 现场参数与离线核对
 
 1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
-2. 在 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL` 中集中维护实测开度表、独立 TCP 工作区和 Robotiq 速度及力上限。缺少这些值时动态任务禁止启动。窗户的关闭位置与开窗方向由 `WINDOW_FIXTURE` 提供。
+2. 在 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL` 中集中维护实测开度表、独立 TCP 工作区和 Robotiq 速度及力上限 `robotiq_max_speed`、`robotiq_max_force`。三步入口另需在同一表内填入现场选定的运行字节 `robotiq_speed`、`robotiq_force`，均不得超过对应上限。缺少这些值时动态任务禁止启动。窗户的关闭位置与开窗方向由 `WINDOW_FIXTURE` 提供。
 3. 在多个开度分别测量两指垫中心。将两点的中点减去 EE 位置，再乘 EE 旋转矩阵的转置，得到 EE 系偏移。按开度升序把每组 [width, dx, dy, dz] 写入 pad_offsets_by_width_m，单位为米。两端共用内置标定表。至少两行，覆盖 0 到 0.080 m。运行时开度沿用原有 gPO 线性估计，观测按训练约定除以 0.085 m。现场应对照实际指距核验该估计。
 4. 实测 TCP 和动作目标使用当前反馈开度进行插值。检查工作空间时额外覆盖整张表的所有开度节点，防止开合过程中 TCP 离开批准范围。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 

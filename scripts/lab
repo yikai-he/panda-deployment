@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -eo pipefail
+PROJECT=$(cd -P -- "$(dirname "$(realpath "$0")")/.." && pwd)
+cd "$PROJECT"
+usage() {
+    echo 'Usage: ./scripts/lab TASK COMMAND'
+    echo 'TASK: reach | push_cuboid | button | window_close | hammer'
+    echo 'Opti: gripper | controller --confirm-fci-and-collision-settings | run | stop'
+    echo 'GPU:  check | policy (metaworld)'
+}
+case "$1" in
+    --help|-h) usage; exit 0 ;;
+    reach|push_cuboid|button|window_close|hammer) task=$1; shift ;;
+    *) usage >&2; exit 2 ;;
+esac
+# Stop must not depend on ROS setup, site configuration or camera availability.
+if [[ $# == 1 && $1 == stop ]]; then
+    exec /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --stop
+fi
+mode=$1
+if [[ $mode == controller || $mode == run || $mode == gripper ]]; then
+    if [[ -f configs/local/opti.env ]]; then
+        source configs/local/opti.env
+    fi
+    export ROS_MASTER_URI="${ROS_MASTER_URI:?Set ROS_MASTER_URI on Opti}"
+    export ROS_IP="${ROS_IP:?Set ROS_IP on Opti}"
+    source /opt/ros/noetic/setup.bash
+    unset ROS_HOSTNAME ROS_IPV6
+fi
+case "$*" in
+  'controller --confirm-fci-and-collision-settings'|gripper)
+    source "$HOME/yxt/catkin_ws/devel/setup.bash"
+    export ROS_PACKAGE_PATH="$PROJECT:$ROS_PACKAGE_PATH"
+    /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task"
+    if [[ $mode == gripper ]]; then exit 0; fi
+    : "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti first}"
+    export PANDA_ROBOT_ADDRESS
+    exec ./scripts/panda_controller --task "$task" --start --confirm-fci-and-collision-settings ;;
+  check)
+    exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;
+  policy)
+    source scripts/lab_startup_common.sh
+    load_lab_config
+    [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
+    prepare_state_directory create
+    export ROS_MASTER_URI ROS_IP ROS_STATE_DIR
+    export REACH_POLICY_PYTHON="$(command -v python3)"
+    unset ROS_HOSTNAME ROS_IPV6
+    exec /usr/bin/env -u PYTHONPATH /bin/bash -ec '
+      setup_file=$1; task=$2; set --; source "$setup_file"
+      exec /usr/bin/python3 -B scripts/reach_session.py policy "$task"
+    ' lab "$ROS_SETUP" "$task" ;;
+  run)
+    exec /usr/bin/python3 -B scripts/reach_session.py run "$task" ;;
+  --help|-h) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

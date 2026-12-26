@@ -9,6 +9,7 @@ from collections import deque
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import panda_hardware_controller as hc
+from panda_deployment.lab_tasks import TASKS, DYNAMIC_TASKS
 
 
 def inspect(sample):
@@ -36,7 +37,7 @@ def inspect(sample):
     return "invalid"
 
 
-def run(ros, input_type, output_type, activate):
+def run(ros, input_type, output_type, activate, task=None):
     hc.check_gripper_topics(ros)
     samples = deque(maxlen=32)
     sub = ros.Subscriber(hc.ROBOTIQ_INPUT, input_type,
@@ -60,6 +61,14 @@ def run(ros, input_type, output_type, activate):
                 print(json.dumps(dict(status=status, raw_hex=f"0x{r['gFLT']:02X}",
                                       high=r["gFLT"] >> 4, low=r["gFLT"] & 15, **r)), flush=True)
                 last = r
+            if task is not None:
+                dynamic = task in DYNAMIC_TASKS
+                check = hc.lab_open if dynamic else hc.lab_closed
+                if check(sample, time.monotonic_ns()):
+                    return 0
+                expected = "open (gPR=0, gPO<=3)" if dynamic else "closed (gPR=255)"
+                raise RuntimeError(f"{task} requires a confirmed {expected} endpoint with "
+                                   f"gGTO=1 and gOBJ=3. Observed {status}. No command sent.")
             if status == "ready_open" or (not activate and status == "ready_closed"):
                 return 0
             if not activate:
@@ -95,7 +104,9 @@ def run(ros, input_type, output_type, activate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--activate", action="store_true", help="从无故障复位状态激活，夹爪会全行程开合")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--task", choices=TASKS, help="Read-only check of the required starting endpoint")
+    mode.add_argument("--activate", action="store_true", help="从无故障复位状态激活，夹爪会全行程开合")
     args = parser.parse_args()
     try:
         hc.load_gripper_profile()
@@ -107,7 +118,7 @@ def main():
                 "激活会全行程开合。确认无负载、手指与物体已清场，输入 activate 确认 ") != "activate"):
             return 2
         rospy.init_node("panda_gripper_init", anonymous=True, disable_rostime=True)
-        return run(rospy, Input, Output, args.activate)
+        return run(rospy, Input, Output, args.activate, args.task)
     except KeyboardInterrupt:
         return 130
     except Exception as exc:

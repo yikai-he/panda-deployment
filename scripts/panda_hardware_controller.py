@@ -867,7 +867,7 @@ def main(argv=None):
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz", "action-task"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
-    serve.add_argument("--lab-task", default="", help="Lab-v3 object task")
+    serve.add_argument("--lab-task", default="", help="Lab-v3 task, or reach for built-in state-only limits")
     serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
     serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="continuous task decision limit (4–20 Hz)")
     serve.add_argument("--reset-config", help="opt in to a locally authorized episode reset route JSON")
@@ -971,7 +971,19 @@ def main(argv=None):
         if args.mode == "serve":
             if args.reset_config and not execute_xyz:
                 raise ValueError("reset configuration requires action-xyz or action-task ROS mode")
-            if args.lab_task:
+            if args.ros_mode == "state-only" and args.lab_task == "reach":
+                if args.limits is not None:
+                    raise ValueError("Built-in Reach state-only cannot override --limits")
+                limits = Limits.lab_reach()
+                validate_lab_start(limits)
+                if args.action_preview_config:
+                    preview_adapter = load_preview_adapter(Path(args.action_preview_config), state_only=True)
+                    if (preview_adapter.policy_task != LAB_REACH_TASK
+                            or tuple(preview_adapter.tcp_offset_in_ee) != limits.tcp_offset_ee_m):
+                        raise ValueError("Built-in Reach preview requires matching Reach task and TCP offset")
+                    if args.robotiq_feedback != "true":
+                        raise ValueError("Built-in Reach preview requires Robotiq feedback")
+            elif args.lab_task:
                 if not execute_task or args.action_preview_config or args.reset_config:
                     raise ValueError("Object tasks require action-task without reset or preview overrides")
                 preview_adapter, limits = load_lab_controller(args.lab_task, args.limits)
@@ -993,8 +1005,8 @@ def main(argv=None):
                     raise ValueError("lab-v3 action-task uses fixed limits and independent reset")
                 if limits is None:
                     limits = Limits.lab_reach()
-            elif args.limits is None:
-                parser.error("--limits is required outside lab-v3 action-task")
+            elif limits is None and args.limits is None:
+                parser.error("Provide --limits or select built-in Lab-v3 Reach with --lab-task reach")
             if (preview_adapter is not None and preview_adapter.policy_task in MEASURED_POLICIES
                     and args.policy_hz != preview_adapter.control.policy_hz):
                 raise ValueError(f"Policy requires --policy-hz {preview_adapter.control.policy_hz}")

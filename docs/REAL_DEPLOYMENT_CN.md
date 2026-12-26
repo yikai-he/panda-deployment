@@ -19,7 +19,7 @@
 
 | 主机 | 现场文件 | 用途 |
 |---|---|---|
-| OptiPlex | `configs/local/ma20_review/limits.review.json` | 下方只读状态发布示例使用。Lab-v3 Reach、运动测试和 Cartesian Home 使用内置运动配置，其余六任务需独立限位，无需此文件 |
+| OptiPlex | `builtin://lab-v3/reach` | Reach 状态发布、默认只读预览和正式控制共用内置限位，不需要本地限位文件。其余六任务预览仍需现场限位 |
 | OptiPlex | [运动参数模板](../configs/panda_cartesian_move.example.json) | 新机器按现场核定值另建私有文件。参见 [Franky 因子与独立速度监督](CONTROLLER_CONFIGURATION_CN.md#franky-规划因子)。完整任务单独核对工作区、动力学、速度监督、碰撞设置和超时 |
 | 4090 | [lab.env 模板](../configs/lab.env.example) → `configs/local/lab.env` | Reader 的 ROS 网络、状态话题和私有 IPC 目录 |
 | 4090 | `configs/local/` 下的 camera.yaml、calibration.yaml、foundationpose.yaml、episodes/ 和 tasks/ | [L515、外参、模型路径、TCP 与目标](LAB_SETUP_CN.md) |
@@ -98,24 +98,26 @@ mkdir -p configs/local
 
 ## 3. 状态发布与启动检查
 
-控制器终端沿用第 2 节环境。FCI 只能由一个客户端占用。先退出旧 MA 节点、echo、独立 Home 及其他控制器。以下 limits 路径要求现场已有该文件。
+控制器终端沿用第 2 节环境。FCI 只能由一个客户端占用。先退出旧 MA 节点、echo、独立 Home 及其他控制器。下方命令使用 Reach 内置限位。
 
 ```bash
 read -r -p 'Panda FCI 地址 ' PANDA_ROBOT_ADDRESS
 export PANDA_ROBOT_ADDRESS
-export LIMITS="$PWD/configs/local/ma20_review/limits.review.json"
 /usr/bin/python3 -B scripts/check_reach_motion.py --steps 8
 ```
 
-检查返回 2 表示阻塞，1 表示有提示需复核，0 表示未发现静态冲突。上面的 LIMITS 供 state-only 使用。lab-v3 运动预检使用固定参数，静止首周期单轴位移上界约 0.606 mm，不能假设 125 ms 能走完 20 mm。
+检查返回 2 表示阻塞，1 表示有提示需复核，0 表示未发现静态冲突。lab-v3 运动预检使用固定参数，静止首周期单轴位移上界约 0.606 mm，不能假设 125 ms 能走完 20 mm。
+
+可在离线检查命令后同时加 `--clearance-mm` 和 `--ee-z-mm`，分别填写闭合指尖下缘到工作表面的实测净空和测量时的 Base EE 高度，单位均为毫米。估算假设姿态不变、工作表面水平，以 EE 下界计算剩余净空。输入精度、表面起伏及停车距离都会影响结果。非正估算值会使离线检查返回 2。测量值不会写入配置，也不会自动修改限位或阻止控制器启动。
 
 确认 FCI 独占、工具和碰撞设置后再运行。state-only 不接收运动指令，但会连接实机并向 Franky 传入碰撞阈值。
 
 ```bash
-roslaunch panda_deployment panda_hardware_controller.launch \
-  ros_mode:=state-only robotiq_feedback:=true \
-  confirm_fci_and_collision_settings:=true limits:="${LIMITS:?请先设置 LIMITS}"
+./scripts/panda_controller --task reach --state-only \
+  --confirm-fci-and-collision-settings
 ```
+
+启动摘要应包含 `configuration_path=builtin://lab-v3/reach` 和 `execution_mode=state-only`。直接使用 roslaunch 时指定 `ros_mode:=state-only lab_task:=reach robotiq_feedback:=true`，保留现场确认参数，省略 `limits`。不要与预览控制器同时运行。
 
 另一个 OptiPlex 终端检查状态，频率统计用 Ctrl+C 退出。
 
@@ -124,7 +126,7 @@ rostopic echo -n 1 /panda_hardware/state
 rostopic hz /panda_hardware/state
 ```
 
-核对 JSON 的 payload 中 `controller_status=disarmed`、`valid=true`、`fault_reason=null` 及 measurement 中 `robot_mode=Idle`、EE 位姿、`joint_velocities_rad_s` 和夹爪反馈。现场 60 秒监测为 2728 帧、45.41 Hz、无无效帧。另一次曾出现 247 ms 采样间隔，超过该文件的 100 ms 上限。出现 `invalid_or_stale_robot_state` 时先排查采样和主机调度，平均频率不能代替时效检查。
+核对 JSON 的 payload 中 `controller_status=disarmed`、`valid=true`、`fault_reason=null` 及 measurement 中 `robot_mode=Idle`、EE 位姿、`joint_velocities_rad_s` 和夹爪反馈。现场 60 秒监测为 2728 帧、45.41 Hz、无无效帧。另一次曾出现 247 ms 采样间隔，超过 100 ms 上限。出现 `invalid_or_stale_robot_state` 时先排查采样和主机调度，平均频率不能代替时效检查。
 
 ## 4. 独立运动测试与复位
 

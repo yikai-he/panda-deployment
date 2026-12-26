@@ -106,3 +106,84 @@ def test_async_controller_anchor_is_preview_only(source, tmp_path):
     with log.open("a") as out:
         out.write(json.dumps(result) + '\n{"scheduler":"lost"}\n')
     assert not next(preview)
+
+
+@pytest.mark.parametrize("flag, expected", [
+    ("--state-only", hardware.ExecutionMode.STATE_ONLY),
+    ("--preview-only", hardware.ExecutionMode.PREVIEW),
+])
+def test_builtin_reach_read_only_launch(monkeypatch, flag, expected):
+    import sys
+
+    ros = SimpleNamespace(init_node=Mock())
+    monkeypatch.setitem(sys.modules, "rospy", ros)
+    monkeypatch.setitem(sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
+    monkeypatch.setitem(sys.modules, "std_srvs.srv", SimpleNamespace(Trigger=object, TriggerResponse=object))
+    # No Robotiq output message available in this read-only environment.
+    monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg",
+                        SimpleNamespace(Robotiq2FGripper_robot_input=object))
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
+    for key in ("check_ros_transport", "check_names", "run_controller"):
+        monkeypatch.setattr(hardware, key, Mock())
+    monkeypatch.setattr(hardware, "open_robot", Mock(return_value=(object(), object())))
+    monkeypatch.setattr(hardware.Limits, "load", Mock(side_effect=AssertionError))
+
+    def launch(args, cwd):
+        options = dict(a.split(":=", 1) for a in args[3:])
+        assert options["ros_mode"] == "state-only" and options["lab_task"] == "reach"
+        assert "limits" not in options and options["confirm_fci_and_collision_settings"] == "true"
+        return hardware.main(["serve", "--confirm-fci-and-collision-settings", "--limits", "",
+                              "--ros-mode", options["ros_mode"], "--lab-task", options["lab_task"],
+                              "--policy-hz", options["policy_hz"], "--robotiq-feedback", options["robotiq_feedback"],
+                              "--action-preview-config", options.get("action_preview_config", "")])
+
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    assert lab_task.main("controller", ["--task", "reach", flag, "--confirm-fci-and-collision-settings"]) == 0
+    limits = hardware.run_controller.call_args.args[6]
+    assert limits == hardware.load_lab_controller("reach", None)[1]
+    assert limits.configuration_path == "builtin://lab-v3/reach"
+    kw = hardware.run_controller.call_args.kwargs
+    assert kw["state_only"] and not kw["execute_xyz"] and kw["robotiq_output_type"] is None
+    assert hardware.validate_interfaces(**kw, execute_task=False, reset_plan=None, reset_output_type=None) == expected
+    if flag == "--preview-only":
+        assert tuple(kw["preview_adapter"].tcp_offset_in_ee) == limits.tcp_offset_ee_m
+
+
+def test_reach_read_only_rejects_conflicts_before_connect(monkeypatch, tmp_path):
+    launch, connect = Mock(), Mock()
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(hardware, "open_robot", connect)
+    confirm = "--confirm-fci-and-collision-settings"
+    path = tmp_path / "wrong.yaml"
+    path.write_text("task: reach\nlab_preview_task: reach\ntcp_offset_ee_m: [0, 0, -0.07]\n")
+    for flag in ("--state-only", "--preview-only"):
+        for bad in ([], [confirm, "--start"], [confirm, "--episode", str(path)], [confirm, "--action", "0","0","0","1"]):
+            with pytest.raises(SystemExit):
+                lab_task.main("controller", ["--task", "reach", flag, *bad])
+        with pytest.raises(SystemExit):
+            lab_task.main("controller", ["--task", "hammer", flag, confirm])
+    launch.assert_not_called()
+    for bad in (["--limits", "legacy.json"], ["--reset-config", "reset.json"],
+                ["--action-preview-config", str(path), "--robotiq-feedback", "true"]):
+        assert hardware.main(["serve", confirm, "--lab-task", "reach", "--ros-mode", "state-only", *bad]) == 1
+    connect.assert_not_called()
+
+
+def test_reach_preview_uses_current_workspace_for_candidate():
+    adapter, limits = hardware.load_lab_controller("reach", None)
+    request = ActionPreview(SID, 2, "f"*32, [-.669063, .999201, .76098, 1], policy_task=adapter.policy_task)
+
+    def evaluate(x):
+        m = RobotMeasurement(1, (x, -.037875, .14842), (0, 0, 0, 1), (0,)*7, (0,)*7, (0,)*6, 0.,
+                             robot_mode="Idle")
+        pose = np.eye(4)
+        pose[:3, 3] = m.ee_position_base_m
+        ctrl = SimpleNamespace(session_id=SID, measurement=m, mode=hardware.ExecutionMode.PREVIEW,
+                               limits=limits, raw=SimpleNamespace(O_T_EE_c=pose.flatten(order="F").tolist()))
+        return hardware.preview_action(ctrl, adapter, request, [(2, time.monotonic_ns(), m)], 0)[0]
+
+    result = evaluate(.50)  # Outside the former Home +/-20 mm box.
+    assert result["preview_accepted"] and result["execution_disabled"]
+    assert result["candidate_ee_target_base_m"][0] == pytest.approx(.51998402)
+    outside = evaluate(limits.workspace_max[0] + .001)
+    assert not outside["preview_accepted"] and outside["execution_disabled"]

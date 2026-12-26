@@ -54,7 +54,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limits", type=Path, help="仅离线检查历史文件，不影响实机固定参数")
     parser.add_argument("--steps", type=int, default=200)
+    parser.add_argument("--clearance-mm", type=float, help="实测闭爪最低点至工作表面的净空 mm")
+    parser.add_argument("--ee-z-mm", type=float, help="测量净空时对应的 Base EE Z 值 mm")
     args = parser.parse_args()
+    if args.clearance_mm is not None or args.ee_z_mm is not None:
+        if not all(v is not None and math.isfinite(v) and v > 0 for v in (args.clearance_mm, args.ee_z_mm)):
+            parser.error("--clearance-mm 与 --ee-z-mm 必须共同提供有限正数")
     if args.steps < 1:
         parser.error("--steps 必须为正整数")
     print("仅离线检查 lab-v3 Reach，不连接设备，不发送动作")
@@ -76,6 +81,15 @@ def main():
         print("Base EE 范围 (m)", limits.workspace_min, limits.workspace_max)
         print("Base TCP 范围 (m)", *[tuple(round(x, 9) for x in b) for b in limits.tcp_workspace])
         print("训练目标 Z 下限 (m)", TRAINING_TARGET_MIN_M[2])
+    if args.clearance_mm is not None:
+        remaining = args.clearance_mm - (args.ee_z_mm - 1000 * limits.workspace_min[2])
+        print(f"同一闭爪姿态、水平表面下，EE 到达 Z 下界时指尖估算净空 {remaining:.2f} mm，未计测量误差和停车距离")
+        if remaining <= 0:
+            errors.append("估算指尖在 EE 下界触及或穿过工作表面")
+        else:
+            warnings.append("估算净空不代表已验证实际下缘净空")
+    elif limits.tcp_workspace is not None:
+        print("指尖下缘净空未知，可用 --clearance-mm 与 --ee-z-mm 输入同一次测量")
     print("Home EE (m)", HOME, "XYZ 最近边界余量 (mm)", [round(x*1000, 3) for x in margins])
     print("规划来源", d.source, "Franky 因子 (速度, 加速度, Jerk)", d.factors)
     print("理论单轴上限 (m/s, m/s², m/s³)", d.planner_axis_limits)

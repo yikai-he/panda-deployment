@@ -239,7 +239,16 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 用于核对部署策略产生的 4D 动作在当前实测姿态下对应的 TCP、EE 和 Robotiq 目标。此模式连接硬件读取状态，不创建运动授权接口，也不发布夹爪命令。七个任务各有独立的协议标识。两台电脑需使用同一份回合几何参数。
 
-1. 现场确认 FCI、碰撞设置和工作空间后，在控制机使用现有硬件 limits 文件。示例中的文件名请按现场配置替换。闭爪任务填写回合文件的 tcp_offset_ee_m，动态任务填写实测 pad_offsets_by_width_m。两者互斥。禁止用仿真尺寸代替测量。
+1. 现场确认 FCI、碰撞设置和工作空间，退出旧控制器后再启动预览。Reach 在 OptiPlex 使用以下命令。
+
+```bash
+./scripts/panda_controller --task reach --preview-only \
+  --confirm-fci-and-collision-settings
+```
+
+核对启动摘要中的 `execution_mode=preview` 和 `configuration_path=builtin://lab-v3/reach`。默认采用与执行一致的闭爪 TCP 模型偏移。可选的 `--episode` 用于核对偏移，不会为 4090 补全目标或完成标定。此模式与 `--state-only` 互斥，均不提供运动授权通道。若仅需对照历史现场配置，Reach 也保留同时显式指定 `--episode` 与 `--limits` 的文件预览路径，该路径不代表正式执行限位。
+
+其余任务仍需同时提供回合文件和现场限位。示例中的文件名请按现场配置替换。闭爪任务填写回合文件的 tcp_offset_ee_m，动态任务填写实测 pad_offsets_by_width_m。两者互斥。禁止用仿真尺寸代替测量。
 
 ```bash
 ./scripts/panda_controller --task hammer --preview-only \

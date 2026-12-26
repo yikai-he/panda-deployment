@@ -7,7 +7,7 @@
 1. OptiPlex 运行 ROS Master、夹爪驱动和 state-only 节点。按[状态发布与启动检查](REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查)核对位姿、开度、时间戳和故障字段。
 2. 4090 的 `configs/local/lab.env` 使用同一 `ROS_MASTER_URI`，`ROS_IP` 填本机地址，`ROS_STATE_TOPIC` 显式设为 `/panda_hardware/state`。`ROS_STATE_DIR` 使用本用户私有的绝对目录，权限 0700。回合显式指定的 `ipc_directory` 必须与它一致。
 3. 在 4090 启动 `bash scripts/start_ros_reader.sh`。Reader 将反馈写入本地目录。其他终端不会继承启动脚本的变量。预览和发送终端使用系统 Python，分别加载 `/opt/ros/noetic/setup.bash`，设置相同的 Master、4090 地址和状态目录。
-4. 先做[无运动诊断](DAILY_STARTUP.md#3-无运动诊断)，再切换到[控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)。预览需显式提供 `--episode` 和 `--limits`，包括 Reach。正式 Reach 控制器使用内置限位。
+4. 先做[无运动诊断](DAILY_STARTUP.md#3-无运动诊断)，再切换到[控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)。Reach 默认只读预览与正式控制共用内置限位。其余任务预览需显式提供 `--episode` 和 `--limits`。
 
 ### 同一 Master 上读取 Robotiq 反馈
 

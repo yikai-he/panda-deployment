@@ -44,21 +44,30 @@ def preview(cfg, path=None, action=None):
     return info
 
 
+def launch_read_only(options):
+    return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
+                            "ros_mode:=state-only", "robotiq_feedback:=true", *options,
+                            f"policy_hz:={CONTROL['control_freq']}",
+                            "confirm_fci_and_collision_settings:=true"], cwd=ROOT)
+
+
 def controller_preview(task, episode, limits):
     """Reuse the inference episode geometry. No arm or action-task channel."""
     from panda_deployment.action_adapter import ActionAdapter
 
-    data = episode_settings(task, episode)
+    data = episode_settings(task, episode) if episode else dict(tcp_offset_ee_m=CLOSED_OFFSET)
+    if limits is None:
+        if task != "reach" or tuple(data.get("tcp_offset_ee_m") or ()) != CLOSED_OFFSET:
+            raise ValueError("内置 Reach 预览要求与执行相同的闭爪 TCP 偏移")
+        options = ["lab_task:=reach"]
+    else:
+        options = [f"limits:={limits.resolve(strict=True)}"]
     geometry = {k: data.get(k) for k in ("tcp_offset_ee_m", "pad_offsets_by_width_m")}
     ActionAdapter.lab_task(task, **geometry)
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "preview.yaml"
         path.write_text(yaml.safe_dump(dict(lab_preview_task=task, **geometry)))
-        return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
-                                "ros_mode:=state-only", "robotiq_feedback:=true",
-                                f"action_preview_config:={path}", f"limits:={limits.resolve(strict=True)}",
-                                f"policy_hz:={CONTROL['control_freq']}",
-                                "confirm_fci_and_collision_settings:=true"], cwd=ROOT)
+        return launch_read_only([*options, f"action_preview_config:={path}"])
 
 
 def main(role, argv):
@@ -79,7 +88,9 @@ def main(role, argv):
         parser.add_argument("--visualize", action="store_true", help="实时显示目标与观测，仅限实时推理")
         parser.add_argument("--inference-only", action="store_true", help="启动 L515 和 ROS 状态推理，不发动作")
     else:
-        parser.add_argument("--preview-only", action="store_true", help="连接硬件，只预览，不执行")
+        readonly = parser.add_mutually_exclusive_group()
+        readonly.add_argument("--state-only", action="store_true", help="Reach 内置限位，只发布状态")
+        readonly.add_argument("--preview-only", action="store_true", help="只读预览，Reach 默认使用内置限位")
         parser.add_argument("--episode", type=Path)
         parser.add_argument("--limits", type=Path)
         parser.add_argument("--start", action="store_true", help="启动已有 ROS 控制器，不授权")
@@ -92,14 +103,20 @@ def main(role, argv):
     if role == "policy" and not (live and args.task) and (args.visualize or any(
             x is not None for x in (args.episode, args.live, args.output, args.experiment, args.stage, args.seed))):
         parser.error("回合、相机、输出和实验参数仅用于实时推理")
+    if role == "controller" and args.state_only:
+        if (args.task != "reach" or not args.confirm_fci_and_collision_settings
+                or args.start or args.action or args.contract or args.limits or args.episode):
+            parser.error("只读状态需要 --task reach --state-only --confirm-fci-and-collision-settings")
+        return launch_read_only(["lab_task:=reach"])
     if role == "controller" and args.limits and not args.preview_only and (args.task not in SITE_LIMIT_TASKS or args.action or args.contract):
         parser.error("执行限位文件仅适用于物体任务")
     if role == "controller" and args.episode and not (args.preview_only or args.limits):
         parser.error("执行配置核对需要 --limits")
     if role == "controller" and args.preview_only:
-        if not (args.preview_only and args.episode and args.limits and args.confirm_fci_and_collision_settings
-                and args.task and not (args.start or args.action or args.contract)):
-            parser.error("预览需要 --task --preview-only --episode --limits --confirm-fci-and-collision-settings")
+        builtin = args.task == "reach" and args.limits is None
+        if not (args.task and args.confirm_fci_and_collision_settings and (builtin or (args.episode and args.limits))
+                and not (args.start or args.action or args.contract)):
+            parser.error("预览需要 --task --preview-only --confirm-fci-and-collision-settings，现场限位需同时提供 --episode --limits")
         try:
             return controller_preview(args.task, args.episode, args.limits)
         except (ValueError, KeyError, TypeError, OSError, yaml.YAMLError) as exc:

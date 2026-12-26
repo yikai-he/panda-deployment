@@ -6,7 +6,7 @@
 |---|---|---|
 | `Limits.load_offline()` | [统一离线默认值](../configs/defaults/simulation.json) | simulation_default |
 | `Limits.load_offline(path)` | 仅含 position_limits 的文件逐项覆盖默认位置参数，可附 offline_only=true。完整研究文件独立解析 | offline_explicit |
-| lab-v3 Reach 的 `action-task` 和独立 Cartesian Home | `Limits.lab_reach()`，固定为 `builtin://lab-v3/reach` | hardware_explicit |
+| Lab-v3 Reach 的 `--state-only`、默认 `--preview-only`、`action-task` 和独立 Cartesian Home | `Limits.lab_reach()`，固定为 `builtin://lab-v3/reach` | hardware_explicit |
 | 其他模式的 `serve --limits PATH`、launch 的 `limits:=PATH`、单次运动工具 | `Limits.load(PATH)` 只读指定的现场文件，建议放在 `configs/local/panda_cartesian_move.json` | hardware_explicit |
 
 离线和实机各自选择入口，没有跨模式回退。Phase 5B 归档分析默认读取统一配置，支持 `--limits`。历史 Phase 3 研究仍显式指定其冻结数值，以便复现。示例为仅调整离线跟踪阈值的文件，目标阈值仍为 20 mm。

@@ -51,3 +51,17 @@ def test_builtin_check(monkeypatch, capsys):
     assert "(0.05, 0.05, 0.05)" in output
     assert "超过 40 mm/s 告警，超过 60 mm/s 触发停止" in output
     assert "实测速度上限低于规划合速度上限" not in output
+
+
+@pytest.mark.parametrize("gap, remaining, code", [("60", "0.58", 1), ("59", "-0.42", 2)])
+def test_clearance_estimate(monkeypatch, capsys, gap, remaining, code):
+    monkeypatch.setattr(sys, "argv", ["check", "--steps", "8", "--clearance-mm", gap, "--ee-z-mm", "148.42"])
+    assert motion.main() == code
+    assert f"估算净空 {remaining} mm" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args", [["--ee-z-mm", "148"], ["--clearance-mm", "nan", "--ee-z-mm", "148"]])
+def test_invalid_clearance(monkeypatch, args):
+    monkeypatch.setattr(sys, "argv", ["check", *args])
+    with pytest.raises(SystemExit):
+        motion.main()

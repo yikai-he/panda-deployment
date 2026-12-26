@@ -115,6 +115,7 @@ class RealSenseCameraBackend:
         startup_attempts: int = 3,
         startup_retry_delay_s: float = 2.5,
         startup_hardware_reset: bool = False,
+        reset_before_stream: bool = False,
         hardware_reset_max_attempts: int = 1,
         hardware_reset_settle_s: float = 5.0,
         hardware_reset_reconnect_timeout_s: float = 20.0,
@@ -191,7 +192,12 @@ class RealSenseCameraBackend:
         self.startup_frame_timeout_s = startup_frame_timeout_s
         self.startup_attempts = startup_attempts
         self.startup_retry_delay_s = startup_retry_delay_s
+        if type(reset_before_stream) is not bool or (reset_before_stream and not startup_hardware_reset):
+            raise ValueError("reset_before_stream requires enabled startup_hardware_reset")
+        self._reset_first = reset_before_stream
         self._reset_limit = min(hardware_reset_max_attempts, startup_attempts - 1) if startup_hardware_reset else 0
+        if reset_before_stream:
+            self._reset_limit = 1
         self._reset_settle_s = hardware_reset_settle_s
         self._reset_reconnect_timeout_s = hardware_reset_reconnect_timeout_s
         self.startup_metrics: dict[str, Any] = {
@@ -237,6 +243,8 @@ class RealSenseCameraBackend:
         self.startup_metrics["sdk"] = sdk
         log.info("RealSense SDK %s at %s (%s)", sdk["version"], sdk["module_path"], sdk["python_abi"])
 
+        if self._reset_first and not self._stop_requested.is_set():
+            self._reset_and_reconnect(rs, 0)
         for epoch in range(self.startup_attempts):
             if self._stop_requested.is_set():
                 return
@@ -289,16 +297,18 @@ class RealSenseCameraBackend:
         if self._stop_requested.is_set():
             return
         device, = devices
+        self._check_model(rs, device)
         record["requested"] = True
         self.startup_metrics["hardware_reset_count"] += 1
-        log.warning("Hardware reset requested: count=%d, after startup attempt %d, reason=no_sdk_frame",
-                    self.startup_metrics["hardware_reset_count"], record["after_attempt"])
+        log.warning("Hardware reset requested: count=%d, completed attempts=%d, reason=%s",
+                    self.startup_metrics["hardware_reset_count"], record["after_attempt"], record["trigger"])
         device.hardware_reset()
         record["submitted"] = True
         log.info("Hardware reset submitted; waiting for the configured camera")
 
     def _reset_and_reconnect(self, rs, attempt: int) -> None:
-        record = {"after_attempt": attempt, "trigger": "no_sdk_frame", "requested": False, "submitted": False,
+        record = {"after_attempt": attempt, "trigger": "no_sdk_frame" if attempt else "before_stream",
+                  "requested": False, "submitted": False,
                   "reconnected": False, "reconnect_wait_s": None, "validation_attempt": None, "failure_reason": None}
         self.startup_metrics["hardware_resets"].append(record)
         try:

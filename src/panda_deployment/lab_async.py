@@ -374,7 +374,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
             viewer = None
             if visualize:
                 from .lab_view import start_view
-                viewer = start_view(decisions)
+                viewer = start_view(decisions, output)
             due = started = time.monotonic_ns()
             report_at = started + 5_000_000_000
             setup_issues = Counter()

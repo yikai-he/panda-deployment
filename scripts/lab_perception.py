@@ -1,5 +1,6 @@
 """Read-only Lab-v3 perception, with optional decision-aligned 39D diagnostics."""
 import argparse
+import os
 from contextlib import nullcontext
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ import time
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.experiment_log import metadata, update_csv, write_json
+from panda_deployment.experiment_log import print_summary, metadata, update_csv, write_json
 from panda_deployment.lab_async import pose_record, run_live
 from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_policy import LabPolicy
@@ -139,6 +140,8 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         from panda_deployment.perception.realsense import create_camera
         live_config = yaml.safe_load(live.read_text())["live"]
         camera = live_config["camera"]
+        if task_stream and camera.get("startup_hardware_reset") is True:
+            camera = dict(camera, reset_before_stream=camera.get("reset_before_stream", True))
         backend = validate_camera(camera) if task_stream or setup_only else create_camera(camera)
         if decisions and camera.get("frame_id") != decisions.builder.camera:
             raise ValueError("Live camera and calibrated optical frame differ")
@@ -186,6 +189,8 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
                 update_csv(output, info, summary)
             except OSError as write_error:
                 print(f"Cannot save interrupted episode: {write_error}", file=sys.stderr)
+            if not os.getenv("PANDA_PARENT_SUMMARY"):
+                print_summary(output)
         raise
     if decisions:
         summary.update(task=task, source=source_name)
@@ -194,6 +199,8 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         write_json(output / "episode.json", summary)
         if task_stream:
             update_csv(output, info, summary)
+            if not os.getenv("PANDA_PARENT_SUMMARY"):
+                print_summary(output)
     return 0
 
 

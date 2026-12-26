@@ -402,7 +402,7 @@ def reset_rs(fake_rs, monkeypatch):
                             pipelines=[fake_rs.pipeline, FakePipeline([], new_intr), FakePipeline([], new_intr)])
 
     def request_reset():
-        assert state.started[-1].stops == 1
+        assert not state.started or state.started[-1].stops == 1
         state.requests += 1
         if state.reset_error:
             raise RuntimeError(state.reset_error)
@@ -1023,3 +1023,16 @@ def test_dependency_is_lazy(monkeypatch):
     backend = camera()
     with pytest.raises(RuntimeError, match="optional pyrealsense2"):
         backend.start()
+
+
+def test_policy_reset_before_first_pipeline(reset_rs):
+    reset_rs.pipelines[0].queue.append(pair())
+    backend = reset_camera(reset_before_stream=True)
+    try:
+        backend.start()
+        assert reset_rs.requests == len(reset_rs.started) == 1
+        record, = backend.startup_metrics["hardware_resets"]
+        assert record["trigger"] == "before_stream"
+        assert record["validation_attempt"] == 1 and record["validation_status"] == "ready"
+    finally:
+        backend.stop()

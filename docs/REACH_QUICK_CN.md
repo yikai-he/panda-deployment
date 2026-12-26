@@ -15,3 +15,21 @@
 Reader 启动等待 15 秒，policy 进程启动和初始化总限时 300 秒。Reach 首次稳定采样限时 120 秒，每 5 秒打印进度和近期异常，跟踪恢复时复查仍限时 15 秒。控制器授权后首步仍限时 10 秒，旧版独立发送命令不变。启动超时、状态异常或连接中断时不自动重试。检查控制器停稳回执、disarmed 和 Idle。两端结束后查看本轮 outputs/reach_real_*/episode.json 和 execution.jsonl，核对 evaluation_complete。已在运行的外部 Reader 保留，由 policy 启动的 Reader 随本轮退出。再次实验时若控制器保持运行且起点仍符合条件，只重复步骤 2、3。
 
 运行中若 FoundationPose 重新注册，控制器会刹停并等待，最长 15 秒。**暂停后可自动续跑，请勿进入工作区。** 无需重复 run。两端更新后须重启控制器、策略和旧版外部 Reader。详见[七任务暂停与恢复](LAB_V3_TASKS_CN.md#运行中-foundationpose-重新注册)。
+
+## 画面、录像与结果
+
+Policy 窗口初始大小为 1280 × 720，可拖动缩放。按 F 切换全屏，B 切换物体框，G 切换目标，D 切换调试线和数据。关闭窗口会结束录像，策略仍继续运行。
+
+当 camera.yaml 中 live.camera.startup_hardware_reset 为 true 时，Lab-v3 实机 Policy 默认先按序列号和机型确认 L515，再重置一次、等待重连并检查稳定帧。请先退出其他占用相机的程序。如需恢复首次无帧超时后才重置的流程，在 live.camera 下加入 reset_before_stream: false。
+
+在 4090 上任选一条命令启动本轮策略。
+
+| 命令 | 录像 |
+| --- | --- |
+| `./scripts/reach policy` | 关闭 |
+| `PANDA_VIDEO=raw ./scripts/reach policy` | raw.mp4，纯彩色画面 |
+| `PANDA_VIDEO=overlay ./scripts/reach policy` | overlay.mp4，包含窗口当前显示的标注 |
+
+录像由可视化子进程完成，需有图形显示。从首个 tracking 决策开始，按 8 fps 编码显示帧，保留原始分辨率，不录音或深度。显示繁忙会丢帧，重注册等待中可能重复上一帧，视频时长可能与实际时长不同。分析时序请使用日志。
+
+Policy 退出时查看终端和当前实验目录的 summary.txt。完整评估按 task_success 判定，曾有有效动作后观测达标即可成功。最终达标单独表示第 200 步的结果。未完成评估时保留已观测数据，不计为完整成功或失败。达标观测比例只统计本轮有效评分步。

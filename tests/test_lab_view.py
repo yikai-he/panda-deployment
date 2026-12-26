@@ -80,17 +80,22 @@ def test_display_hotkeys_and_cad_coordinates(tmp_path, monkeypatch):
     objects = {"cube": transform_point(b.world_camera, [.12, 0, 1])}
     item = (rgb, K, objects, None, goal, "tracking", {}, [], "Vision 20 Hz", {"cube": T(.1)})
     queue = Queue()
-    keys = iter(map(ord, "dBGDQ"))
+    keys = iter(map(ord, "dBGDffQ"))
     for _ in range(5):
         queue.put(item)
     frames, labels = [], []
     monkeypatch.setattr(cv2, "putText", lambda _, text, *args: labels.append(text))
+    sizes, fullscreen = [], []
+    monkeypatch.setattr(cv2, "setWindowProperty", lambda _, prop, mode: fullscreen.append(mode))
+    monkeypatch.setattr(cv2, "resizeWindow", lambda _, w, h: sizes.append((w, h)))
     monkeypatch.setattr(cv2, "namedWindow", lambda *_: None)
     monkeypatch.setattr(cv2, "imshow", lambda _, image: frames.append(image))
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *_: 1)
     monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
     _display(queue, b, d.episode)
+    assert sizes == [(1280, 720)]
+    assert fullscreen == [cv2.WINDOW_FULLSCREEN, cv2.WINDOW_NORMAL]
     plain, debug, axes, no_goal, hidden = frames
     assert "Goal Base (mm)   100.0   0.0   2000.0" in labels
     # The box is anchored at the CAD pose, even with a shifted task reference.
@@ -101,3 +106,27 @@ def test_display_hotkeys_and_cad_coordinates(tmp_path, monkeypatch):
     np.testing.assert_array_equal(axes[240, 320], GREEN)
     assert not no_goal[240, 320].any() and no_goal[240, 420].any()
     assert not hidden[150:].any() and not rgb.any()
+
+
+@pytest.mark.parametrize("mode", ["raw", "overlay"])
+def test_video_playback(tmp_path, monkeypatch, mode):
+    import cv2
+    d = session(tmp_path, "reach")
+    rgb = np.zeros((360, 640, 3), np.uint8)
+    rgb[:, :, 0] = 100
+    queue = Queue()
+    for phase in ("setup_ready", "tracking", "tracking"):
+        queue.put((rgb, np.eye(3), {}, None, None, phase, {}, [], "", {}))
+    queue.put(None)
+    for name in ("namedWindow", "resizeWindow", "imshow", "getWindowProperty", "waitKey", "destroyAllWindows"):
+        monkeypatch.setattr(cv2, name, lambda *_: 1)
+    path = tmp_path / (mode + ".mp4")
+    _display(queue, d.builder, d.episode, path)
+    cap = cv2.VideoCapture(str(path))
+    try:
+        assert cap.get(cv2.CAP_PROP_FRAME_COUNT) == 2
+        ok, image = cap.read()
+        assert ok and image[200, 320, 2] > 85
+        assert (image[:40, :, 1].max() > 100) == (mode == "overlay")
+    finally:
+        cap.release()

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import ros_state_reader as reader
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC
-from panda_deployment.experiment_log import log_execution
+from panda_deployment.experiment_log import log_execution, print_summary
 from panda_deployment.robot_state import STATE_FILE
 
 READY = "/panda_hardware/reach_ready"
@@ -72,6 +72,7 @@ def policy(ros, string):
     directory = Path(os.environ["ROS_STATE_DIR"])
     output = ROOT / "outputs" / ("reach_real_" + uuid.uuid4().hex)
     owned = model = None
+    result = {}
     try:
         # A running external Reader owns its own lifetime and IPC lock.
         if not (directory / STATE_FILE).exists() or reader.read_snapshot(directory)["reader_status"] in ("stopped", "exited"):
@@ -90,6 +91,7 @@ def policy(ros, string):
         session = initial["controller_state"]["session_id"]
         print("Reach output", output, flush=True)
         env = os.environ.copy()
+        env["PANDA_PARENT_SUMMARY"] = "1"
         env.pop("PYTHONPATH", None)
         model = subprocess.Popen([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/lab_task.py", "policy",
                                   "--task", "reach", "--inference-only",
@@ -178,6 +180,8 @@ def policy(ros, string):
             stop_child(model)
         finally:
             stop_child(owned)
+            if model is not None:
+                print_summary(output, result)
 
 
 if __name__ == "__main__":

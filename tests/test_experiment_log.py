@@ -114,3 +114,23 @@ def test_formal_episode_metadata_and_partial_summary(tmp_path, monkeypatch, fail
         assert row["status"] == ("error" if failure is RuntimeError else "interrupted")
     else:
         assert row["final_success"] == "False" and row["policy_p95_ms"] == "2.0"
+
+
+@pytest.mark.parametrize("complete,hit,label", [
+    (True, True, "成功"), (True, False, "失败"), (False, True, "未完成")])
+def test_readable_summary(tmp_path, capsys, complete, hit, label):
+    log.write_json(tmp_path / "episode.json", dict(
+        task="reach", evaluation_complete=complete, task_success=hit if complete else None,
+        episode_success=hit, final_success=False if complete else None,
+        first_success_step=18 if hit else None, observed_steps=157, success_steps=141 if hit else 0,
+        success_ratio=141/157 if hit else 0, pause_count=1, recovery_count=int(complete),
+        pause_duration_s=1.2, executed_steps=200 if complete else 163, horizon=200))
+    (tmp_path / "frames.jsonl").write_text("\n".join(
+        json.dumps(dict(episode=dict(completed_intervals=i, distance_m=v)))
+        for i,v in enumerate([0., .01468, .021895])))
+    log.print_summary(tmp_path, dict(motion_result=dict(reason="task_step_limit" if complete else "timeout")))
+    text = (tmp_path / "summary.txt").read_text()
+    assert text in capsys.readouterr().out and label in text.splitlines()[0]
+    assert "14.68 mm" in text and ("21.89" in text or "21.90 mm" in text)
+    if not complete:
+        assert "曾达标 是" in text and "最终达标 未知" in text and "timeout" in text

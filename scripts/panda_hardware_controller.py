@@ -353,12 +353,28 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             controller.registration_hold(now, request.state_sequence)
             if first and dynamic_gripper:
                 controller.pause_grip_ready = False
-                paused_grip = RegistrationGrip(controller.gripper_sample, grip_sent, grip_sent_ns, now)
-                if paused_grip.moving:
-                    stop_robotiq(gripper_pub, robotiq_output_type, grip_sent, *task_settings)
+                paused_grip = None
+                if grip_echo is not None and grip_echo.ack_ns is None:
+                    controller.diagnostics.event("INFO", "pause_waiting_for_echo", rPR=grip_sent,
+                                                 sent_ns=grip_sent_ns)
         except Exception:
-            controller.log.exception("Perception pause stop submission failed")
+            controller.log.exception("Perception pause arm stop submission failed")
             controller.stop("controlled_stop_failed")
+
+    def supervise_registration_grip(now):
+        nonlocal paused_grip
+        # The arm is already braking. Keep the original rPR deadline and
+        # never treat the previous target's feedback as a stop confirmation.
+        if paused_grip is None:
+            if grip_echo is None:
+                raise RuntimeError("Missing gripper command at pause")
+            if grip_echo.ack_ns is None:
+                return False
+            grip = RegistrationGrip(controller.gripper_sample, grip_sent, grip_sent_ns, now)
+            if grip.moving:
+                stop_robotiq(gripper_pub, robotiq_output_type, grip_sent, *task_settings)
+            paused_grip = grip
+        return paused_grip.observe(controller.gripper_sample, now)
 
     def handle_action(task_active, now):
         nonlocal last_preview_sequence, xyz_candidate, xyz_request, grip_pending, accepted_steps
@@ -509,6 +525,10 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         grip_sent = None
         if status in ("at_target", "closing_contact"):
             return status, actual
+        if (paused_grip is not None and paused_grip.moving and gripper_fresh(sample, time.monotonic_ns())
+                and sample["registers"]["gPR"] == position and sample["registers"]["gGTO"] == 0
+                and sample["host_observed_monotonic_ns"] > paused_grip.start):
+            return "stop_requested", actual
         if (gripper_pub.get_num_connections() == 1 and isinstance(sample, dict)
                 and sample["registers"]["gACT"] == 1):
             try:
@@ -752,7 +772,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             # Observe the command before a concurrent registration hold can
             # replace its echo with the stop response. No blocking ROS waits.
             if (dynamic_gripper and task_settings is not None and grip_sent is not None
-                    and controller.status == "moving" and controller.pause_started is None):
+                    and controller.status == "moving" and paused_grip is None):
                 if not gripper_fresh(feedback, now):
                     controller.stop("robotiq_feedback_unavailable")
                 else:
@@ -786,8 +806,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     controller.stop("lab_reach_gripper_not_closed")
                 elif dynamic_gripper and controller.pause_started is not None:
                     try:
-                        controller.pause_grip_ready = paused_grip.observe(controller.gripper_sample, now)
-                    except RuntimeError as exc:
+                        controller.pause_grip_ready = supervise_registration_grip(now)
+                    except Exception as exc:
                         controller.log.error("Registration pause: %s", exc)
                         controller.stop("perception_pause_gripper_unsafe")
                 elif grip_sent is not None and grip_outcome(controller.gripper_sample, grip_sent, grip_sent_ns)[0] == "opening_contact":
@@ -814,6 +834,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         progress.authorize(steps)
                         grip_sent_ns = 0
                         grip_echo = None
+                        paused_grip = None
                         grip_sent = grip_pending = None
                         xyz_request = None
                         xyz_adapter.reset()

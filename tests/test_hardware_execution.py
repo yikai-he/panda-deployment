@@ -28,6 +28,10 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "lab_reach_not_stationary"),
     ("planner", "lab_reach_not_stationary"),
     ("hammer_pause_motion", "task_step_limit"), ("hammer_pause_contact", "task_step_limit"),
+    ("hammer_pause_pending", "task_step_limit"),
+    ("hammer_pause_missing", "robotiq_target_not_acknowledged"),
+    ("pause_cancel_braking", "stop_requested"),
+    ("pause_cancel_timeout", "controlled_stop_failed"),
     ("hammer_pause_open", "perception_recovery_timeout"),
     ("pause", "task_step_limit"), ("pause_timeout", "perception_recovery_timeout"),
     ("pause_dead", "xyz_action_sender_disconnected"), ("pause_stop", "stop_requested"),
@@ -113,9 +117,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         robot.active = motion != "stop"
         if not robot.active:
             switches.append(clock.ns)
+            if case.startswith("pause_cancel_"):
+                robot.active = True
+                grants.append(b"stop")
     robot.move.side_effect = move
     def join(*, timeout):
-        if case == "fallback" and not robot.stop.called:
+        if case in ("fallback", "pause_cancel_timeout") and not robot.stop.called:
             clock.sleep(timeout)
             return False
         clock.sleep(timeout if case == "join" else .001)
@@ -123,6 +130,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             grants.append(b"stop")
         if case == "disconnect":
             ros.publishers.remove(hc.ACTION_PREVIEW_TOPIC)
+        if case == "pause_cancel_braking":
+            robot.active = False
         return case != "join"
     robot.join_motion.side_effect = join
 
@@ -198,13 +207,14 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     feedback.update(gPR=commands[-2].rPR if len(commands) > 1 else 0)
                     if not 100_000_000 <= elapsed < 125_000_000:
                         feedback = None
-            if (feedback is not None and commands and case != "hammer_no_ack"
+            if (feedback is not None and commands and case not in ("hammer_no_ack", "hammer_pause_missing")
+                    and not (case == "hammer_pause_pending" and len(commands) == 1 and elapsed < 225_000_000)
                     and not case.startswith("hammer_echo_") and
                     (not (delayed or stream) or s.controller_status != "moving" or elapsed >= 200_000_000)):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
                 if delayed and len(commands) == 1:
                     feedback.update(gPO=10, gOBJ=3)
-                if case == "hammer_pause_motion" and len(receipts) == 1:
+                if case in ("hammer_pause_motion", "hammer_pause_pending") and len(receipts) == 1:
                     feedback.update(gGTO=commands[-1].rGTO, gOBJ=0)
                 if case == "hammer_pause_open" and s.controller_status == "moving":
                     feedback.update(gOBJ=1)
@@ -313,6 +323,17 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
     if case == "contact":
         assert "contact" in results[-1].detail
+    if case == "pause_cancel_braking":
+        assert len(switches) == 1 and robot.join_motion.call_count == 1
+    if case == "pause_cancel_timeout":
+        assert len(switches) == 1 and robot.stop.called
+        assert rows[0]["final_controller_state"] == "fault" and not rows[0]["stop_confirmed"]
+    if case == "hammer_pause_pending":
+        assert switches[0] < command_times[0] + 225_000_000 <= command_times[1]
+        assert len(switches) == 2 and len(receipts) == 2
+    if case == "hammer_pause_missing":
+        assert len(switches) == len(receipts) == 1
+        assert 500_000_000 <= command_times[-1] - command_times[0] < 525_000_000
     if case.startswith("pause"):
         assert len(receipts) == (2 if case == "pause" else 1)
         if case == "pause":
@@ -362,7 +383,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     .149 - .08 + .02 * (229 - 10) / 226)
                 assert 200_000_000 <= receipts[1][1] - receipts[0][1] < 250_000_000
                 assert 200_000_000 <= switches[0] - receipts[1][1] < 250_000_000
-            elif case == "hammer_pause_motion":
+            elif case in ("hammer_pause_motion", "hammer_pause_pending"):
                 assert [c.rGTO for c in commands] == [1, 0, 1]
             else:
                 assert len(commands) == 1

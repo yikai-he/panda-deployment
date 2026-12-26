@@ -589,15 +589,19 @@ def cartesian_motion(sdk, target, orientation, dynamics: ResolvedDynamics, *, ho
     )
 
 
-def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False, fail_on_smooth_timeout=False):
+def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
+                fail_on_smooth_timeout=False, smooth_pending=False):
     """Return whether the control thread exited and any unexpected SDK error."""
     failure = None
     if smooth:
-        submitted = False
+        submitted = smooth_pending
         try:
-            stop = sdk.JointPositionStopMotion() if joint else sdk.CartesianPoseStopMotion()
-            robot.move(stop, asynchronous=True)
-            submitted = True
+            # A manual cancellation during registration joins the existing
+            # brake. Faults still take the immediate StopMove path below.
+            if not submitted:
+                stop = sdk.JointPositionStopMotion() if joint else sdk.CartesianPoseStopMotion()
+                robot.move(stop, asynchronous=True)
+                submitted = True
             if robot.join_motion(timeout=STOP_WAIT_S):
                 return True, None
         except Exception as exc:

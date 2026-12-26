@@ -247,6 +247,11 @@ class Initialization:
                     captured_goal=self.captured, frame_number=frame.frame_number, timestamp_ns=frame.timestamp_ns,
                     tcp_base_m=vector3(row["tcp_base_m"]).tolist(), width_m=row["width_m"], setup_valid=True)
         if self.episode.task == "push_cuboid":
+            if self.episode.mode == "auto":
+                distance = round(self.episode.push_delta[0] * 1000)
+                training = round(self.episode.spec["delta_base_m"][0] * 1000)
+                data.update(push_distance_mm=distance, training_push_distance_mm=training)
+                print(f"Push goal Base +X {distance} mm (training {training} mm)", flush=True)
             data["placement"] = push_placement(primary)
             print(data["placement"]["message"], flush=True)
         self.guard(history, packet, now)

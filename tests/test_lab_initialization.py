@@ -88,6 +88,34 @@ def test_auto_before_authorization(tmp_path, task, goal):
     np.testing.assert_allclose(data["goal_base_m"], goal)
 
 
+@pytest.mark.parametrize("mm", [None, "150", "200"])
+def test_push_distance(tmp_path, monkeypatch, mm):
+    monkeypatch.delenv("PANDA_PUSH_DISTANCE_MM", raising=False)
+    if mm is not None:
+        monkeypatch.setenv("PANDA_PUSH_DISTANCE_MM", mm)
+    scene = Scene(tmp_path, "push_cuboid")
+    scene.hold()
+    data = json.loads((tmp_path / "setup.json").read_text())
+    distance = int(mm or "200")
+    assert data["push_distance_mm"] == distance
+    assert data["training_push_distance_mm"] == 200
+    assert scene.setup.episode.radius == .06
+    np.testing.assert_allclose(data["goal_base_m"], [.1 + distance / 1000, 0, 2])
+    scene.setup.episode.freeze_goal(np.ones(3))
+    np.testing.assert_allclose(scene.setup.episode.goal, data["goal_world_m"])
+
+
+@pytest.mark.parametrize("task,settings,mm", [
+    ("push_cuboid", {}, "60"), ("push_cuboid", {}, "nan"),
+    ("push_cuboid", {"goal_mode": "capture"}, "150"),
+    ("push_cuboid", {"goal_world_m": [0, .6, .1]}, "150"), ("reach", {}, "150"),
+])
+def test_reject_inapplicable_distance(tmp_path, monkeypatch, task, settings, mm):
+    monkeypatch.setenv("PANDA_PUSH_DISTANCE_MM", mm)
+    with pytest.raises(ValueError, match="PANDA_PUSH_DISTANCE_MM"):
+        Scene(tmp_path, task, **settings)
+
+
 def test_capture_and_reference(tmp_path, monkeypatch):
     s = Scene(tmp_path, goal_mode="capture")
     s.hold(x=.2)

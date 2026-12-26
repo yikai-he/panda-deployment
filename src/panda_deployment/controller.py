@@ -452,6 +452,7 @@ class Controller:
         if self.pause_position is None:
             if self._rest_confirmed():
                 self.pause_position = self.sample.ee_position_base_m
+                self.log.info("Perception pause: arm stationary")
         elif not self._rest_confirmed():
             raise RuntimeError(f"Lost stationary confirmation during pause ({self.rest_issue})")
         else:
@@ -606,7 +607,9 @@ class Controller:
             smooth = self.streaming and not self.finishing_task and self.fault_reason is None
             self.joined, sdk_error = stop_motion(
                 self.robot, lambda event, **fields: self.log_termination(event, level=logging.WARNING, **fields),
-                sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2, fail_on_smooth_timeout=window,
+                sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2,
+                smooth_pending=smooth and self.pause_started is not None,
+                fail_on_smooth_timeout=window or self.pause_started is not None,
             )
             if not self.joined or sdk_error is not None:
                 self.diagnostics.fail("controlled_stop_failed", sdk_error, sdk=sdk_error is not None)
@@ -666,7 +669,7 @@ class Controller:
                         check_robot_interlocks(sample, self.raw, self.limits, active=True)
                     if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
                             and stationary_issue(sample.joint_velocities_rad_s) is None):
-                        confirmed = True
+                        confirmed = not interrupt_failed
                         error = math.dist(sample.ee_position_base_m, self.command.target_ee_position_base_m)
                         break
                     time.sleep(POLL_S)

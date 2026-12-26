@@ -1,5 +1,6 @@
 """Shared Lab-v3 observation, policy and fixed-horizon evaluation."""
 import json
+import os
 import time
 
 import numpy as np
@@ -26,6 +27,7 @@ class Episode:
         self.task = task
         self.spec = load_task(task)["training_goal"]
         self.radius = .008 if task.startswith("window_") else self.spec.get("radius_m")
+        self.push_delta = self.spec.get("delta_base_m")
         self.goal = None
         self.axis = None
         self.metrics = HorizonMetrics()
@@ -65,6 +67,13 @@ class Episode:
         if task == "hammer" and auto and nail is None:
             raise ValueError("Automatic Hammer goal requires the calibrated nail axis")
 
+    def select_push_distance(self, mm):
+        if self.task != "push_cuboid" or self.mode != "auto" or self.goal is not None:
+            raise ValueError("PANDA_PUSH_DISTANCE_MM requires an unfrozen automatic push_cuboid goal")
+        if mm not in ("150", "200"):
+            raise ValueError("PANDA_PUSH_DISTANCE_MM must be 150 or 200")
+        self.push_delta = [int(mm) / 1000, 0., 0.]
+
     def freeze_goal(self, p):
         if self.goal is None:
             if self.mode == "capture":
@@ -72,7 +81,7 @@ class Episode:
             if self.task == "reach":
                 self.goal = np.r_[p[:2], self.z]
             elif self.task.startswith("push_"):
-                self.goal = p + self.world_base[:3, :3] @ self.spec["delta_base_m"]
+                self.goal = p + self.world_base[:3, :3] @ self.push_delta
             else:
                 self.goal = p - [0, 0, self.spec["activation_depth_m"]]
 
@@ -197,6 +206,8 @@ class Decisions:
             self.reference = load_reference(episode.parent / data["setup_from"], self.builder, nail)
             data.update(goal_mode="fixed", goal_world_m=self.reference["goal_world_m"])
         self.episode = Episode(task, data, self.builder.world_camera, nail)
+        if task_stream and not replay and "PANDA_PUSH_DISTANCE_MM" in os.environ:
+            self.episode.select_push_distance(os.environ["PANDA_PUSH_DISTANCE_MM"])
         if self.episode.mode == "capture" and not task_stream:
             raise ValueError("Use --setup-only or formal inference for capture, or supply setup_from")
         self.pads = None

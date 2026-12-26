@@ -252,6 +252,10 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 ### Push Cuboid 摆放和姿态
 
+[查看摆放俯视图](push_cuboid_placement.png) · [下载 A4 实际尺寸模板](push_cuboid_placement.pdf)
+
+从 Home 夹爪中心在桌面的投影沿 Base +X 量 95 mm，保持 Y 不变，即为建议摆放中心。
+
 将 40 × 80 × 40 mm 长方体的长边沿 Base Y 摆放，中心靠近 Base X 530 mm、Y −38 mm。训练初态范围为 X 525–535 mm、Y −58 至 −18 mm，偏航 ±5°。Policy 启动后在终端及 `setup.json` 的 `placement` 中给出偏差。超出范围只提示，按建议移动道具后需重启 Policy，重新采样初态。自动目标始终从实测初态沿 Base +X 平移 200 mm。
 
 策略在保持长轴的八种等价姿态中优先选局部 Z 朝上的方向，首帧参考 Base，后续参考上一帧。实测倾斜和位置保留。决策记录的 `cuboid_orientation` 包含原始和策略使用的 World 四元数。

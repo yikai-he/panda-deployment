@@ -11,7 +11,7 @@ from .lab_site import episode_settings, ipc_directory, read
 from .policy_state import RosPolicyState
 from .perception.interfaces import TrackingStatus
 
-from .lab_tasks import CONTROL, DYNAMIC_TASKS, GoalStreak, HorizonMetrics, load_task
+from .lab_tasks import CONTROL, DYNAMIC_TASKS, GoalStreak, HorizonMetrics, load_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
 from .perception.transforms import transform_point
 from .policy import LAB_WORLD_FROM_BASE, checked_action, checked_observation
@@ -59,7 +59,9 @@ class Episode:
             if not np.isclose(np.linalg.norm(direction), 1):
                 raise ValueError("Expected unit opening axis")
             self.goal = transform_point(self.world_base, closed + self.spec["endpoint_m"] * direction)
-        if task == "hammer" and nail is not None:
+        if task == "hammer" and nail is not None and nail.zero is None:
+            self.axis = -self.world_base[:3, 0].copy()
+        if task == "hammer" and nail is not None and nail.zero is not None:
             zero = world_camera @ nail.zero
             self.axis = -zero[:3, 0]
             if auto:
@@ -80,6 +82,8 @@ class Episode:
                 raise ValueError("Capture the goal before inference")
             if self.task == "reach":
                 self.goal = np.r_[p[:2], self.z]
+            elif self.task == "hammer":
+                raise ValueError("Hammer needs a frozen unloaded disk before inference")
             elif self.task.startswith("push_"):
                 self.goal = p + self.world_base[:3, :3] @ self.push_delta
             else:
@@ -202,6 +206,9 @@ class Decisions:
             cad_from_task=data.get("T_cad_task_object"),
             window_handle_offset_z_m=data.get("window_handle_offset_z_m", 0.),
             stabilize_yaw=data.get("stabilize_yaw", False))
+        if task == "hammer" and task_stream and episode == task_path(task) and nail is None:
+            from .perception.nail_axis import AutoNailAxis
+            nail = AutoNailAxis(self.builder)
         if nail is not None and nail.camera != self.builder.camera:
             raise ValueError("Nail and episode camera mismatch")
         from .lab_initialization import load_reference

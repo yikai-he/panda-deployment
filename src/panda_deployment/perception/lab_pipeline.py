@@ -129,12 +129,13 @@ class LabPipeline:
         self.stage_ms = {}
 
     @classmethod
-    def build(cls, task, config_path, output):
+    def build(cls, task, config_path, output, *, axis=None):
         cfg, targets = resources(task, config_path)
         for mesh, checkpoint, name in targets.values():
             if not checkpoint.is_file():
                 raise FileNotFoundError(checkpoint)
-        axis = nail_axis(cfg) if "nail_disk" in targets else None
+        if "nail_disk" in targets and axis is None:
+            axis = nail_axis(cfg)
         repository, weights, build = foundationpose_runtime(cfg)
         if build and str(build) not in sys.path:
             sys.path.insert(0, str(build))

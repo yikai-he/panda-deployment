@@ -75,3 +75,69 @@ class NailTracker:
         self.previous = (frame.stream_epoch, frame.frame_number)
         return ObjectPoseEstimate(**fields, T_frame_object=pose, valid=True,
                                   status=TrackingStatus.TRACKED if continuous else TrackingStatus.REGISTERED)
+
+
+class AutoNailAxis:
+    """One unloaded disk per live setup. Installation fixes the outward normal to Base +X."""
+
+    def __init__(self, builder):
+        from .transforms import invert
+        self.camera = builder.camera
+        self.base_camera = invert(builder.world_base) @ builder.world_camera
+        self.camera_base = invert(self.base_camera)
+        self._fixed = None
+
+    @property
+    def zero(self):
+        return None if self._fixed is None else self._fixed.zero
+
+    def freeze(self, center_base):
+        if self._fixed is not None:
+            raise RuntimeError("Nail zero already frozen")
+        pose = self.camera_base.copy()
+        pose[:3, 3] = self.camera_base[:3, :3] @ center_base + self.camera_base[:3, 3]
+        self._fixed = NailAxis(self.camera, pose)
+
+    def estimate(self, frame, mask):
+        fixed = self._fixed
+        if fixed is not None:
+            return fixed.estimate(frame, mask)
+        # Intersect silhouette rays with the depth-derived face plane. Using
+        # only valid depth pixels for the centroid would bias it toward holes.
+        v, u = np.nonzero(mask)
+        height, width = frame.depth_m.shape
+        if (len(u) < 30 or u.min() == 0 or v.min() == 0
+                or u.max() == width-1 or v.max() == height-1):
+            raise ValueError("Missing or truncated nail face")
+        rays = np.column_stack((u, v, np.ones(len(u)))) @ np.linalg.inv(frame.K).T
+        rays = rays @ self.base_camera[:3, :3].T
+        origin = self.base_camera[:3, 3]
+        if np.any(rays[:, 0] >= -1e-6):
+            raise ValueError("Expected nail face visible from Base +X")
+        depth = frame.depth_m[v, u]
+        valid = np.isfinite(depth) & (depth > 0)
+        if valid.sum() < max(30, .35 * len(u)):
+            raise ValueError("Insufficient nail depth")
+        points = origin + rays[valid] * depth[valid, None]
+        face_x = np.median(points[:, 0])
+        plane = origin + rays * ((face_x-origin[0]) / rays[:, 0, None])
+        yz = plane[:, 1:]
+        lo, hi = np.percentile(yz, [1, 99], axis=0)
+        center = (lo + hi) / 2
+        radius = np.linalg.norm(yz-center, axis=1)
+        if (np.any(np.abs(hi-lo-.075) > .010) or np.mean(radius <= .044) < .96
+                or np.mean(radius < .02) < .16):
+            raise ValueError("Expected unobstructed 80 mm nail face")
+        core = points[radius[valid] <= .036]
+        inside = core[np.abs(core[:, 0]-face_x) <= .004]
+        if len(inside) < max(30, .65 * len(core), .4 * len(points)):
+            raise ValueError("Inconsistent nail plane depth")
+        # Reject tilted faces and narrow strips of depth with no usable normal.
+        _, spread, axes = np.linalg.svd(inside-inside.mean(axis=0), full_matrices=False)
+        if spread[1] < .009*np.sqrt(len(inside)) or abs(axes[-1, 0]) < np.cos(np.deg2rad(5)):
+            raise ValueError("Nail face must point along Base +X")
+        if abs(center[1]-.110) > .015:
+            raise ValueError("Expected nail center height 110 +/- 15 mm")
+        base = np.eye(4)
+        base[:3, 3] = [np.median(inside[:, 0])-.005, *center]
+        return self.camera_base @ base

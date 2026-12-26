@@ -49,7 +49,7 @@ def geometry(builder, nail=None):
     extra = {}
     if builder.window_handle_offset_z_m:
         extra["window_handle_offset_z_m"] = builder.window_handle_offset_z_m
-    return dict(**extra, camera=builder.camera, nail_zero_camera=None if nail is None else nail.zero.tolist(), T_world_camera=builder.world_camera.tolist(),
+    return dict(**extra, camera=builder.camera, nail_zero_camera=None if nail is None or nail.zero is None else nail.zero.tolist(), T_world_camera=builder.world_camera.tolist(),
                 offsets={k: v.tolist() for k, v in builder.offsets.items()})
 
 
@@ -131,7 +131,11 @@ class Initialization:
     def __init__(self, decisions, output, *, setup_only=False):
         self.setup_only = setup_only
         self.builder = decisions.builder
-        self.geometry = geometry(self.builder, decisions.nail)
+        self.nail = decisions.nail
+        self.geometry = geometry(self.builder, self.nail)
+        self.auto_disk = self.nail is not None and self.nail.zero is None
+        if self.auto_disk:
+            print("HAMMER: fully extend the unloaded disk, face Base +X and hold the fixture fixed.", flush=True)
         self.episode = decisions.episode
         self.reference = decisions.reference
         self.output = output
@@ -197,6 +201,9 @@ class Initialization:
         if self.phase in ("ready", "rechecking"):
             if generation[1] != self.generation[1] or self.ready_stream != (frame.frame_id, frame.stream_epoch):
                 raise RuntimeError("Tracking or robot session changed after setup")
+            if self.auto_disk and np.linalg.norm(
+                    positions["nail_disk"] - self.initial["nail_disk"]["position_base_m"]) > .003:
+                raise RuntimeError("Nail moved after setup, repeat initialization")
             if any(np.linalg.norm(p - self.initial[k]["position_base_m"]) > .010
                    for k, p in positions.items()):
                 raise RuntimeError("Object moved after setup, repeat initialization")
@@ -253,6 +260,15 @@ class Initialization:
                   "\nRestore the initial scene, then press Enter or create", self.output / "initial.ready", flush=True)
             return False
 
+        if self.auto_disk:
+            center = vector3(estimates["nail_disk"]["position_base_m"])
+            if np.linalg.norm(positions["nail_disk"] - center) > .003:
+                return False
+            self.guard(history, packet, now)
+            self.nail.freeze(center)
+            self.geometry = geometry(self.builder, self.nail)
+            self.episode.goal = (transform_point(self.builder.world_base, center)
+                                 + self.episode.spec["nail_target_m"] * self.episode.axis)
         self.episode.freeze_goal(point)
         goal = transform_point(self.base_world, self.episode.goal)
         if self.episode.task == "reach" and self.episode.mode == "auto":
@@ -298,6 +314,10 @@ class Initialization:
                 if not self.setup_only:
                     write_json(self.output / "setup.json", data)
                     raise ValueError(report["message"])
+        if self.auto_disk:
+            data["nail_initialization"] = dict(mode="auto", zero_base_m=center.tolist(),
+                                               insertion_axis_base=[-1, 0, 0], face_offset_m=.005)
+            print("HAMMER unloaded center Base [m]", center.tolist(), flush=True)
         if self.episode.task == "button":
             placement = data["placement"] = button_placement(primary, goal)
             print(placement["message"], flush=True)

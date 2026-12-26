@@ -63,10 +63,8 @@ def check_calibration(local):
 
 def check_episode(local, task):
     from panda_deployment.lab_episode import Decisions
-    from panda_deployment.perception.nail_axis import NailAxis
-    axis = NailAxis.load(local / "nail_axis.yaml") if task == "hammer" else None
     Decisions(task, task_path(task), local / "calibration.yaml",
-              None, nail=axis, task_stream=True)
+              None, task_stream=True)
 
 
 def check_controller(local, task, compare):
@@ -92,7 +90,7 @@ def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
             report[key] = "OK"
 
     if role != "controller":
-        from panda_deployment.perception.lab_pipeline import resources, foundationpose_runtime, nail_axis
+        from panda_deployment.perception.lab_pipeline import resources, foundationpose_runtime
         def assets(task):
             _, targets = resources(task, CONFIG / "lab_perception.yaml")
             for _, path, _ in targets.values():
@@ -103,8 +101,6 @@ def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
         check("camera", lambda: validate_camera(read(LOCAL / "camera.yaml")["live"]["camera"]))
         check("extrinsic", check_calibration, LOCAL)
         check("FoundationPose", lambda: foundationpose_runtime(read(CONFIG / "lab_perception.yaml")))
-        if "hammer" in tasks:
-            check("nail_axis", lambda: nail_axis(read(CONFIG / "lab_perception.yaml")))
     for task in tasks:
         if task in DYNAMIC_TASKS:
             check(task + ".gripper", session_grip, task)

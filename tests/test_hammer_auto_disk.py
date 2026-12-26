@@ -1,0 +1,128 @@
+"""Synthetic aligned RGB-D with an oblique view of the unloaded green disk."""
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from helpers.perception import frame, poses
+from panda_deployment.lab_async import DecisionClock, StateHistory
+from panda_deployment.lab_episode import Decisions
+from panda_deployment.lab_initialization import Initialization
+from panda_deployment.lab_tasks import task_path
+from panda_deployment.perception.nail_axis import NailTracker
+
+XFORM = np.array([[.055615277,.406497801,-.911957518,1.098295542],
+                  [.998324381,-.008019807,.057307552,-.062387695],
+                  [.015981677,-.913616570,-.406262685,.390209010],[0.,0.,0.,1.]])
+CENTER = np.array([.350,.125,.110])
+
+
+def synthetic(center=CENTER, tilt=0., radius=.040):
+    K = np.array([[900.,0.,100.],[0.,900.,100.],[0.,0.,1.]])
+    origin = XFORM[:3,3]
+    face = center + [.005,0.,0.]
+    p = XFORM[:3,:3].T @ (face-origin)
+    K[:2,2] -= 900*p[:2]/p[2]
+    v,u = np.indices((200,200))
+    rays = np.stack((u,v,np.ones_like(v)),axis=-1) @ np.linalg.inv(K).T @ XFORM[:3,:3].T
+    normal = np.array([1.,tilt,0.])
+    depth = ((face-origin) @ normal) / (rays @ normal)
+    mask = np.linalg.norm(origin + rays*depth[:,:,None] - face,axis=2) < radius
+    return replace(frame(), rgb=np.zeros((200,200,3),np.uint8), K=K,
+                   depth_m=np.where(mask,depth,0.).astype(np.float32)), mask
+
+
+@pytest.fixture
+def decisions(tmp_path):
+    site = tmp_path / "site"
+    site.write_text(json.dumps(dict(status="calibrated",reference="synthetic",
+                                   camera_frame="camera", T_base_camera=XFORM.tolist())))
+    (tmp_path/"lab.env").write_text(f"ROS_STATE_DIR={tmp_path}/ipc\nROS_STATE_TOPIC=/panda_hardware/state\n")
+    return Decisions("hammer",task_path("hammer"),site,None,task_stream=True)
+
+
+@pytest.mark.parametrize("center",[CENTER,CENTER+[.028,-.017,0.]])
+def test_freeze_and_track(tmp_path,decisions,center):
+    d = decisions
+    history = StateHistory(d.pads)
+    history.status = "disarmed"
+    setup = Initialization(d,tmp_path)
+    d.preview = SimpleNamespace(task="hammer",source="native_sac")
+    DecisionClock(d, task_stream=True, setup=setup)
+    row = dict(tcp_base_m=[.435,-.038,.08875],width_m=.08,robot_state=dict(controller_status="disarmed"))
+    f,mask = synthetic(center)
+    tracker = NailTracker(SimpleNamespace(detect=lambda _: SimpleNamespace(confidence=.97,mask=mask)), d.nail)
+
+    def sample(i):
+        stamp = i*125000000
+        img = replace(f,frame_number=i,timestamp_ns=stamp,acquisition_monotonic_ns=stamp)
+        obj = poses("hammer",i)
+        obj["hammer_body"].T_frame_object[:3,3] = [0.,0.,.6]
+        obj["nail_disk"] = tracker.process_frame(img)
+        assert obj["nail_disk"].valid
+        packet = SimpleNamespace(frame=img,poses=obj)
+        return setup.sample(packet,row,(0,1),history,stamp)
+
+    for i in range(1,31):
+        assert d.episode.goal is None and d.nail.zero is None
+        assert not sample(i)
+    assert setup.phase == "ready"
+    data = json.loads((tmp_path/"setup.json").read_text())
+    np.testing.assert_allclose(data["goal_base_m"], center-[.034,0,0],atol=.001)
+    np.testing.assert_allclose(data["nail_initialization"]["zero_base_m"],center,atol=.001)
+    np.testing.assert_allclose(d.episode.axis,[0.,-1.,0.])
+    frozen = d.nail.zero.copy()
+    goal = d.episode.goal.copy()
+    for travel in (.0,.034,.05):
+        f,mask = synthetic(center-[travel,0,0])
+        pose = d.nail.estimate(f,mask)
+        np.testing.assert_allclose((XFORM@pose)[:3,3],center-[travel,0,0],atol=.001)
+    with pytest.raises(RuntimeError, match="Nail moved"):
+        sample(31)
+    with pytest.raises(RuntimeError,match="already frozen"):
+        d.nail.freeze(center)
+    with pytest.raises(ValueError,match="stroke"):
+        d.nail.estimate(*synthetic(center-[.06,0,0]))
+    np.testing.assert_array_equal(frozen,d.nail.zero)
+    np.testing.assert_array_equal(goal,d.episode.goal)
+
+
+@pytest.mark.parametrize("bad",["missing","partial","tilted","small","wrong_height","holes"])
+def test_invalid_face(decisions,bad):
+    f,mask = synthetic(CENTER+[0.,0.,.04 if bad=="wrong_height" else 0.],
+                       tilt=.2 if bad=="tilted" else 0.,radius=.02 if bad=="small" else .040)
+    if bad == "missing":
+        mask[:] = False
+    if bad == "partial":
+        mask[:,:100] = False
+    if bad == "holes":
+        f.depth_m[:] = 0.
+    with pytest.raises(ValueError):
+        decisions.nail.estimate(f,mask)
+    assert decisions.nail.zero is None and decisions.episode.goal is None
+
+
+def test_policy_build_shares_auto_axis_without_local_file(tmp_path, decisions, monkeypatch):
+    from contextlib import nullcontext
+    from scripts import lab_perception as cli
+    camera = tmp_path / "camera.yaml"
+    camera.write_text(json.dumps({"live":{"camera":{"frame_id":"camera"},"source":{"no_frame_timeout_s":10}}}))
+    monkeypatch.setattr(cli,"validate_camera",lambda _: object())
+    monkeypatch.setattr(cli,"LiveFrameSource",lambda *a,**kw: nullcontext([]))
+    monkeypatch.setattr(cli,"nail_axis",lambda _: pytest.fail("tried to load fixed axis"))
+    monkeypatch.setattr(cli.LabPipeline,"build",lambda *a,axis: axis)
+    monkeypatch.setattr(cli,"LabPolicy",lambda *a,**kw: SimpleNamespace(source="native_sac",task="hammer"))
+    def live(frames,build,d,output,limit,**kw):
+        assert kw["task_stream"] and build() is d.nail
+        assert d.nail.zero is None and d.episode.goal is None
+        assert "nail_axis_config" not in json.loads((output/"experiment.json").read_text())["config_sha256"]
+        raise RuntimeError("checked startup")
+    monkeypatch.setattr(cli,"run_live",live)
+    monkeypatch.setattr(cli,"update_csv",lambda *a: None)
+    monkeypatch.setenv("PANDA_PARENT_SUMMARY","1")
+    with pytest.raises(RuntimeError,match="checked startup"):
+        cli.run_perception("hammer",episode=task_path("hammer"),output=tmp_path/"run",
+                           live=camera,checkpoint=task_path("hammer"),task_stream=True,
+                           calibration=tmp_path/"site")

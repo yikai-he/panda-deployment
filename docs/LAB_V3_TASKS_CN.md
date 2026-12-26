@@ -12,7 +12,7 @@
 | `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
 | `button` | 张开 | 策略控制 | 按钮处于释放状态 |
 | `window_close` | 张开 | 策略控制 | [先关后开采集两端](WINDOW_CLOSE_CN.md) |
-| `hammer` | 张开 | 策略控制 | 钉盘零位与轴向、专用 −45° Home 和往返路线 |
+| `hammer` | 张开 | 策略控制 | 钉盘自动采零、专用 −45° Home 和往返路线 |
 
 **首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
 
@@ -96,7 +96,7 @@ Reach、Push Cuboid、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同�
 
 | 方式 | 操作 |
 |---|---|
-| 自动 | 设置 `goal_mode: auto`，也兼容 `goal_world_m: auto`。按[各任务几何规则](LAB_PERCEPTION_CN.md#回合管理与实测反馈)从稳定初态或标定终点计算。Reach 自定义自动回合另填实测 `table_z_base_m`，按钮应处于释放状态。Hammer 同时采集锤和钉盘，盘心须在标定零位 3 mm 内。 |
+| 自动 | 设置 `goal_mode: auto`，也兼容 `goal_world_m: auto`。按[各任务几何规则](LAB_PERCEPTION_CN.md#回合管理与实测反馈)从稳定初态或标定终点计算。Reach 自定义自动回合另填实测 `table_z_base_m`，按钮应处于释放状态。Hammer 同时采集锤和钉盘，钉盘须完全弹出并朝 Base +X，默认自动采零。 |
 | 两次摆放 | 仅推块和开关窗支持 `goal_mode: capture`。先把物体或窗标记摆在期望终点并保持静止，启动采集。看到 `goal.png` 和恢复提示后，将场景恢复到初态，退出操作区域，在推理终端按 Enter。无交互终端时可在本次输出目录创建空文件 `initial.ready`。第二次稳定后才保存完整设置。 |
 | 固定 | 在 `goal_world_m` 填写 Policy World 下实测的三维坐标，单位为米，删除显式的 auto 或 capture 模式。仍需采集稳定初态。 |
 | 复用 | 设置 `setup_from` 指向上次的 `setup.json`，路径相对于本回合 YAML。此项优先，跳过终点采集，重新测量初态。要求任务、相机坐标系、外参、CAD 修正和钉盘零位相符，每个物体中心与参考初态相差不超过 5 mm。 |
@@ -246,7 +246,7 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 ## Hammer 动态夹爪
 
-本节的动态夹爪要求适用于 **push_cuboid、button、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。前三项保持 MA Home 的 EE 姿态。仅 Hammer 需要钉盘标定和下述手腕对齐。
+本节的动态夹爪要求适用于 **push_cuboid、button、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。前三项保持 MA Home 的 EE 姿态。Hammer 启动时自动采集钉盘零位，仍需下述手腕对齐。
 
 **Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器不会自动转腕，普通 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
 
@@ -311,7 +311,7 @@ Opti 的 `Panda episode` 摘要新增以下字段。
 
 ### 现场参数与离线核对
 
-1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
+1. Hammer 按[钉盘初始化说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)摆好道具。默认 Policy 自动估计本轮盘心零位，目标沿 Base −X 压入 34 mm，无需填写固定钉盘配置。
 2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。关窗每轮采集两端，开窗仍需配置 `WINDOW_FIXTURE`。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
 4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。

@@ -14,13 +14,13 @@ from panda_deployment.experiment_log import print_summary, metadata, update_csv,
 from panda_deployment.lab_async import pose_record, run_live
 from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.lab_tasks import ROOT, TASKS
+from panda_deployment.lab_tasks import ROOT, TASKS, task_path
 from panda_deployment.lab_site import validate_camera
 from panda_deployment.perception.lab_pipeline import LabPipeline, foundationpose_runtime, nail_axis, resources
 from panda_deployment.perception.sources import LiveFrameSource, RecordedSequenceSource
 
 
-def check(task, config):
+def check(task, config, *, fixed_axis=False):
     cfg, targets = resources(task, config)
     missing = []
     for key, (mesh, checkpoint, label) in targets.items():
@@ -32,7 +32,7 @@ def check(task, config):
         print("FoundationPose", repo, "weights", weights, "C++", build)
     except (OSError, ValueError) as exc:
         missing.append(str(exc))
-    if "nail_disk" in targets:
+    if "nail_disk" in targets and fixed_axis:
         try:
             print("Nail axis", nail_axis(cfg).camera)
         except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -95,10 +95,13 @@ def main():
     mode.add_argument("--replay", type=Path)
     mode.add_argument("--live", type=Path, help="RealSense YAML with live.camera settings")
     args = parser.parse_args()
+    if args.task == "hammer" and (args.setup_only or args.task_stream or args.check):
+        if args.episode is None or args.episode.resolve() == task_path(args.task):
+            args.episode = task_path(args.task)
     if args.check:
         if args.mock_policy or args.checkpoint or args.task_stream or args.sync_live or args.setup_only or args.visualize:
             parser.error("--check cannot run a policy or stream")
-        return 0 if check(args.task, args.config) else 1
+        return 0 if check(args.task, args.config, fixed_axis=args.episode != task_path(args.task)) else 1
     del args.check
     try:
         return run_perception(**vars(args))
@@ -130,8 +133,9 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
     if not output or (limit is not None and limit < 1):
         raise ValueError("Provide a new --output directory and a positive limit if specified")
     decisions = None
+    auto_disk = task == "hammer" and (task_stream or setup_only) and episode == task_path(task)
     if episode:
-        axis = nail_axis(yaml.safe_load(config.read_text())) if task == "hammer" else None
+        axis = nail_axis(yaml.safe_load(config.read_text())) if task == "hammer" and not auto_disk else None
         decisions = Decisions(task, episode, calibration, replay,
                               preview=preview, nail=axis, task_stream=task_stream or setup_only)
     if replay:
@@ -154,6 +158,8 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
     print("Output", output, flush=True)
 
     def build():
+        if auto_disk:
+            return LabPipeline.build(task, config, output, axis=decisions.nail)
         return LabPipeline.build(task, config, output)
 
     source_name = preview.source if preview else "observation_only"
@@ -162,7 +168,7 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         files = dict(camera=live, episode=episode, calibration=calibration, perception=config,
                      task=ROOT / "configs/tasks" / f"{task}.yaml")
         for key in ("registry", "foundationpose_config", "nail_axis_config"):
-            if cfg.get(key) and (key != "nail_axis_config" or task == "hammer"):
+            if cfg.get(key) and (key != "nail_axis_config" or (task == "hammer" and not auto_disk)):
                 files[key] = ROOT / cfg[key]
         info = metadata(task, source_name, checkpoint, files, experiment=experiment, stage=stage, seed=seed)
         write_json(output / "experiment.json", info)

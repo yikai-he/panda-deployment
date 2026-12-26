@@ -54,6 +54,23 @@ python3 scripts/lab_perception.py --task hammer --config "$P" --check
 
 ## Hammer 钉盘标定
 
+### 默认实机流程
+
+`./scripts/lab hammer policy` 每次启动都会重新估计零位，无需填写 `nail_axis.yaml`。启动前将钉盘完全弹出，露出完整绿色面，使其朝 Base +X，压入方向为 Base −X。固定底座，整轮保持不动。静止的半压入钉盘也可能被当作零位，必须在采集前确认机构已复原。移动或转动底座后停止本轮并重新初始化。现有 Expert 在固定钉盘位置训练，自动初始化不保证任意摆放均可成功。
+
+使用共享的彩色相机外参和对齐深度。按直径 80 mm、厚度 10 mm 的圆盘建模，正面沿 −X 偏移 5 mm 得到盘心。启动时检查轮廓、平面法向（与 +X 偏差不超过 5°）、深度质量和盘心高度（110 ± 15 mm）。这些是软件筛选值，需要结合现场数据复核。锤体与钉盘共同通过 30 帧稳定性检查后，保存本轮零位和沿 −X 压入 34 mm 的目标。核对 `setup.png` 与 `setup.json` 中的 `nail_initialization`、`goal_base_m`。恢复跟踪时沿用原零位。启动前盘心沿轴移动超过 3 mm 时需重新初始化。
+
+在 4090 上可单独做只读采集。需要已有未授权、静止的控制器和运行中的状态 Reader，关闭其他占用相机的进程。正式 Policy 启动时会重新采集。
+
+```bash
+python3 scripts/lab_perception.py --task hammer --setup-only \
+  --live configs/local/camera.yaml --output "outputs/hammer_setup_$(date +%s)"
+```
+
+### 历史回放与自定义回合
+
+以下固定标定流程适用于显式自定义回合、旧回放与独立的固定轴诊断。
+
 整锤使用 FoundationPose。钉盘使用 YOLO 绿色正面掩码和对齐深度。要求钉盘沿固定轴平移，机构无旋转或横向自由度。移动相机或底座后须重新测量。
 
 1. 使钉盘处于未压入位置。在 configs/local/nail_axis.yaml 填入彩色光学坐标系名称和 T_camera_disk_zero。旋转矩阵三列依次为圆盘朝外法向 X、机构 Y 和机构上方 Z，按右手系确定。圆盘自身无法区分绕轴角度，需使用机构方向。已有基座测量时用 inverse(T_base_camera) @ T_base_disk_zero 换算。
@@ -75,7 +92,7 @@ python3 scripts/lab_perception.py --task hammer --config "$P" --live configs/loc
 
 ## 可选的 39 维组帧
 
-设置 calibration.yaml 的 status 为 calibrated，填写标定来源、匹配的相机坐标名和实测 T_base_camera。默认使用仓库内置的任务参数。单独诊断时可以显式传入回合文件。Base 点转 Policy World 为 (-y, x+0.16, z)。推块按初始位置加任务位移，关窗按[本轮两端采集](WINDOW_CLOSE_CN.md)的关闭端把手中心，开窗按标定轨道终点，锤击按标定盘心零位和压入方向计算，勿每帧重算。导出的 CAD 原点已对齐仿真，默认变换为单位阵。若另有坐标修正，在回合 YAML 按物体名提供 T_cad_task_object 的 4×4 矩阵。
+设置 calibration.yaml 的 status 为 calibrated，填写标定来源、匹配的相机坐标名和实测 T_base_camera。默认使用仓库内置的任务参数。单独诊断时可以显式传入回合文件。Base 点转 Policy World 为 (-y, x+0.16, z)。推块按初始位置加任务位移，关窗按[本轮两端采集](WINDOW_CLOSE_CN.md)的关闭端把手中心，开窗按标定轨道终点，锤击按本轮冻结的盘心零位和压入方向计算，勿每帧重算。导出的 CAD 原点已对齐仿真，默认变换为单位阵。若另有坐标修正，在回合 YAML 按物体名提供 T_cad_task_object 的 4×4 矩阵。
 
 回放时将[回合模板](../configs/lab_episode.example.yaml)另存为 `configs/local/replay_cuboid.yaml`，将 decisions 指向相对于该 YAML 的实际文件。回放另需按决策帧对齐的 decisions.jsonl，每行如下。使用实测指垫中点的 Base 坐标和开度，单位米。frame_number 对应 PNG 文件的数字编号。只列真实决策，勿将 30 Hz 相机帧直接用作 8 Hz 决策。帧号对齐由数据提供方完成。
 
@@ -199,7 +216,7 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 | Push Cube / Cuboid | 初始物体中心沿 Base +Y 移动 0.11 或沿 Base +X 移动 0.20 |
 | Button | 初始未按压按钮中心沿 −Z 移动 0.015 |
 | Window | closed_marker_base_m 为关闭时的标记中心，opening_axis_base 为打开方向单位向量。打开目标沿该轴移动 0.22，关闭目标沿用关闭位置 |
-| Hammer | 使用 nail_axis.yaml 的盘心零位与压入方向，目标位移 0.034 |
+| Hammer | 默认启动采集零位，沿 Base −X 压入 0.034 |
 
 四个动态夹爪任务实时模式需将 tcp_offset_ee_m 留空，在 pad_offsets_by_width_m 中填入至少两行实测 [开度, dx, dy, dz]。后三列是控制器 EE 到双指垫中心的偏移，在 EE 系表达。开度从小到大排序，覆盖使用区间。每帧按开度线性插值，再用当前 EE 姿态转至 Base，超范围拒绝观测。回放不需要这张表。
 

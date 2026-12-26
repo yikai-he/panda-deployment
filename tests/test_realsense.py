@@ -591,7 +591,17 @@ def l515_rs(fake_rs, monkeypatch):
     fake_rs.pipeline.depth_profile = depth_profile
     device = fake_rs.devices[1]
     device.name = "Intel RealSense L515"
-    device.first_depth_sensor = lambda: SimpleNamespace(get_depth_scale=lambda: 0.00025)
+    fake_rs.distance_writes = []
+    def write_distance(option, value):
+        assert option == "min_distance"
+        fake_rs.distance_writes.append(value)
+        sensor.distance = value
+
+    sensor = SimpleNamespace(get_depth_scale=lambda: 0.00025, distance=490.,
+                             supports=lambda option: option == "min_distance",
+                             get_option=lambda option: sensor.distance, set_option=write_distance)
+    device.first_depth_sensor = lambda: sensor
+    sys.modules["pyrealsense2"].option.min_distance = "min_distance"
     fake_rs.aligned.data = np.full((720, 1280), 4000, dtype=np.uint16)
     fake_rs.aligned.data[359, 638] = 0
     sdk = sys.modules["pyrealsense2"]
@@ -625,8 +635,30 @@ def test_l515_uses_independent_stream_profiles_and_dynamic_scale(l515_rs):
         assert frame.depth_m[359, 639] == 1 and frame.depth_m[359, 638] == 0
         np.testing.assert_array_equal(frame.K, camera_matrix(fake.intr))
         assert frame.frame_id == "l515_color_optical_frame"
+        assert backend.startup_metrics["min_distance"] == {"original_mm": 490., "actual_mm": 250.}
+        assert fake.distance_writes == [250.]
     finally:
         backend.stop()
+    assert fake.pipeline.stops == 1
+
+
+@pytest.mark.parametrize("failure", ["unsupported", "ignored", "already_set"])
+def test_l515_distance_option(l515_rs, failure):
+    fake, options = l515_rs
+    sensor = fake.devices[1].first_depth_sensor()
+    backend = create_camera(options)
+    if failure == "already_set":
+        sensor.distance = 250.
+        backend.start()
+        backend.stop()
+        assert fake.distance_writes == []
+    else:
+        if failure == "unsupported":
+            sensor.supports = lambda option: False
+        else:
+            sensor.set_option = lambda option, value: None
+        with pytest.raises(RuntimeError, match="min_distance"):
+            backend.start()
     assert fake.pipeline.stops == 1
 
 
@@ -712,8 +744,9 @@ def test_l515_global_time_diagnostic_checks_sensor_support_then_observed_domains
 
         return SimpleNamespace(supports=supports, set_option=set_option, get_depth_scale=lambda: 0.00025)
 
+    active_depth = device.first_depth_sensor()
     device.first_color_sensor = lambda: sensor("rgb", supported[0])
-    device.first_depth_sensor = lambda: sensor("depth", supported[1])
+    device.first_depth_sensor = lambda: active_depth if fake.pipeline.started_count else sensor("depth", supported[1])
     for index, frames in enumerate(fake.pipeline.queue):
         if observed == "hardware_clock" or index == 0 or (observed == "transition" and index == 1):
             frames.color.domain = frames.depth.domain = "hardware_clock"
@@ -785,6 +818,7 @@ def test_l515_reuses_startup_reset_and_revalidates_the_new_profile(reset_rs, l51
     finally:
         backend.stop()
     assert [pipeline.stops for pipeline in reset_rs.started] == [1, 1]
+    assert fake.distance_writes == [250., 490., 250., 490.]
 
 
 def test_l515_brown_map_matches_off_axis_pinhole_rays(l515_rs):

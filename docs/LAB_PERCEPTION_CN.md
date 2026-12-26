@@ -40,6 +40,10 @@ python3 scripts/verify_lab_perception.py
 
 现场无需重新导出 CAD。按[现场初始化](LAB_SETUP_CN.md)运行 `python3 scripts/lab_setup.py init` 补齐缺失模板。核实 L515 序列号、SDK 和外参。
 
+**L515 近距离深度**　五个任务共用的相机后端在每次启动 L515 数据流后、预热前将传感器的 `min_distance` 设置为 250 mm 并回读，包括硬件重置后的新数据流。选项不支持或回读不符时中止启动。关闭数据流时尝试恢复原值，恢复失败时记录警告。此设置独立于软件深度过滤和 YOLO 掩码的 35% 有效深度要求。
+
+在 4090 上单独运行 `python3 scripts/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60`，核对 `camera_startup.min_distance.actual_mm` 为 250。原值可能为 490 mm，会滤掉距离约 390 mm 的按钮帽。启动检查仅验证相机，Button 仍需核对本轮 `setup.png`、`setup.json` 中的初始位置及向下 15 mm 的目标。
+
 默认读取 `configs/local/foundationpose.yaml`。[公共模板](../configs/foundationpose.example.yaml)的路径是占位符。在私有副本中分别核实 repository、cpp_build 和环境 metaworld。实际权重目录仍待在 4090 核实。weights 留空时检查仓库 weights/ 下两个模型的 config.yml 和 model_best.pth。指定独立目录时，仓库 weights/ 仍须指向同一批文件。相对路径从部署仓库根目录解析。使用现有 GPU 环境，实际推理还需 CUDA、Ultralytics、nvdiffrast 和 FoundationPose 依赖。检查模式核对 CAD 摘要及模型路径，缺文件返回非零。实际加载时再核对模型类型与类名。
 
 ```bash

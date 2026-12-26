@@ -8,7 +8,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,36 @@ from .realsense_sdk import load_realsense_sdk
 from .rgbd import bgr_to_rgb, depth_to_metres
 
 log = logging.getLogger(__name__)
+
+
+L515_MIN_DISTANCE_MM = 250.0
+
+
+def _restore_distance(sensor, option, original):
+    try:
+        sensor.set_option(option, original)
+        if not math.isclose(sensor.get_option(option), original, abs_tol=0.1):
+            log.warning("L515 min_distance restore readback differs from %.1f mm", original)
+    except RuntimeError as exc:
+        log.warning("Could not restore L515 min_distance to %.1f mm: %s", original, exc)
+
+
+def _configure_l515_distance(rs, sensor, cleanup):
+    # The L515 option is in millimetres, independent of the Z16 depth scale.
+    option = getattr(rs.option, "min_distance", None)
+    if option is None or not sensor.supports(option):
+        raise RuntimeError("L515 depth sensor does not support min_distance")
+    original = float(sensor.get_option(option))
+    if not math.isfinite(original):
+        raise RuntimeError("Invalid L515 min_distance readback")
+    if not math.isclose(original, L515_MIN_DISTANCE_MM, abs_tol=0.1):
+        cleanup.callback(_restore_distance, sensor, option, original)
+        sensor.set_option(option, L515_MIN_DISTANCE_MM)
+    actual = float(sensor.get_option(option))
+    if not math.isclose(actual, L515_MIN_DISTANCE_MM, abs_tol=0.1):
+        raise RuntimeError(f"L515 min_distance expected {L515_MIN_DISTANCE_MM} mm, got {actual} mm")
+    log.info("L515 min_distance %.1f mm (original %.1f mm)", actual, original)
+    return {"original_mm": original, "actual_mm": actual}
 
 
 class _WarmupTimeout(TimeoutError):
@@ -44,6 +74,7 @@ class _Stream:
     epoch: int
     sdk: Any
     depth_from_color: Any
+    cleanup: ExitStack
     last_numbers: tuple[int, int] | None = None
     last_domains: tuple[Any, Any] | None = None
     last_times: tuple[Any, float, float] | None = None
@@ -392,7 +423,8 @@ class RealSenseCameraBackend:
                              getattr(rs.format, self.color_format), self.fps)
         config.enable_stream(rs.stream.depth, self.depth_width, self.depth_height, rs.format.z16, self.fps)
         published = False
-        sdk_started = False
+        cleanup = ExitStack()
+        profile_started = False
         try:
             if self.enable_global_time:
                 self.startup_metrics["global_time"] = {"requested": True, "options_applied": False}
@@ -401,7 +433,8 @@ class RealSenseCameraBackend:
                 self._check_model(rs, device)
                 self._request_global_time(rs, device)
             profile = pipeline.start(config)
-            sdk_started = True
+            profile_started = True
+            cleanup.callback(pipeline.stop)
             device = profile.get_device()
             self._check_model(rs, device)
             color = profile.get_stream(rs.stream.color).as_video_stream_profile()
@@ -416,7 +449,10 @@ class RealSenseCameraBackend:
                 raise ValueError("active RealSense depth dimensions differ from requested profile")
             if not np.isfinite(K).all() or min(intr.fx, intr.fy) <= 0:
                 raise ValueError("invalid RealSense color intrinsics")
-            scale = device.first_depth_sensor().get_depth_scale()
+            sensor = device.first_depth_sensor()
+            if self.camera_model == "l515":
+                self.startup_metrics["min_distance"] = _configure_l515_distance(rs, sensor, cleanup)
+            scale = sensor.get_depth_scale()
             if not math.isfinite(scale) or scale <= 0:
                 raise ValueError("invalid RealSense depth scale")
             maps = _rectification_maps(intr, rs.distortion, K)
@@ -435,7 +471,7 @@ class RealSenseCameraBackend:
             stream = _Stream(
                 pipeline, device, rs.align(rs.stream.color), serial, K, maps, scale,
                 depth_axis_on_rays, offset, host_clock_domains=host_domains,
-                comparable_pair_domains=host_domains, epoch=epoch, sdk=rs, depth_from_color=extrinsics,
+                comparable_pair_domains=host_domains, epoch=epoch, sdk=rs, depth_from_color=extrinsics, cleanup=cleanup,
             )
             rejects = self._warm_up(stream)
             with self._lock:
@@ -468,8 +504,8 @@ class RealSenseCameraBackend:
             if not published:
                 # stop() can race initialization. Only the thread that owns the
                 # local pipeline closes it until initialization publishes it.
-                if sdk_started:
-                    pipeline.stop()
+                if profile_started:
+                    cleanup.close()
                 else:
                     with suppress(RuntimeError):
                         pipeline.stop()
@@ -640,7 +676,7 @@ class RealSenseCameraBackend:
         with self._lock:
             stream, self._stream = self._stream, None
         if stream is not None:
-            stream.pipeline.stop()
+            stream.cleanup.close()
 
 
 def create_camera(options: Mapping[str, Any]) -> RealSenseCameraBackend:

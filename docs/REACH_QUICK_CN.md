@@ -1,6 +1,6 @@
 # Reach 三步启动
 
-两台电脑同步同一提交后重启控制器和策略。Reach 的固定目标为 Policy World (0.072981499, 0.710571349, 0.15) m。七任务的实测 EE 合速度超过 40 mm/s 告警，超过 80 mm/s 停止，独立 Cartesian Home 共用该阈值。旧的本地任务、回合和限位文件不参与默认启动。
+两台电脑同步同一提交后重启控制器和策略。每轮启动 Policy 前摆放 40 mm 方块。默认用 30 个稳定样本估计方块中心的 Base XY，目标 Base Z 固定为 150 mm，以基座安装面为零点。训练时方块中心范围为 Base X 485–615 mm、Y −88–12 mm，高度在 80–250 mm 之间采样。建议在此 XY 区域摆放，核对 setup.json 和 setup.png，目标超出 TCP 工作区会拒绝就绪。回合内目标保持不变。七任务的实测 EE 合速度超过 40 mm/s 告警，超过 80 mm/s 停止，独立 Cartesian Home 共用该阈值。旧的本地任务、回合和限位文件不参与默认启动。
 
 首次在 Opti 的 configs/local/opti.env 中设置 ROS_MASTER_URI、ROS_IP、PANDA_ROBOT_ADDRESS。已有环境变量也可直接使用。沿用 Noetic 和 ~/yxt/catkin_ws/devel。4090 使用 metaworld 环境及 configs/local/lab.env，ROS_STATE_TOPIC 应为 /panda_hardware/state。
 

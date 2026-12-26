@@ -93,7 +93,8 @@ def test_local_config(tmp_path, monkeypatch):
     episode = tmp_path / "episode.yaml"
     episode.write_text("task: reach")
     resolved = lab_site.episode_settings("reach", episode, task_stream=True)
-    assert resolved["goal_world_m"] == [.072981499, .710571349, .15]
+    assert resolved["goal_world_m"] == "auto"
+    assert resolved["table_z_base_m"] == 0 and resolved["reach_height_m"] == .15
     assert resolved["tcp_offset_ee_m"][2] == pytest.approx(home_tcp("reach")[2]-.149)
     assert resolved["T_cad_task_object"]["cube"] == task["T_cad_task_object"]
     episode.write_text("task: reach\ntcp_offset_ee_m: [0,0,0]")
@@ -337,4 +338,5 @@ def test_builtin_experiment(task, monkeypatch):
     settings = lab_site.episode_settings(task, episode, task_stream=True)
     assert settings["success_frames"] == 3
     if task == "reach":
-        assert settings["goal_world_m"] == [.072981499, .710571349, .15]
+        assert settings["goal_world_m"] == "auto"
+        assert settings["table_z_base_m"] == 0 and settings["reach_height_m"] == .15

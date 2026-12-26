@@ -51,6 +51,11 @@ def episode_settings(task, path, *, task_stream=False):
         raise ValueError("Episode task mismatch")
     if task == "reach":
         cfg = load_task(task)
+        # The default lab datum is the base mounting plane. Explicit custom
+        # episodes may still supply a different table height or a fixed goal.
+        if "goal_world_m" not in data and cfg["goal_world_m"] == "auto" and "goal_mode" not in data:
+            data.setdefault("table_z_base_m", 0.0)
+            data.setdefault("reach_height_m", .15)
         data.setdefault("goal_world_m", cfg["goal_world_m"])
         data.setdefault("T_cad_task_object", {"cube": cfg["T_cad_task_object"]})
         data.setdefault("tcp_offset_ee_m", CLOSED_OFFSET)

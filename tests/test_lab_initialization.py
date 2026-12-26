@@ -63,6 +63,8 @@ class Scene:
         self.history.add(dict(state(stamp), status="ok", controller_sequence=self.n,
                               controller_status=status, task_steps=0, task_start_sequence=0))
         f = replace(frame(self.n), acquisition_monotonic_ns=stamp, stream_epoch=epoch)
+        if self.task == "reach":
+            x += .45  # synthetic camera translation adds another 100 mm in Base
         tracked = {k: replace(v, T_frame_object=T(x+i)) for i, (k,v) in enumerate(poses(self.task, self.n).items())}
         self.latest.publish(f, tracked, 1)
         return self.clock.tick(self.latest.read(), self.history, stamp)
@@ -74,7 +76,7 @@ class Scene:
 
 
 @pytest.mark.parametrize("task,goal", [
-    ("push_cube", [.1,.11,2]), ("push_cuboid", [.3,0,2]), ("reach", [.1,0,.25]),
+    ("push_cube", [.1,.11,2]), ("push_cuboid", [.3,0,2]), ("reach", [.55,0,.25]),
     ("button", [.1,0,1.985]), ("window_open", [.32,0,2]), ("window_close", [.1,0,2]),
     ("hammer", [1.066,0,2])])
 def test_auto_before_authorization(tmp_path, task, goal):
@@ -239,3 +241,21 @@ def test_reach_setup_remains_bounded_and_blocks_early_grant(tmp_path):
     with pytest.raises(RuntimeError, match="Authorization"):
         s.tick(status="armed")
     assert not s.calls
+
+
+def test_reach_auto_rejects_outside_workspace_before_ready(tmp_path):
+    s = Scene(tmp_path, "reach")
+    with pytest.raises(ValueError, match="outside Base TCP workspace"):
+        s.hold(x=.22)
+    assert not (tmp_path / "setup.json").exists()
+
+
+@pytest.mark.parametrize("x", [-.065, .065])
+def test_reach_frozen_goal_reaches_policy(tmp_path, x, monkeypatch):
+    s = Scene(tmp_path, "reach", table_z_base_m=0.)
+    s.hold(x=x)
+    goal = json.loads((tmp_path / "setup.json").read_text())
+    np.testing.assert_allclose(goal["goal_base_m"], [.55+x, 0., .15])
+    monkeypatch.setattr(lab_async.time, "monotonic_ns", lambda: s.n * 125000000)
+    assert "policy" in s.tick(x=x+.002, status="armed")
+    np.testing.assert_allclose(s.calls[0][36:], [0., .71+x, .15], atol=1e-7)

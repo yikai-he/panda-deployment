@@ -203,6 +203,12 @@ class Initialization:
 
         self.episode.freeze_goal(point)
         goal = transform_point(self.base_world, self.episode.goal)
+        if self.episode.task == "reach" and self.episode.mode == "auto":
+            from .franky_motion import Limits
+            low, high = Limits.lab_task("reach").tcp_workspace
+            if not (np.all(goal >= low) and np.all(goal <= high)):
+                raise ValueError(f"Reach goal {goal.tolist()} outside Base TCP workspace {low} to {high}. "
+                                 "Reposition the cube and restart Policy.")
         if self.captured and np.linalg.norm(point - self.episode.goal) <= self.episode.radius:
             raise ValueError("Initial object already at captured goal")
         if self.reference:

@@ -54,7 +54,7 @@ Reach、Push Cuboid、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同�
 
 | 方式 | 操作 |
 |---|---|
-| 自动 | 设置 `goal_mode: auto`，也兼容 `goal_world_m: auto`。按[各任务几何规则](LAB_PERCEPTION_CN.md#回合管理与实测反馈)从稳定初态或标定终点计算。Reach 另填实测 `table_z_base_m`，按钮应处于释放状态。Hammer 同时采集锤和钉盘，盘心须在标定零位 3 mm 内。 |
+| 自动 | 设置 `goal_mode: auto`，也兼容 `goal_world_m: auto`。按[各任务几何规则](LAB_PERCEPTION_CN.md#回合管理与实测反馈)从稳定初态或标定终点计算。Reach 自定义自动回合另填实测 `table_z_base_m`，按钮应处于释放状态。Hammer 同时采集锤和钉盘，盘心须在标定零位 3 mm 内。 |
 | 两次摆放 | 仅推块和开关窗支持 `goal_mode: capture`。先把物体或窗标记摆在期望终点并保持静止，启动采集。看到 `goal.png` 和恢复提示后，将场景恢复到初态，退出操作区域，在推理终端按 Enter。无交互终端时可在本次输出目录创建空文件 `initial.ready`。第二次稳定后才保存完整设置。 |
 | 固定 | 在 `goal_world_m` 填写 Policy World 下实测的三维坐标，单位为米，删除显式的 auto 或 capture 模式。仍需采集稳定初态。 |
 | 复用 | 设置 `setup_from` 指向上次的 `setup.json`，路径相对于本回合 YAML。此项优先，跳过终点采集，重新测量初态。要求任务、相机坐标系、外参、CAD 修正和钉盘零位相符，每个物体中心与参考初态相差不超过 5 mm。 |
@@ -138,7 +138,7 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 
 | 任务 | 观测对象 | 仿真目标参数 | 夹爪 |
 |---|---|---|---|
-| [reach](../configs/tasks/reach.yaml) | Cube | Policy World 定点，半径 50 mm | 固定闭合 |
+| [reach](../configs/tasks/reach.yaml) | Cube | 初始方块上方，半径 50 mm | 固定闭合 |
 | [push_cube](../configs/tasks/push_cube.yaml) | Push Cube | Base +Y 110 mm，半径 35 mm | 固定闭合 |
 | [push_cuboid](../configs/tasks/push_cuboid.yaml) | 长方体 | Base +X 200 mm，半径 60 mm | 策略控制 |
 | [button](../configs/tasks/button.yaml) | 按钮帽 | 激活深度 15 mm | 策略控制 |
@@ -155,13 +155,9 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 
 ## Reach 迁移与配置
 
-Reach 内置目标采用 Policy World 坐标，单位为米。移动方块不会改变该固定目标。
+Reach 内置 `goal_world_m: auto`。每轮开始前手动摆放方块，目标采用初始稳定中心的 XY 和 Base Z 150 mm。就绪后目标冻结，重新注册不会更新目标。训练时方块中心在 Base X 485–615 mm、Y −88–12 mm 内采样，目标高度在 80–250 mm 内采样。实机固定高度只覆盖其中一个切面。
 
-```yaml
-goal_world_m: [0.072981499, 0.710571349, 0.15]
-```
-
-正式运行前检查 `setup.png` 中的固定目标和实际场景。用 `python3 scripts/lab_setup.py check --role gpu --task reach` 检查推理环境。
+正式运行前检查 `setup.png` 中的本轮目标和实际场景。用 `python3 scripts/lab_setup.py check --role gpu --task reach` 检查推理环境。
 
 控制机继续使用 `./scripts/panda_controller --task reach --start --confirm-fci-and-collision-settings`。该命令连接硬件，按[实机部署流程](REAL_DEPLOYMENT_CN.md)完成现场检查后才可启动。发送端使用下方统一的 --execute-task-log 命令，路径替换为本次 Reach 的 frames.jsonl。一次授权对应一次评估，下一回合重新启动推理进程。
 

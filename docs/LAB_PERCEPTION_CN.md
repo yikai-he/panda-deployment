@@ -191,7 +191,7 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 
 | 任务 | goal_world_m 设为 auto 时的输入和算法 |
 |---|---|
-| Reach | 实机固定目标来自 tasks/reach.yaml。正式和诊断回合均可显式选择 auto，使用初始方块 XY，实测 table_z_base_m 加 reach_height_m，默认 0.15，范围 0.08 至 0.25 |
+| Reach | 默认 auto，初始稳定方块 XY 加固定 Base Z 0.15 m。显式自定义 auto 使用 table_z_base_m 加 reach_height_m，后者默认 0.15，范围 0.08 至 0.25 |
 | Push Cube / Cuboid | 初始物体中心沿 Base +Y 移动 0.11 或沿 Base +X 移动 0.20 |
 | Button | 初始未按压按钮中心沿 −Z 移动 0.015 |
 | Window | closed_marker_base_m 为关闭时的标记中心，opening_axis_base 为打开方向单位向量。打开目标沿该轴移动 0.22，关闭目标沿用关闭位置 |

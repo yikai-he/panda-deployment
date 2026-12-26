@@ -26,6 +26,7 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
     cmd = [str(ROOT / "scripts/panda_reset"), "--cartesian-home"]
     result = json.loads(subprocess.check_output(cmd))
     assert result["execution_disabled"] and not result["gripper_commands"]
+    assert result["route"]["start_orientation_limit_deg"] == 5
     backend = Mock()
     monkeypatch.setattr(cli, "open_robot", backend)
     args = []
@@ -71,9 +72,24 @@ def test_skip(rig):
     rig.robot.move.assert_not_called()
 
 
-def test_no_large_rotation_on_direct_return(rig):
-    with pytest.raises(RuntimeError, match="orientation"):
-        rig.run([frame(i,.1) for i in range(4)])
+@pytest.mark.parametrize("degrees", [3.0938066058, 4.999, 5.0])
+def test_direct_return_start_limit(rig, degrees):
+    angle = math.radians(degrees)
+    rig.robot.poll_motion.side_effect = [True, True] + [False] * 5 + [True]
+    states = [frame(i, angle) for i in range(4)]
+    states.extend(frame(3+i, angle * (6-i) / 6) for i in range(1, 7))
+    rig.run(states + [frame(10, 0), frame(11, 0)])
+    rig.robot.move.assert_called_once_with("home", asynchronous=True)
+
+
+@pytest.mark.parametrize("measured,commanded,reason", [
+    (5.001, 4.9, "within 5 degrees"), (4.9, 5.001, "within 5 degrees"),
+    (3.1, 2.0, "orientations disagree"),
+])
+def test_direct_return_rejects_bad_orientation(rig, measured, commanded, reason):
+    with pytest.raises(RuntimeError, match=reason):
+        rig.run([frame(i, math.radians(measured), O_T_EE_c=frame(i, math.radians(commanded)).O_T_EE)
+                 for i in range(4)])
     rig.robot.move.assert_not_called()
 
 

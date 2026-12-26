@@ -12,6 +12,7 @@ from .franky_motion import (
 from .franky_readonly import FrankyReadOnlyBackend
 
 HOME = LAB_HOME_EE
+DIRECT_HOME_START_LIMIT_DEG = 5
 XYZW = (0.0, 0.0, 0.0, 1.0)
 # Recorded old MA flange-to-EE frame in libfranka column-major order.
 C = math.sqrt(0.5)
@@ -128,8 +129,11 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
         return
     before, current, rotation = await_rest(start)
     # Direct local return must not initiate a large wrist reorientation.
-    if max(orientation_error(q, XYZW) for q in (before.ee_quaternion_base_xyzw, rotation)) > ORIENTATION_TOLERANCE_RAD:
-        raise RuntimeError("direct Cartesian Home requires start orientation within 1 degree of Home")
+    start_angle = max(orientation_error(q, XYZW) for q in (before.ee_quaternion_base_xyzw, rotation))
+    # Allow roundoff from matrix-to-quaternion conversion at exactly 5 degrees.
+    if start_angle > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
+        raise RuntimeError(f"direct Cartesian Home requires start orientation within "
+                           f"{DIRECT_HOME_START_LIMIT_DEG} degrees of Home")
     if (math.dist(before.ee_position_base_m, start.ee_position_base_m) > limits.preview_tolerance
             or math.dist(current, cmd) > limits.preview_tolerance
             or orientation_error(before.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw) > route.home_tolerance_rad

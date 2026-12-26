@@ -10,7 +10,9 @@ import sys
 from dataclasses import asdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.cartesian_home import HOME, LAB_TASK_START, XYZW, factors, home_motion, run_home
+from panda_deployment.cartesian_home import (
+    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, XYZW, factors, home_motion, run_home,
+)
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.reach_warnings import EventLog, ReachWarnings
@@ -38,7 +40,8 @@ def main(argv=None):
                    measured_ee_speed_warning_m_s=limits.measured_ee_speed_warning_m_s,
                    timeout_s=limits.timeout, tracking_error_limit_m=limits.tracking_error_limit_m,
                    torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold,
-                   route=dict(**asdict(LAB_TASK_START), workspace_min_base_m=limits.workspace_min,
+                   route=dict(**asdict(LAB_TASK_START), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
+                              workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
     if args.execute or args.check_sdk:
         if not check_sdk()["matches_target_python_abi_and_versions"]:

@@ -38,7 +38,7 @@ cd ~/yikai/panda-deployment
 
 **下方命令会直接运动，没有第二次确认。** 先确认现场工具、碰撞设置、整臂和线缆净空、制动余量与急停装置。仅在当前起点适合直接返回时使用。Franky 在线生成轨迹，程序不预先验证整臂避障，输出中的 `route_checked` 始终为 false。若 XDG_RUNTIME_DIR 下仍有 panda-action-xyz.sock，脚本会拒绝连接，先核实控制器归属，不要手动删文件绕过检查。
 
-使用本地交互终端。连接时会应用碰撞设置。旧 `--execute` 会被拒绝。复查起点时，实测与指令姿态各自相对 Home 的偏差必须在 1° 以内。
+使用本地交互终端。连接时会应用碰撞设置。旧 `--execute` 会被拒绝。复查起点时，实测与指令姿态各自相对 Home 的偏差必须在 5° 以内。此限制仅用于直接复位起点。实测与指令姿态之间的偏差仍不得超过 1°，到达 Home 时的姿态容差仍为 0.002 rad。
 
 独立 Home 不监听 `panda_motion_test.py --stop`。运动中 Ctrl+C 会触发软件中断处理，不能保证即时制动。有危险时立即按现场物理急停流程处置，参见 [Franka 产品手册](https://download.franka.de/documents/100010_Product%20Manual%20Franka%20Emika%20Robot_10.21_EN.pdf#page=84)。
 

@@ -164,6 +164,9 @@ class Controller:
             )
             self.sample = sample
             if self.diagnostics.open and self.diagnostics.policy in MEASURED_POLICIES:
+                if self.diagnostics.policy in DYNAMIC_POLICIES:
+                    self.diagnostics.peak_tracking_m = max(
+                        self.diagnostics.peak_tracking_m, math.dist(sample.ee_position_base_m, self.commanded_position))
                 self.diagnostics.observe_command(previous_commanded, previous, sample,
                                                  self.limits.measured_ee_speed_warning_m_s)
         except Exception as exc:
@@ -697,7 +700,8 @@ class Controller:
                 self.fault_reason = self.fault_reason or issue
             horizon = issue is None and self.fault_reason is None
             diag.window_geometry = diag.geometry(self.sample)
-        if confirmed and not interrupt_failed and snapshot and diag.warnings and not task_finished:
+        if (confirmed and not interrupt_failed and snapshot and not task_finished
+                and (diag.warnings or diag.policy in DYNAMIC_POLICIES)):
             diag.stop_observation(self.sample, sample, snapshot[0])
         if diag.open and diag.warnings and (task_finished or (confirmed and not interrupt_failed)):
             diag.endpoint(sample)

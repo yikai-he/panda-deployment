@@ -384,6 +384,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     or request.state_sequence <= controller.pause_anchor
                     or not any(seq == request.state_sequence and 0 <= now - stamp <= 200_000_000
                                for seq, stamp, _ in recent)):
+                controller.diagnostics.pre_echo_skips += 1
                 return None
         if not request.execute_xyz:
             reply, last_preview_sequence = preview_action(

@@ -8,7 +8,7 @@ import numpy as np
 
 from .control_protocol import PERIOD_NS, PUSH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, finite_vector, positive_int, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
-from .lab_tasks import CONTROL, DYNAMIC_POLICIES, DYNAMIC_TASKS, DYNAMIC_TCP_BOUNDS, LAB_POLICY_IDS, mode
+from .lab_tasks import DYNAMIC_TCP_TARGET_MARGIN_M, CONTROL, DYNAMIC_POLICIES, DYNAMIC_TASKS, DYNAMIC_TCP_BOUNDS, LAB_POLICY_IDS, mode
 from .policy import LAB_WORLD_FROM_BASE, LAB_GRIPPER_ACTION, TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
 
 
@@ -231,9 +231,10 @@ class ActionAdapter:
             rotation = rotation_matrix_xyzw(desired_orientation)
             offsets = self.pads.table[:, 1:] @ rotation.T
             lower, upper = dynamic_tcp_workspace
-            # Keep roundoff inside the strict hardware check (1 nm).
-            low = np.maximum(lower, DYNAMIC_TCP_BOUNDS[0]) - offsets.min(axis=0) + 1e-9
-            high = np.minimum(upper, DYNAMIC_TCP_BOUNDS[1]) - offsets.max(axis=0) - 1e-9
+            # The physical box remains unchanged. Reserve tracking and braking
+            # room on all six faces, in addition to the gripper opening span.
+            low = np.maximum(lower, DYNAMIC_TCP_BOUNDS[0]) - offsets.min(axis=0) + DYNAMIC_TCP_TARGET_MARGIN_M
+            high = np.minimum(upper, DYNAMIC_TCP_BOUNDS[1]) - offsets.max(axis=0) - DYNAMIC_TCP_TARGET_MARGIN_M
             if not np.all(low <= high):
                 raise ValueError("No feasible TCP workspace across gripper openings")
             bounded = np.clip(ee_target, low, high)

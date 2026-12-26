@@ -256,12 +256,24 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 策略在保持长轴的八种等价姿态中优先选局部 Z 朝上的方向，首帧参考 Base，后续参考上一帧。实测倾斜和位置保留。决策记录的 `cuboid_orientation` 包含原始和策略使用的 World 四元数。
 
+### 动态任务的目标余量与复盘
+
+四项任务共用 `DYNAMIC_TCP_TARGET_MARGIN_M`。以竖直姿态为例，最低 EE 目标从约 97.37 mm 提高到 101.37 mm。硬件 TCP 下限仍为 23 mm，所有开度节点均须通过实测、指令和目标检查。如果裁剪要求反向拉回，控制器会拒绝该请求。
+
+4 mm 是本次故障回放的临时工程估计。Push 回合 `b032534a` 中，触发时 EE 跟踪误差 0.853 mm，速度 21.48 mm/s。以中断至首次停车检查失败的约 118 ms 做匀速外推，得到 2.53 mm，和跟踪误差相加后向上取整。该回合未确认停车，外推值无法证明最大停车距离，尤其在更高速度或不同负载下。仓库 `offline_experiments/phase6c/p1.csv` 的 MMM 停车峰值 0.737 mm 仅为理想反馈仿真。应按现场同步记录的最大外移量和跟踪误差复核余量。
+
+Opti 的 `Panda episode` 摘要新增以下字段。
+
+- `dynamic_tcp.feedback_width` 按新鲜夹爪反馈和指垫模型估算 TCP，反馈缺失或过期时为 null。`worst_opening` 给出最近边界的开度节点。两者都含位置、最近轴和边界面、带符号净余量以及越界轴和越界毫米数。
+- `peak_tracking_error_m` 记录采样期间的最大 EE 跟踪误差。`stop_feedback.net_m` 只记录已确认停车前后两次采样的净位移。停车未确认时不填，SDK 阻塞期间的峰值未知。
+- `dynamic_timing` 汇总策略频率、夹爪回显次数、超周期次数、平均及最长延迟、回显到下次夹爪发送的平均间隔和因状态早于回显或无有效匹配而丢弃的请求数。夹爪发送次数可能少于动作接纳次数，实际频率以 `observed_action_acceptance_hz` 为准。
+
 ### 现场参数与离线核对
 
 1. 仅 Hammer 按[钉盘标定说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)核实相机外参、盘心零位和压入轴。回合配置使用 task 为 hammer，goal_world_m 为 auto，tcp_offset_ee_m 留空。自动目标为沿轴压入 34 mm。
 2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。窗户的关闭位置与开窗方向仍需现场提供，见 `WINDOW_FIXTURE`。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
-4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，边界向内留 1 nm 处理浮点舍入。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
+4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 
 ```bash
 python3 scripts/lab_setup.py check --role controller --task hammer

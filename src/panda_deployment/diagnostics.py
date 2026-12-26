@@ -9,7 +9,7 @@ from typing import Optional, TYPE_CHECKING
 from .task_progress import episode_outcome
 from .perception.transforms import transform_point
 from .reach_warnings import NEAR_FRACTION, ReachWarnings
-from .lab_tasks import LAB_REACH_RADIUS_M, STREAM_POLICIES
+from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, LAB_REACH_RADIUS_M, STREAM_POLICIES
 from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ
 from .franky_motion import ActiveTargetError, ee_distances, translation_delta
 
@@ -32,6 +32,8 @@ def configuration_summary(limits, execution_mode):
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
         relative_dynamics_factor=d.factors, theoretical_planner_axis_limits_si=d.planner_axis_limits,
     )
+    if getattr(limits, "dynamic_tcp_workspace", None) is not None:
+        values["dynamic_tcp_target_margin_m"] = DYNAMIC_TCP_TARGET_MARGIN_M
     if limits.tcp_workspace is not None:
         values["tcp_workspace_min_base_m"], values["tcp_workspace_max_base_m"] = limits.tcp_workspace
     if limits.measured_ee_speed_warning_m_s is not None:
@@ -163,6 +165,34 @@ def log_motion_event(logger, phase, sample, raw, level, details):
     })
 
 
+def dynamic_tcp_snapshot(limits, sample, gripper, now):
+    """Describe the measured EE at feedback width and at the tightest pad knot."""
+    from .action_adapter import PadCalibration
+    from .gripper import gripper_width
+    from .perception.transforms import rotation_matrix_xyzw
+
+    pads = PadCalibration(limits.pad_offsets_by_width_m)
+    rotation = rotation_matrix_xyzw(sample.ee_quaternion_base_xyzw)
+    low, high = limits.dynamic_tcp_workspace
+
+    def describe(width):
+        tcp = sample.ee_position_base_m + rotation @ pads.offset(width)
+        clearance, axis, face = min(
+            (float(gap), axis, face)
+            for axis, value, lo, hi in zip("xyz", tcp, low, high)
+            for gap, face in ((value - lo, "min"), (hi - value, "max"))
+        )
+        return dict(width_m=float(width), tcp_base_m=tcp.tolist(), nearest_axis=axis,
+                    nearest_face=face, clearance_mm=clearance * 1000,
+                    violation_axis=axis if clearance < 0 else None,
+                    violation_mm=max(0., -clearance * 1000))
+
+    width = gripper_width(gripper, now)
+    worst = min((describe(w) for w in pads.table[:, 0]), key=lambda r: r["clearance_mm"])
+    return dict(feedback_width=describe(width) if width is not None else None,
+                worst_opening=worst, target_margin_mm=1000 * DYNAMIC_TCP_TARGET_MARGIN_M)
+
+
 class EpisodeDiagnostics:
     """One bounded summary per authorization. No per-tick logging or history."""
 
@@ -194,6 +224,10 @@ class EpisodeDiagnostics:
         self.response_sums = [0.] * 5
         self.window_geometry = self.window_due_ns = None
         self.stop_feedback = None
+        self.echo_count = self.echo_over_period = self.pre_echo_skips = 0
+        self.last_echo_ns = None
+        self.after_echo_ns = self.after_echo_count = 0
+        self.echo_sum_ms = self.echo_max_ms = self.peak_tracking_m = 0.
         self.final_submitted = self.final_joined = self.final_idle = self.endpoint_geometry = None
         self.first_inside_step = self.final_timeout_phase = None
         self.dropped_events = self.diagnostic_errors = 0
@@ -203,9 +237,21 @@ class EpisodeDiagnostics:
             self.event("INFO", "authorized", steps=authorized)
 
     def event(self, level, event, **fields):
-        if self.events is None:
-            return
         try:
+            if event == "robotiq_ack" and self.open:
+                delay = fields["ack_ms"]
+                self.echo_count += 1
+                self.echo_sum_ms += delay
+                self.echo_max_ms = max(self.echo_max_ms, delay)
+                self.last_echo_ns = fields.get("feedback_ns")
+                if self.period_ns and delay * 1e6 > self.period_ns:
+                    self.echo_over_period += 1
+            elif event == "robotiq_sent" and self.last_echo_ns is not None:
+                self.after_echo_ns += fields["sent_ns"] - self.last_echo_ns
+                self.after_echo_count += 1
+                self.last_echo_ns = None
+            if self.events is None:
+                return
             if not self.events.send(dict(severity=level, event=event, session=self.session,
                                          episode_start_ns=self.start, **fields)):
                 self.dropped_events += 1
@@ -482,6 +528,24 @@ class EpisodeDiagnostics:
                 last_rejection_category=self.rejection_category,
                 action_event_counts=dict(self.action_events),
             )
+            if self.policy in DYNAMIC_POLICIES:
+                row["dynamic_timing"] = dict(
+                    policy_hz=1e9 / self.period_ns if self.period_ns else None,
+                    echo_count=self.echo_count, echo_over_period=self.echo_over_period,
+                    mean_ack_ms=self.echo_sum_ms / self.echo_count if self.echo_count else None,
+                    max_ack_ms=self.echo_max_ms if self.echo_count else None,
+                    mean_echo_to_next_send_ms=(self.after_echo_ns / self.after_echo_count / 1e6
+                                               if self.after_echo_count else None),
+                    pre_echo_skips=self.pre_echo_skips)
+                row["peak_tracking_error_m"] = self.peak_tracking_m
+                row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None
+                row["dynamic_tcp"] = None
+                if sample is not None:
+                    try:
+                        row["dynamic_tcp"] = dynamic_tcp_snapshot(limits, sample, gripper, now)
+                    except Exception:
+                        self.diagnostic_errors += 1
+                row["diagnostic_errors"] = self.diagnostic_errors
             if self.warnings:
                 row["reach_lifecycle"] = self.lifecycle(reason, now)
                 row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None

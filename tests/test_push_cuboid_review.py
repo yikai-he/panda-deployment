@@ -85,4 +85,68 @@ def test_push_boundary_from_logged_receipt():
                                 dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
     assert candidate.target_limit_reasons == ("training_target_bounds", "dynamic_tcp_workspace")
     limits.check_tcp(candidate.candidate_ee_target_base_m, q, "target")
-    np.testing.assert_allclose(candidate.candidate_ee_target_base_m, old_target, rtol=0, atol=2e-9)
+    np.testing.assert_allclose(candidate.candidate_ee_target_base_m, old_target + [0, .004, 0], rtol=0, atol=2e-9)
+
+
+@pytest.mark.parametrize("task", DYNAMIC_TASKS)
+def test_dynamic_margin_replays_low_push_target_without_changing_guard(task):
+    from panda_deployment.diagnostics import dynamic_tcp_snapshot
+    from panda_deployment.lab_tasks import HAMMER_START_XYZW
+    adapter, limits = load_lab_controller(task, None)
+    q = HAMMER_START_XYZW if task == "hammer" else (0, 0, 0, 1)
+    def state(z):
+        return RobotMeasurement(1, (.524094, -.050078, z), q, (0,)*7, (0,)*7, (0,)*6, .08)
+
+    # Recreate the downward request from the last submission near the old floor.
+    target = adapter.preview([.999, -.998, -1, -.92], measurement=state(.108),
+                             dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+    assert target.candidate_ee_target_base_m[2] == pytest.approx(.101370419)
+    assert limits.dynamic_tcp_workspace[0][2] == .023
+    actual = state(.097351870848)
+    with pytest.raises(RuntimeError, match="actual TCP"):
+        limits.check_tcp(actual.ee_position_base_m, q, "actual")
+    feedback = dict(host_observed_monotonic_ns=1, registers=dict(gPO=3))
+    snapshot = dynamic_tcp_snapshot(limits, actual, feedback, 2)
+    assert snapshot["feedback_width"]["violation_axis"] is None
+    worst = snapshot["worst_opening"]
+    assert worst["width_m"] == .01
+    assert worst["violation_axis"] == "z" and worst["nearest_face"] == "min"
+    assert worst["violation_mm"] == pytest.approx(.018548152)
+    assert dynamic_tcp_snapshot(limits, actual, feedback, 400000000)["feedback_width"] is None
+    # The target margin must not create an automatic recovery move.
+    with pytest.raises(ValueError, match="reverse"):
+        adapter.preview([0, 0, -1, 0], measurement=state(.099),
+                        dynamic_tcp_workspace=limits.dynamic_tcp_workspace)
+
+
+def test_dynamic_timing_and_stop_summary():
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from panda_deployment.diagnostics import EpisodeDiagnostics
+    adapter, limits = load_lab_controller("push_cuboid", None)
+    diag = EpisodeDiagnostics()
+    diag.period_ns = 125000000
+    diag.begin("test", 0, "action-task", adapter.policy_task, 200, None)
+    for i, delay in enumerate((100, 125, 180)):
+        sent = i * 300000000
+        diag.event("INFO", "robotiq_sent", sent_ns=sent)
+        diag.event("INFO", "robotiq_ack", ack_ms=delay, feedback_ns=sent + delay * 1000000)
+    pose = dict(ee_position_base_m=(.5, 0, .2), ee_quaternion_base_xyzw=(0, 0, 0, 1))
+    start = SimpleNamespace(robot_time_ms=1, host_observed_monotonic_ns=1000000, **pose)
+    end = SimpleNamespace(robot_time_ms=10, host_observed_monotonic_ns=10000000, **pose)
+    diag.stop_observation(start, end, 1000000)
+    logger = Mock()
+    diag.emit(logger, now=1000000, timestamp=1, sample=start, raw=None, commanded=None,
+              gripper=None, limits=limits, submitted_target=None, stage="moving", reason="stop_requested",
+              status="stopped", stop_requested=True, stop_confirmed=True)
+    row = json.loads(logger.log.call_args.args[-1])
+    timing = row["dynamic_timing"]
+    assert timing["echo_count"] == 3 and timing["echo_over_period"] == 1
+    assert timing["mean_ack_ms"] == 135 and timing["max_ack_ms"] == 180
+    assert timing["mean_echo_to_next_send_ms"] == 187.5
+    assert row["stop_feedback"]["net_m"] == 0
+    assert row["stop_feedback"]["peak_excursion_m"] is None
+    assert row["dynamic_tcp"]["worst_opening"]["violation_mm"] == 0
+    diag.begin("test", 2, "action-task", adapter.policy_task, 200, None)
+    assert diag.echo_count == 0 and diag.stop_feedback is None

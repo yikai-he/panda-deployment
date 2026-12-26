@@ -28,6 +28,8 @@ _PAD_DZ_MM = (
     -70.152437, -68.982003, -67.642542, -66.120158, -64.397135,
     -62.450533, -60.250000,
 )
+# Provisional target buffer only. See LAB_V3_TASKS_CN for trace and stop assumptions.
+DYNAMIC_TCP_TARGET_MARGIN_M = .004
 DYNAMIC_TCP_BOUNDS = ((.300, -.185, .023), (.700, .140, .340))
 DYNAMIC_TOOL = dict(
     pad_offsets_by_width_m=tuple((i / 200., 0., 0., dz / 1000.)

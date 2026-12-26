@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from itertools import permutations, product
 from pathlib import Path
 
 import numpy as np
@@ -12,24 +11,12 @@ import yaml
 
 from .control_protocol import PUSH_TASK, LAB_REACH_TASK, REACH_TASKS
 from .lab_tasks import CONTROL, LAB_REACH_RADIUS_M, GoalStreak, HorizonMetrics
+from .perception.cube_symmetry import CUBE_ROTATIONS
 from .perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from .perception.transforms import compose, rotation_xyzw, validate_transform
 from .lab_policy import LabPolicy
 from .policy import CubePolicy, check_lab_reach_frames, checked_action, checked_observation, task_control
 from .policy_state import RosPolicyState, _position, _positive_seconds
-
-
-def _cube_rotations() -> np.ndarray:
-    axes = np.eye(3)
-    signed_permutations = (
-        axes[:, permutation] * signs
-        for permutation in permutations(range(3))
-        for signs in product((-1, 1), repeat=3)
-    )
-    return np.stack([rotation for rotation in signed_permutations if np.linalg.det(rotation) > 0])
-
-
-CUBE_ROTATIONS = _cube_rotations()
 
 
 def canonical_reach_cube_quaternion(rotation: np.ndarray) -> np.ndarray:

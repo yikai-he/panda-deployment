@@ -274,5 +274,8 @@ class Decisions:
                 return {"observation_error": str(exc), "episode": dict(
                     status=fault, task_success=False, geometry_reached=None, execution_disabled=True)}
             return {"observation_error": str(exc)}
-        return self.episode.advance(obs, self.preview, row.get("evidence"),
-                                    executed_steps=row.get("executed_steps") if self.reader else None)
+        result = self.episode.advance(obs, self.preview, row.get("evidence"),
+                                      executed_steps=row.get("executed_steps") if self.reader else None)
+        if self.builder.reach_orientation is not None:
+            result["reach_orientation"] = self.builder.reach_orientation
+        return result

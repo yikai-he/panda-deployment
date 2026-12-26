@@ -83,7 +83,22 @@ python3 scripts/lab_perception.py --task hammer --config "$P" --live configs/loc
 python3 scripts/lab_perception.py --task push_cuboid --config "$P" --replay data/episode01 --episode configs/local/replay_cuboid.yaml --output outputs/cuboid_obs01
 ```
 
-首个有效决策复制当前帧到历史。断流、丢失、重注册或无效输入会清空历史。回放日志中的 observation_error 表示该决策缺乏有效输入。stabilize_yaw 默认关闭，开启后只在连续跟踪中为直立方块、长方体和按钮选择接近上一决策的等价偏航，不能解决首次注册或翻转歧义。Hammer 任务中钉盘的旋转由零位标定提供，移除旧 episode 中的 nail_rotation_base 和钉盘 CAD 偏移。
+首个有效决策复制当前帧到历史。断流、丢失、重注册或无效输入会清空历史。回放日志中的 observation_error 表示该决策缺乏有效输入。除 Reach 外，stabilize_yaw 默认关闭，开启后只在连续跟踪中为直立方块、长方体和按钮选择接近上一决策的等价偏航，不能解决首次注册或翻转歧义。Hammer 任务中钉盘的旋转由零位标定提供，移除旧 episode 中的 nail_rotation_base 和钉盘 CAD 偏移。
+
+### Reach 无标记红方块的方向
+
+Lab-v3 Reach 默认在生成 39 维观测时处理立方体的 24 种旋转对称性。先选择局部 Z 轴最接近 Base 正 Z 的朝向，保留测得的倾斜。首次决策选择最接近 Base 轴的等价姿态，连续跟踪时参考上一决策。丢失跟踪或切换相机流后重新选择。这个约定无法恢复无标记方块的绝对偏航角。Reach 无需设置 `stabilize_yaw`。
+
+实时和回放均保留原始 `poses.cube.T_camera_cad`。有效决策的 `reach_orientation` 同时记录 CAD 偏移转换后的 `raw_world_xyzw` 和进入策略的 `policy_world_xyzw`。位置和目标不随姿态选择改变。
+
+4090 上可用现场 L515 候选外参做独立只读对照。保持控制器为 `state-only`、Reader 接收状态、夹爪空载闭合，退出其他占用相机的进程。在 metaworld 环境从仓库根目录运行以下命令。
+
+```bash
+python3 scripts/reach_live_review.py
+```
+
+脚本读取 `configs/local/lab.env` 的 ROS_STATE_DIR，也可用 `--state-dir` 指定。使用 `configs/local/L515-table-review-01/color_plane_candidate.yaml`、估算闭爪 TCP、假定布面 Z 为 0，按首个方块 XY 和 150 mm 高度冻结诊断目标。用同一批观测分别维护两条历史，比较 `raw_delta_mm` 与 `upright_delta_mm` 的 Base 请求位移。结果保存在 `outputs/reach_diagnostic_*/review.json`。脚本不发布命令，不改变标定状态。正式流程仍需独立核实外参、桌面高度及 TCP。
+
 
 固定闭爪任务实时使用 --episode 时还需运行已有 ROS Reader，填写 IPC 目录和测量的闭爪 TCP 偏移。按 8 Hz 目标频率调度，沿用 0.2 s 状态和图像帧龄上限。四个动态任务的实时观测使用下文的实测指垫偏移表。回放使用逐帧记录的动态 TCP。诊断输出尚未经过硬件验收。
 

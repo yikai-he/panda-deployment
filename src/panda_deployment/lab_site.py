@@ -43,7 +43,7 @@ def episode_settings(task, path, *, task_stream=False):
                     and data["goal_world_m"] != "auto"):
                 finite_vector(data["goal_world_m"], 3, "Reach goal_world_m")
             if tuple(data["tcp_offset_ee_m"]) != CLOSED_OFFSET or data.get("stabilize_yaw"):
-                raise ValueError("Reach requires the closed-pad TCP and original cube orientation")
+                raise ValueError("Reach requires the closed-pad TCP and built-in upright cube handling (omit stabilize_yaw)")
     return data
 
 

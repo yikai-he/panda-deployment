@@ -137,3 +137,39 @@ def test_worker_failure_is_propagated_and_source_stopped(tmp_path):
     with pytest.raises(RuntimeError, match="model initialization failed"):
         run_live(source, fail, d, tmp_path)
     assert source.stopped
+
+
+def test_alignment_wait_for_one_new_sample_without_extrapolation():
+    from threading import Thread
+    h = StateHistory(None)
+    t = time.monotonic_ns()
+    h.add(state(t, .4))
+    stamp = t + 5_000_000
+
+    def publish():
+        time.sleep(.008)
+        h.add(state(t + 10_000_000, .6))
+
+    worker = Thread(target=publish)
+    worker.start()
+    try:
+        h.wait_for_bracket(stamp, t + 6_000_000)
+        row, _, bracket = h.aligned(stamp, t + 12_000_000)
+        assert bracket == [t, t + 10_000_000]
+        assert row["tcp_base_m"][0] == pytest.approx(.5)
+        assert not h.wait_for_bracket(stamp, t + 15_000_000)
+    finally:
+        worker.join()
+
+
+def test_alignment_timeout_never_reuses_old_state_or_crosses_session():
+    h = StateHistory(None)
+    h.add(state(10))
+    assert h.wait_for_bracket(20, 25)
+    with pytest.raises(ValueError, match="outside robot history"):
+        h.aligned(20, 26_000_000)
+    assert not h.wait_for_bracket(20, 201_000_000)
+    h.add(state(30, session="changed"))
+    assert not h.wait_for_bracket(20, 35)
+    with pytest.raises(ValueError):
+        h.aligned(20, 35)

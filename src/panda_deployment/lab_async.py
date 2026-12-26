@@ -4,7 +4,7 @@ from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
-from threading import Event, Lock
+from threading import Condition, Event, Lock
 import time
 
 import numpy as np
@@ -15,6 +15,7 @@ from .perception.task_observation import vector3
 
 PERIOD = 1_000_000_000 // CONTROL["control_freq"]
 MAX_AGE = 200_000_000
+ALIGN_WAIT_NS = 25_000_000
 
 
 class StateHistory:
@@ -28,7 +29,7 @@ class StateHistory:
         self.authorization = 0
         self.status = None
         self.progress = None
-        self.lock = Lock()
+        self.lock = Condition()
 
     def add(self, row, reset=None):
         with self.lock:
@@ -58,6 +59,7 @@ class StateHistory:
                     self.generation += 1
                 self.samples.clear()
                 self.error = str(exc)
+                self.lock.notify_all()
                 return
             if not self.samples or stamp > self.samples[-1][0]:
                 identity = {k: row.get(k) for k in ("reader_session_id", "controller_session_id",
@@ -65,6 +67,22 @@ class StateHistory:
                                                     "task_start_sequence", "task_steps", "pause_sequence")}
                 self.samples.append((stamp, np.r_[tcp, width], identity))
             self.error = None
+            self.lock.notify_all()
+
+    def wait_for_bracket(self, stamp, now):
+        """Wait only for a missing right endpoint. aligned() validates both."""
+        if stamp is None or not 0 <= now - stamp < MAX_AGE:
+            return False
+        with self.lock:
+            if (self.error or not self.samples or self.samples[-1][0] >= stamp
+                    or stamp - self.samples[-1][0] > PERIOD):
+                return False
+            generation = self.generation
+            timeout = min(ALIGN_WAIT_NS, MAX_AGE - (now - stamp))
+            self.lock.wait_for(lambda: self.generation != generation or self.error
+                               or (self.samples and self.samples[-1][0] >= stamp),
+                               timeout=timeout / 1e9)
+            return True
 
     def active_session(self):
         with self.lock:
@@ -390,6 +408,15 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                     worker.result()
                 packet = latest.read()
                 now = time.monotonic_ns()
+                if (task_stream and decisions.episode.task in DYNAMIC_TASKS and packet is not None
+                        and packet.tracked >= 2 and not done
+                        and history.wait_for_bracket(packet.frame.acquisition_monotonic_ns, now)):
+                    current = latest.read()
+                    if current.generation != packet.generation:
+                        packet = current
+                    end_wait = time.monotonic_ns()
+                    timings["alignment_wait"].append((end_wait - now) / 1e6)
+                    now = end_wait
                 if setup and setup.deadline is None and pipeline_ready.is_set():
                     setup.deadline = now + setup.timeout_ns
                 missed = max(0, (now - due) // PERIOD)

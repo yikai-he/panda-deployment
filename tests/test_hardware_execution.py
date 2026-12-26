@@ -37,6 +37,8 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
     *((task, "task_step_limit") for task in OBJECT_TASKS),
+    ("push_cuboid_trace", "xyz_action_sender_disconnected"),
+    *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
     *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
     ("hammer_stale_echo", "robotiq_feedback_unavailable"),
     ("hammer_echo_cancel", "stop_requested"),
@@ -78,6 +80,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                                                            target_error_limit_m=.045))
         rig.site.write_text(json.dumps(config))
         limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
+    trace = case == "push_cuboid_trace"
+    if trace:
+        case = "push_cuboid_stream"
+    stream = case.endswith("_stream")
+    if stream:
+        case = case[:-len("_stream")]
     delayed = case.endswith("_delayed")
     if delayed:
         case = case[:-len("_delayed")]
@@ -158,6 +166,13 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if case == "manual" and not r["task_steps_remaining"]:
             grants.append(b"stop")
     ros.Subscriber(hc.ACTION_PREVIEW_RESULT_TOPIC, str, receipt, 1)
+    stream_ticks = []
+    # Push 69328d31: GPU send offsets, end-of-bracket ages (rounded ms)
+    # and requested finger positions. Robot state and driver latency are synthetic.
+    trace_ms = (0, 253, 354, 506, 607, 759, 860, 1012, 1114, 1266, 1367, 1619)
+    ages_ms = (102, 75, 34, 56, 73, 76, 59, 65, 82, 98, 60, 76)
+    positions = (134, 133, 134, 122, 106, 110, 114, 134, 152, 169, 181, 59)
+    state_times = deque(maxlen=32)
     old = None
     retried = False
     def publish(m):
@@ -178,14 +193,14 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                             grants.append(b"stop")
                         elif case == "hammer_echo_fault":
                             feedback["gFLT"] = 14
-                elif delayed and elapsed < 200_000_000:
+                elif (delayed or stream) and elapsed < 200_000_000:
                     # Only the previous target is visible at the first driver read.
                     feedback.update(gPR=commands[-2].rPR if len(commands) > 1 else 0)
                     if not 100_000_000 <= elapsed < 125_000_000:
                         feedback = None
             if (feedback is not None and commands and case != "hammer_no_ack"
                     and not case.startswith("hammer_echo_") and
-                    (not delayed or s.controller_status != "moving" or elapsed >= 200_000_000)):
+                    (not (delayed or stream) or s.controller_status != "moving" or elapsed >= 200_000_000)):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
                 if delayed and len(commands) == 1:
                     feedback.update(gPO=10, gOBJ=3)
@@ -199,6 +214,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             if case in ("pause", "button", "hammer", "window_close", "push_cuboid"):
                 assert s.start_policy == adapter.policy_task
             steps = 200 if case == "two" else 2
+            if stream or case == "hammer_no_ack":
+                steps = 200 if trace else 9
             grants.append(f"{clock.ns} {steps} 20 5".encode())
         if case == "cancel_wait" and waiting_samples:
             if s.controller_status == "stopped":
@@ -231,8 +248,28 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                   True, True, adapter.policy_task,
                                   [0,0,-.074] if case in OBJECT_TASKS and not dynamic else None, None,
                                   adapter.pads.calibration_id if dynamic else None)
+        if trace:
+            state_times.append((clock.ns, s.sequence))
+            i = len(stream_ticks)
+            if (i == len(trace_ms) or (not i and clock.ns - state_times[0][0] < ages_ms[0]*10**6)
+                    or (i and clock.ns - stream_ticks[0] < trace_ms[i]*10**6)):
+                return
+            seq = min(state_times, key=lambda x: abs(clock.ns - x[0] - ages_ms[i]*10**6))[1]
+            action = replace(action, state_sequence=seq, action=[sign]*3 + [positions[i]*2/255 - 1])
+            stream_ticks.append(clock.ns)
+        elif stream:
+            # 8 Hz input with two successive driver reads per echo. Each
+            # decision requests a distinct opening, never replay a skipped one.
+            if stream_ticks and clock.ns < stream_ticks[0] + len(stream_ticks) * 125_000_000:
+                return
+            stream_ticks.append(clock.ns)
+            action = replace(action, action=[sign]*3 + [(120 + len(stream_ticks))*2/255 - 1])
         if delayed:
             action = replace(action, action=[sign]*3 + ([.5] if receipts else [10*2/255 - 1]))
+            # Queue one decision sampled before the first delayed echo.
+            if direct and len(commands) == 1 and elapsed >= 200_000_000 and not retried:
+                action = replace(action, state_sequence=s.sequence - 1)
+                retried = True
         if "pause" in case and len(receipts) == 1:
             if s.controller_status == "armed":
                 return
@@ -286,9 +323,32 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["episode_id"] != rows[1]["episode_id"]
         assert not commands
     if dynamic:
+        if trace:
+            assert len(receipts) == len(trace_ms)
+            assert rows[0]["action_flow"]["received"] == len(trace_ms)
+            assert rows[0]["observed_action_acceptance_hz"] > 6
+            assert rows[0]["primary_failure_reason"] == "accepted action timeout"
+            assert 500 <= rows[0]["time_since_last_accepted_action_ms"] < 525
+            return
+        if stream:
+            assert len(receipts) == 9
+            assert rows[0]["stop_confirmed"]
+            assert rows[0]["observed_action_acceptance_hz"] > 7
+            assert rows[0]["dynamic_timing"]["echo_count"] == len(commands)
+            assert all(b-a >= 200_000_000 for a, b in zip(command_times, command_times[1:]))
+            assert receipts[1][0]["gripper_dispatch"] == "awaiting_echo"
+            assert receipts[1][0]["active_robotiq_rpr"] == 121
+            assert receipts[-1][0]["gripper_dispatch"] == "sent"
+            assert [c.rPR for c in commands] == [
+                r["target_robotiq_rpr"] for r, _ in receipts if r["gripper_dispatch"] == "sent"]
+            flow = rows[0]["action_flow"]
+            assert flow["received"] >= flow["accepted"] == 9
+            assert flow["received_hz"] == pytest.approx(flow["discarded_hz"] + flow["accepted_hz"])
+            return
         assert commands[0].rPR == (10 if delayed else 191) and commands[0].rGTO == 1
         if case == "hammer_no_ack":
-            assert len(receipts) == 1
+            assert len(receipts) > 1 and len(commands) == 2
+            assert all(r["gripper_dispatch"] == "awaiting_echo" for r, _ in receipts[1:])
             assert 500_000_000 <= command_times[-1] - command_times[0] < 525_000_000
         if case.startswith("hammer_echo_") or case == "hammer_stale_echo":
             assert len(receipts) == 1 and command_times[-1] - command_times[0] < 500_000_000
@@ -296,6 +356,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if reason == "task_step_limit":
             if delayed:
                 assert [c.rPR for c in commands] == [10, 191]
+                assert rows[0]["dynamic_timing"]["pre_echo_skips"] == int(direct)
                 assert len(receipts) == 2
                 assert receipts[1][0]["submission_tcp_world_m"][2] == pytest.approx(
                     .149 - .08 + .02 * (229 - 10) / 226)

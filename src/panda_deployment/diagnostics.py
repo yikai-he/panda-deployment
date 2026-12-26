@@ -206,6 +206,7 @@ class EpisodeDiagnostics:
         self.open = True
         self.session, self.start, self.mode = session, start, mode
         self.policy, self.authorized, self.origin = policy, authorized, origin
+        self.received_actions = 0
         self.accepted = self.rejected = self.submissions = 0
         self.first = self.last = self.first_move = self.last_move = None
         self.motion_start = self.motion_deadline = self.final_deadline = None
@@ -529,6 +530,15 @@ class EpisodeDiagnostics:
                 action_event_counts=dict(self.action_events),
             )
             if self.policy in DYNAMIC_POLICIES:
+                # Use one window so received = accepted + discarded, including
+                # requests overwritten or left pending at the episode boundary.
+                received = self.received_actions
+                discarded = max(0, received - self.accepted)
+                row["action_flow"] = dict(
+                    window_s=elapsed, received=received, discarded=discarded, accepted=self.accepted,
+                    received_hz=received / elapsed if elapsed else None,
+                    discarded_hz=discarded / elapsed if elapsed else None,
+                    accepted_hz=self.accepted / elapsed if elapsed else None)
                 row["dynamic_timing"] = dict(
                     policy_hz=1e9 / self.period_ns if self.period_ns else None,
                     echo_count=self.echo_count, echo_over_period=self.echo_over_period,

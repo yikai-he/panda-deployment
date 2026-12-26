@@ -38,11 +38,16 @@ def _at_target(r, position):
     return abs(r["gPO"] - position) <= ROBOTIQ_POSITION_TOLERANCE
 
 
-def gripper_width(sample, now):
+def gripper_width(sample, now, *, dynamic=False):
+    """Estimate pad spacing from fresh feedback, never acknowledge a command."""
     if not gripper_fresh(sample, now):
         return None
     r = sample["registers"]
     if _closed_gpo is not None and r["gPO"] >= _closed_gpo:
+        # Continuous policies can reach the calibrated physical end stop at
+        # rPR 253/254. Keep contact, command echo and endpoint checks separate.
+        if dynamic:
+            return 0.0 if r["gPO"] == _closed_gpo else None
         return 0.0 if _at_target(r, 255) else None
     # Preserve the existing conversion for intermediate positions and other drivers.
     width = (229 - r["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M

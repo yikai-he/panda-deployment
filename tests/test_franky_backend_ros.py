@@ -1516,6 +1516,26 @@ def opti_endpoint(tmp_path, monkeypatch):
     return dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=255, gPO=228, gFLT=0, gCU=0)
 
 
+@pytest.mark.parametrize("target", [253, 254])
+@pytest.mark.parametrize("obj, outcome", [(0, None), (1, "opening_contact"), (2, "closing_contact"), (3, None)])
+def test_dynamic_opti_width_does_not_confirm_command(opti_endpoint, target, obj, outcome):
+    sample = gripper.gripper_feedback(SimpleNamespace(**dict(opti_endpoint, gPR=target, gOBJ=obj)))
+    now = sample["host_observed_monotonic_ns"]
+    assert gripper.gripper_width(sample, now, dynamic=True) == 0.
+    assert gripper.gripper_width(sample, now) is None
+    assert not gripper.lab_closed(sample, now)
+    assert gripper.grip_outcome(sample, target, now - 1) == (outcome, 228)
+    assert gripper.grip_outcome(sample, 255, now - 1)[0] is None
+    assert gripper.gripper_width(sample, now + gripper.ROBOTIQ_MAX_AGE_NS + 1, dynamic=True) is None
+
+
+@pytest.mark.parametrize("change", [dict(gPO=229), dict(gPO=255), dict(gFLT=5), dict(gACT=0),
+                                    dict(gSTA=1), dict(gOBJ=4), dict(gGTO=2)])
+def test_dynamic_opti_rejects_bad_feedback(opti_endpoint, change):
+    sample = gripper.gripper_feedback(SimpleNamespace(**dict(opti_endpoint, **change)))
+    assert gripper.gripper_width(sample, time.monotonic_ns(), dynamic=True) is None
+
+
 def test_opti_endpoint_manual_move(gripper_bus, opti_endpoint):
     bus = gripper_bus
     bus.after = [opti_endpoint]

@@ -143,7 +143,8 @@ class Controller:
     def _gripper_width(self):
         with self.gripper_lock:
             sample = self.gripper_sample
-        return gripper_width(sample, time.monotonic_ns())
+        dynamic = getattr(self.limits, "pad_offsets_by_width_m", None) is not None
+        return gripper_width(sample, time.monotonic_ns(), dynamic=dynamic)
 
     def read(self):
         previous, previous_commanded = self.sample, self.commanded_position

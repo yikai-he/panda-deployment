@@ -41,6 +41,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
     *((task, "task_step_limit") for task in OBJECT_TASKS),
+    *((task + "_endpoint", "task_step_limit") for task in DYNAMIC_TASKS),
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
     *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
@@ -84,6 +85,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                                                            target_error_limit_m=.045))
         rig.site.write_text(json.dumps(config))
         limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
+    endpoint = case.endswith("_endpoint")
+    if endpoint:
+        case = case[:-len("_endpoint")]
+        monkeypatch.setattr(gripper, "_closed_gpo", 228)
     trace = case == "push_cuboid_trace"
     if trace:
         case = "push_cuboid_stream"
@@ -212,6 +217,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     and not case.startswith("hammer_echo_") and
                     (not (delayed or stream) or s.controller_status != "moving" or elapsed >= 200_000_000)):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
+                if endpoint:
+                    feedback.update(gPO=228, gOBJ=3)
                 if delayed and len(commands) == 1:
                     feedback.update(gPO=10, gOBJ=3)
                 if case in ("hammer_pause_motion", "hammer_pause_pending") and len(receipts) == 1:
@@ -224,6 +231,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             if case in ("pause", "button", "hammer", "window_close", "push_cuboid"):
                 assert s.start_policy == adapter.policy_task
             steps = 200 if case == "two" else 2
+            if endpoint:
+                steps = 3
             if stream or case == "hammer_no_ack":
                 steps = 200 if trace else 9
             grants.append(f"{clock.ns} {steps} 20 5".encode())
@@ -258,6 +267,13 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                   True, True, adapter.policy_task,
                                   [0,0,-.074] if case in OBJECT_TASKS and not dynamic else None, None,
                                   adapter.pads.calibration_id if dynamic else None)
+        if endpoint:
+            # f326c786: the last two sent targets were 253 and 254. Follow
+            # with a synthetic 255 to exercise strict terminal confirmation.
+            if commands and elapsed > 0:
+                assert s.measurement.gripper_width_m == 0.
+            target = min(253 + len(receipts), 255)
+            action = replace(action, action=[sign]*3 + [target*2/255 - 1])
         if trace:
             state_times.append((clock.ns, s.sequence))
             i = len(stream_ticks)
@@ -344,6 +360,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["episode_id"] != rows[1]["episode_id"]
         assert not commands
     if dynamic:
+        if endpoint:
+            assert [c.rPR for c in commands] == [253, 254, 255]
+            assert len(receipts) == 3 and rows[0]["stop_confirmed"]
+            assert results[-1].gripper_status == "at_target"
+            assert rows[0]["dynamic_tcp"]["feedback_width"]["width_m"] == 0.
+            return
         if trace:
             assert len(receipts) == len(trace_ms)
             assert rows[0]["action_flow"]["received"] == len(trace_ms)

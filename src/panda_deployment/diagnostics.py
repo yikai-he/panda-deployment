@@ -187,7 +187,7 @@ def dynamic_tcp_snapshot(limits, sample, gripper, now):
                     violation_axis=axis if clearance < 0 else None,
                     violation_mm=max(0., -clearance * 1000))
 
-    width = gripper_width(gripper, now)
+    width = gripper_width(gripper, now, dynamic=True)
     worst = min((describe(w) for w in pads.table[:, 0]), key=lambda r: r["clearance_mm"])
     return dict(feedback_width=describe(width) if width is not None else None,
                 worst_opening=worst, target_margin_mm=1000 * DYNAMIC_TCP_TARGET_MARGIN_M)

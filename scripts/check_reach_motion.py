@@ -7,7 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.cartesian_home import HOME, MA_START
+from panda_deployment.cartesian_home import HOME, LAB_TASK_START
 from panda_deployment.control_protocol import LAB_REACH_TASK
 from panda_deployment.franky_motion import Limits, POLL_S
 from panda_deployment.policy import TRAINING_TARGET_MIN_M, task_control
@@ -30,7 +30,7 @@ def check(limits, steps):
         errors.append("MA Home 在任务工作区外，lab-v3 无法授权")
     elif min(margins) < scale - 1e-12:
         warnings.append("从 Home 发出的部分满幅目标会超出任务工作区")
-    if MA_START.home_tolerance_m > limits.tracking_error_limit_m:
+    if LAB_TASK_START.home_tolerance_m > limits.tracking_error_limit_m:
         errors.append("起点位置容差超过跟踪误差阈值")
     if limits.measured_ee_speed_limit_m_s is None:
         errors.append("缺少显式 measured_ee_speed_limit_m_s，lab-v3 无法启动")
@@ -71,7 +71,7 @@ def main():
     except (OSError, ValueError, OverflowError) as exc:
         print("配置读取失败", exc)
         return 2
-    print("仅检查任务起点，不执行复位", MA_START)
+    print("仅检查任务起点，不执行复位", LAB_TASK_START)
     control = task_control(LAB_REACH_TASK)
     t = control.period_ns / 1e9
     d = limits.dynamics

@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 
-from .cartesian_home import HOME, MA_START, XYZW, check_pose
+from .cartesian_home import HOME, LAB_TASK_START, XYZW, check_pose
 from .control_protocol import (
     ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
     RobotCommand, RobotMeasurement, RobotState, decode, encode,
@@ -63,7 +63,7 @@ def validate_lab_start(limits):
         raise ValueError(f"MA Home EE {HOME} outside task workspace {limits.workspace_min}..{limits.workspace_max}")
     if limits.measured_ee_speed_limit_m_s is None:
         raise ValueError("lab-v3 requires explicit measured_ee_speed_limit_m_s")
-    if MA_START.home_tolerance_m > limits.tracking_error_limit_m:
+    if LAB_TASK_START.home_tolerance_m > limits.tracking_error_limit_m:
         raise ValueError("lab-v3 start tolerance exceeds tracking error limit")
 
 
@@ -220,9 +220,9 @@ class Controller:
             check_motion_safety(self.sample, self.raw, self.limits)
             if policy in LAB_POLICY_IDS.values():
                 validate_lab_start(self.limits)
-                cmd, quat = check_pose(self.sample, self.raw, self.limits, MA_START)
+                cmd, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START)
                 expected = HAMMER_START_XYZW if policy == HAMMER_POLICY else XYZW
-                if not MA_START.at_home(self.sample, cmd, quat, expected_xyzw=expected):
+                if not LAB_TASK_START.at_home(self.sample, cmd, quat, expected_xyzw=expected):
                     return "lab_reach_not_at_home"
                 issue = self._rest_issue()
                 if self.status == "armed" and self.rest_deadline is not None and time.monotonic_ns() >= self.rest_deadline:

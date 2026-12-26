@@ -48,6 +48,7 @@ def test_builtin_check(monkeypatch, capsys):
     assert motion.main() == 1
     output = capsys.readouterr().out
     assert "builtin://lab-v3/reach" in output
+    assert "home_tolerance_m=0.003" in output
     assert "(0.05, 0.05, 0.05)" in output
     assert "超过 40 mm/s 告警，超过 60 mm/s 触发停止" in output
     assert "实测速度上限低于规划合速度上限" not in output

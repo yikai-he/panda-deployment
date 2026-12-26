@@ -1,7 +1,7 @@
 """One supervised old-MA Cartesian Home, independent of ROS and the gripper."""
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .control_protocol import finite_vector
 from .franky_motion import (
@@ -31,6 +31,9 @@ class HomePoseLimits:
 
 # Candidate thresholds, not measured hardware capabilities.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
+
+# All Lab-v3 task starts share this position tolerance. Keep reset arrival separate.
+LAB_TASK_START = replace(MA_START, home_tolerance_m=.003)
 
 
 def factors(limits):

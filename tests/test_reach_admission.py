@@ -190,6 +190,29 @@ def test_reversal_probe_flags_incompatible_limits(rig):
         assess(rig.limits, rows[:-1])
 
 
+@pytest.mark.parametrize("task", list(hc.LAB_POLICY_IDS))
+@pytest.mark.parametrize("measured,commanded,allowed", [
+    (.00196, .00299, True), (.0031, 0., False), (0., .0031, False),
+])
+def test_lab_start_position_tolerance(rig, task, measured, commanded, allowed):
+    from panda_deployment.cartesian_home import MA_START
+    from panda_deployment.lab_tasks import DYNAMIC_POLICIES
+
+    assert MA_START.home_tolerance_m == .001
+    angle = -0.7853981633974483 if task == "hammer" else 0.
+    limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)
+    robot = SimpleNamespace(poll_motion=Mock(return_value=True))
+    ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
+    for i in range(2):
+        robot.state = frame(i, angle, measured, O_T_EE_c=frame(i, angle, commanded).O_T_EE)
+        ctrl.read()
+    policy = hc.LAB_POLICY_IDS[task]
+    pos = 0 if policy in DYNAMIC_POLICIES else 255
+    ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
+                               registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=pos, gPO=pos))
+    assert ctrl.arm(policy=policy) == (None if allowed else "lab_reach_not_at_home")
+
+
 def test_admission_checks_start_not_reset_corridor(rig):
     limits = replace(rig.limits, workspace_min=(.43,-.04,.145), measured_ee_speed_limit_m_s=.01)
     hc.validate_lab_start(limits)
@@ -198,7 +221,7 @@ def test_admission_checks_start_not_reset_corridor(rig):
 
 
 @pytest.mark.parametrize("dx,angle,change,reason", [
-    (.0011, 0, 0, "lab_reach_not_at_home"),
+    (.0031, 0, 0, "lab_reach_not_at_home"),
     (0, .0021, 0, "lab_reach_not_at_home"),
     (0, 0, .0005, "angular speed"),
 ])

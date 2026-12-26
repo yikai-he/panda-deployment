@@ -7,10 +7,10 @@ import os
 from pathlib import Path
 import signal
 import sys
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.cartesian_home import HOME, MA_START, XYZW, factors, home_motion, run_home
+from panda_deployment.cartesian_home import HOME, LAB_TASK_START, XYZW, factors, home_motion, run_home
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.reach_warnings import EventLog, ReachWarnings
@@ -28,7 +28,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
-    limits = replace(Limits.lab_reach(), measured_ee_speed_limit_m_s=.060)
+    limits = Limits.lab_reach()
     preview = dict(home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=XYZW,
                    reference="Absolute", execution_disabled=not args.execute,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
@@ -38,7 +38,7 @@ def main(argv=None):
                    measured_ee_speed_warning_m_s=limits.measured_ee_speed_warning_m_s,
                    timeout_s=limits.timeout, tracking_error_limit_m=limits.tracking_error_limit_m,
                    torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold,
-                   route=dict(**asdict(MA_START), workspace_min_base_m=limits.workspace_min,
+                   route=dict(**asdict(LAB_TASK_START), workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
     if args.execute or args.check_sdk:
         if not check_sdk()["matches_target_python_abi_and_versions"]:
@@ -72,7 +72,7 @@ def main(argv=None):
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
-        run_home(sdk, robot, limits, MA_START, emit, warnings=warnings)
+        run_home(sdk, robot, limits, LAB_TASK_START, emit, warnings=warnings)
     finally:
         events.close()
     return 0

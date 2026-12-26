@@ -46,7 +46,7 @@ Reach、Push Cuboid、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同�
 
 ## 授权前初始化
 
-七个 Lab-v3 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限仍为 0.002 rad。Hammer 沿用专用起始姿态。独立 Cartesian Home 的到位容差仍为 1 mm。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
+七个 Lab-v3 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限仍为 0.002 rad。Hammer 沿用专用起始姿态。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
 
 正式 `panda_policy --inference-only` 对七任务自动执行初始化。先启动现场控制器和 ROS Reader，保持控制器为 `disarmed`。启动推理后等到终端显示 **SETUP READY**，核对本回合的 `setup.png` 和目标坐标，再启动独立发送端并按现场流程授权。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
 

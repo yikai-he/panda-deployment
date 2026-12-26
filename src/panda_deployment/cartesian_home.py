@@ -1,11 +1,12 @@
 """One supervised old-MA Cartesian Home, independent of ROS and the gripper."""
+from collections import deque
 import math
 import time
 from dataclasses import dataclass, replace
 
 from .control_protocol import finite_vector
 from .franky_motion import (
-    LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_state, commanded_pose,
+    LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, commanded_pose,
     confirm_home_stop, orientation_error, planner_at_rest, stationary_issue,
 )
 from .franky_readonly import FrankyReadOnlyBackend
@@ -32,8 +33,18 @@ class HomePoseLimits:
 # Candidate thresholds, not measured hardware capabilities.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
-# All Lab-v3 task starts share this position tolerance. Keep reset arrival separate.
+# Shared by Lab-v3 task admission and independent Cartesian Home.
 LAB_TASK_START = replace(MA_START, home_tolerance_m=.003)
+
+
+LAB_REST_SAMPLES = 3
+LAB_START_PEAK_RAD_S = .007
+LAB_REST_WAIT_NS = 125_000_000
+
+
+def rest_confirmed(samples):
+    """Allow a single transient, never on the final sample."""
+    return len(samples) == LAB_REST_SAMPLES and samples[-1] and samples.count(False) <= 1
 
 
 def factors(limits):
@@ -77,7 +88,8 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
 
     def snapshot(previous=None, active=False):
         sample = reader.read_state()
-        check_state(sample, raw, previous, limits, active=active)
+        check_sample_timing(sample, previous, limits)
+        check_motion_safety(sample, raw, limits, active=active)
         if warnings is not None:
             warnings.speed(sample, limits.measured_ee_speed_warning_m_s)
         command, orientation = check_pose(sample, raw, limits, route)
@@ -85,17 +97,28 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
             raise RuntimeError("Cartesian planner is not at rest")
         return sample, command, orientation
 
-    def stationary_pair(previous=None):
-        if previous is not None:
-            time.sleep(POLL_S)
-        first, _, _ = snapshot(previous)
-        time.sleep(POLL_S)
-        return snapshot(first)
+    rest = deque(maxlen=LAB_REST_SAMPLES)
+
+    def await_rest(previous=None):
+        deadline = time.monotonic_ns() + LAB_REST_WAIT_NS
+        while True:
+            if previous is not None:
+                time.sleep(POLL_S)
+            sample, command, orientation = snapshot(previous)
+            peak = stationary_issue(sample.joint_velocities_rad_s, limit=LAB_START_PEAK_RAD_S)
+            if peak:
+                raise RuntimeError(f"robot is not stationary: {peak}")
+            rest.append(stationary_issue(sample.joint_velocities_rad_s) is None)
+            if time.monotonic_ns() >= deadline:
+                raise RuntimeError("robot is not stationary: insufficient stable samples within 125 ms")
+            if rest_confirmed(rest):
+                return sample, command, orientation
+            previous = sample
 
     motion = home_motion(sdk, limits)
     if not robot.poll_motion():
         raise RuntimeError("another motion is active")
-    start, cmd, quat = stationary_pair()
+    start, cmd, quat = await_rest()
     emit("start_state", ee_base_m=start.ee_position_base_m, measured_xyzw=start.ee_quaternion_base_xyzw,
          commanded_base_m=cmd, commanded_xyzw=quat, q_rad=start.joint_positions_rad,
          distance_m=math.dist(start.ee_position_base_m, HOME),
@@ -103,7 +126,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
     if route.at_home(start, cmd, quat):
         emit("already_home")
         return
-    before, current, rotation = stationary_pair(start)
+    before, current, rotation = await_rest(start)
     # Direct local return must not initiate a large wrist reorientation.
     if max(orientation_error(q, XYZW) for q in (before.ee_quaternion_base_xyzw, rotation)) > ORIENTATION_TOLERANCE_RAD:
         raise RuntimeError("direct Cartesian Home requires start orientation within 1 degree of Home")

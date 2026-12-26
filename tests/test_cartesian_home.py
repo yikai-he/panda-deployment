@@ -66,7 +66,7 @@ def test_absolute_pose(rig, dx, angle):
 
 
 def test_skip(rig):
-    rig.run([frame(i,0) for i in range(2)])
+    rig.run([frame(i,0) for i in range(3)])
     assert rig.events[-1] == "already_home"
     rig.robot.move.assert_not_called()
 
@@ -88,7 +88,7 @@ def test_bad_start(rig, bad):
 
 def test_start_change(rig):
     with pytest.raises(RuntimeError, match="moved"):
-        rig.run(before()[:2] + [frame(i, .015) for i in (2,3)])
+        rig.run(before()[:3] + [frame(3, .015)])
     rig.robot.move.assert_not_called()
 
 
@@ -130,9 +130,10 @@ def test_shared_limits_without_json(monkeypatch, capsys):
     assert data["configuration_path"] == limits.configuration_path
     assert tuple(data["dynamics_factors"]) == limits.dynamics.factors == (.05,)*3
     assert data["measured_ee_speed_warning_m_s"] == limits.measured_ee_speed_warning_m_s == .040
-    assert data["measured_ee_speed_limit_m_s"] == .060 < limits.max_speed
+    assert data["measured_ee_speed_limit_m_s"] == limits.max_speed == .080
     assert tuple(data["route"]["workspace_min_base_m"]) == limits.workspace_min
     assert tuple(data["route"]["workspace_max_base_m"]) == limits.workspace_max
+    assert data["route"]["home_tolerance_m"] == .003
     route = home.MA_START
     assert route.max_angular_speed_rad_s == .016
     sample = SimpleNamespace(ee_position_base_m=(.43460139, -.03787025, .14851935),
@@ -141,7 +142,7 @@ def test_shared_limits_without_json(monkeypatch, capsys):
     assert not route.at_home(sample, (.437, -.038, .149), home.XYZW)
     assert not route.at_home(sample, home.HOME, (math.sin(.002), 0, 0, math.cos(.002)))
 
-@pytest.mark.parametrize("samples", [1, 3, 25])
+@pytest.mark.parametrize("samples", [1, 4, 25])
 def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samples, caplog):
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("unexpected prompt"))
@@ -151,7 +152,7 @@ def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samp
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(cli.signal, "signal", Mock())
     rig.sdk.RobotState = frame(0)
-    start = (.43529446, -.03775815, .14729869)
+    start = (.43529446, -.03775815, .1459)
     states = [frame(i, 0) for i in range(4 + samples + 2)]
     for i, state in enumerate(states):
         u = min(1., max(0., (i - 3) / samples))
@@ -174,9 +175,9 @@ def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samp
     else:
         assert cli.main(args + ["--execute-direct"]) == 0
     rig.robot.move.assert_called_once_with("home", asynchronous=True)
-    backend.assert_called_once_with(replace(Limits.lab_reach(), measured_ee_speed_limit_m_s=.060), "mock")
+    backend.assert_called_once_with(Limits.lab_reach(), "mock")
     rig.sdk.RelativeDynamicsFactor.assert_called_with(.05, .05, .05)
-    assert ("measured_ee_speed_m_s" in caplog.text) == (samples == 3)
+    assert ("measured_ee_speed_m_s" in caplog.text) == (samples == 4)
 
 
 @pytest.mark.parametrize("limits", [replace(Limits.lab_reach(), tracking_error_limit_m=.0005),
@@ -184,4 +185,26 @@ def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samp
 def test_invalid_home_bounds(rig, limits):
     with pytest.raises(ValueError, match="workspace and tracking"):
         home.run_home(rig.sdk, rig.robot, limits, home.MA_START, Mock())
+    rig.robot.move.assert_not_called()
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_home_single_joint_six_transient(rig, index):
+    states = before()
+    states[index].dq[5] = .005328
+    extra = int(index >= 2)
+    if extra:
+        states.append(frame(4))
+    rig.run(states + [frame(i, 0) for i in range(len(states), len(states)+3)])
+    rig.robot.move.assert_called_once_with("home", asynchronous=True)
+    assert rig.events[-1] == "completed"
+
+
+def test_home_peak_and_persistent_motion_block_submission(rig, monkeypatch):
+    with pytest.raises(RuntimeError, match="joint 6"):
+        rig.run([frame(0, dq=[0]*5 + [.0071, 0])])
+    ticks = iter(range(0, 250_000_000, 20_000_000))
+    monkeypatch.setattr(home.time, "monotonic_ns", lambda: next(ticks))
+    with pytest.raises(RuntimeError, match="not stationary"):
+        rig.run([frame(i, dq=[0]*5 + [.005328, 0]) for i in range(10)])
     rig.robot.move.assert_not_called()

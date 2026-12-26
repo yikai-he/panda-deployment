@@ -7,7 +7,10 @@ import threading
 import time
 import uuid
 
-from .cartesian_home import HOME, LAB_TASK_START, XYZW, check_pose
+from .cartesian_home import (
+    HOME, LAB_TASK_START, XYZW, check_pose, LAB_REST_SAMPLES, LAB_START_PEAK_RAD_S,
+    LAB_REST_WAIT_NS, rest_confirmed,
+)
 from .control_protocol import (
     ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
     RobotCommand, RobotMeasurement, RobotState, decode, encode,
@@ -24,9 +27,6 @@ from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_width, lab_o
 from .lab_tasks import DYNAMIC_POLICIES, HAMMER_POLICY, HAMMER_START_XYZW, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS
 from .perception.transforms import transform_point
 
-LAB_REST_SAMPLES = 3
-LAB_START_PEAK_RAD_S = .007
-LAB_REST_WAIT_NS = 125_000_000
 ARM_WINDOW_NS = 10_000_000_000
 COMMAND_TTL_NS = 1_000_000_000
 XYZ_HEARTBEAT_TIMEOUT_NS = 500_000_000
@@ -200,9 +200,7 @@ class Controller:
             self.rest_issue = strict_issue
 
     def _rest_confirmed(self):
-        # Allow one transient only. Require a strict final sample before submission.
-        return (len(self.rest_samples) == LAB_REST_SAMPLES and self.rest_samples[-1]
-                and self.rest_samples.count(False) <= 1)
+        return rest_confirmed(self.rest_samples)
 
     def waiting_for_rest(self, now):
         # Keep polling the normal loop, including stop, interlocks and action TTL.

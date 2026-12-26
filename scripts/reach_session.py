@@ -173,8 +173,9 @@ def policy(ros, string):
                                               task=True, record=record, wait_task=wait_task)
         result = log_execution(log, send)
         print(json.dumps(result, indent=2), flush=True)
-        if model.wait(timeout=15) or result.get("episode_outcome") not in ("horizon", "success"):
-            raise RuntimeError("Check controller stop and episode results")
+        exit_code = model.wait(timeout=15)
+        if exit_code or result.get("episode_outcome") not in ("horizon", "success"):
+            raise SystemExit(1)  # The final summary below reports the actual stop reason.
     finally:
         try:
             stop_child(model)

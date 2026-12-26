@@ -440,15 +440,22 @@ class Controller:
         if not self.joined:
             self.poll_motion()
             return  # require fresh samples after the stop command joins
-        if self.sample.robot_mode != "Idle" or self._rest_issue():
-            raise RuntimeError("robot not stationary after perception stop")
+        if self.sample.robot_mode != "Idle":
+            raise RuntimeError(f"Expected Idle after perception stop, got {self.sample.robot_mode}")
+        issue = self._rest_issue()
+        if issue:
+            raise RuntimeError(f"Robot not stationary after perception stop ({issue})")
         self._record_rest()
         if self.pause_position is None:
             if self._rest_confirmed():
                 self.pause_position = self.sample.ee_position_base_m
-        elif (not self._rest_confirmed() or
-              math.dist(self.pause_position, self.sample.ee_position_base_m) > self.limits.preview_tolerance):
-            raise RuntimeError("robot moved during perception pause")
+        elif not self._rest_confirmed():
+            raise RuntimeError(f"Lost stationary confirmation during pause ({self.rest_issue})")
+        else:
+            drift = math.dist(self.pause_position, self.sample.ee_position_base_m)
+            if drift > self.limits.preview_tolerance:
+                raise RuntimeError(f"EE drift during pause ({drift*1000:.3f} > "
+                                   f"{self.limits.preview_tolerance*1000:.3f} mm)")
         if self.pause_position is not None and self.pause_grip_ready and self.pause_sequence is None:
             self.pause_sequence = self.sequence + 1
             self.submitted_target_ee_base_m = None
@@ -562,8 +569,14 @@ class Controller:
     def _finish(self, status, reason=None, error=None, grip=(None, None)):
         command, self.command = self.command, None
         if command is not None:
+            detail = None
+            diag = self.diagnostics
+            if (status == "failed" and diag.open and diag.policy in LAB_POLICY_IDS.values()
+                    and diag.failure and diag.failure[1] != reason):
+                text = str(diag.failure[1])
+                detail = "".join(c if c.isprintable() else " " for c in text[:512]).strip() or None
             self.publish_result(MotionResult(self.session_id, command.sequence, time.time_ns(), status, reason, error,
-                                             *grip))
+                                             *grip, detail=detail))
 
     def _summary(self, stage, reason, *, snapshot=None, requested=False, confirmed=None):
         if not self.diagnostics.open:

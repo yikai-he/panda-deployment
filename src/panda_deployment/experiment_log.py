@@ -149,21 +149,26 @@ def log_execution(frames, send):
 def print_summary(output, result=None):
     """Report evaluation and execution separately, even on a partial run."""
     result = result or {}
-    reason = (result.get("motion_result") or {}).get("reason") or result.get("rejection_reason")
+    motion = result.get("motion_result") or {}
+    reason = motion.get("reason") or result.get("rejection_reason")
     try:
         data = json.loads((output / "episode.json").read_text(encoding="utf-8"))
         complete = (data.get("evaluation_complete") is True
                     and result.get("episode_outcome", "horizon") in ("success", "horizon"))
-        label = {True: "成功", False: "失败", None: "未完成"}
+        label = {True: "SUCCESS", False: "FAILURE", None: "INCOMPLETE"}
         verdict = label[data.get("task_success") if complete else None]
+        steps = data.get("executed_steps")
+        if steps is None and type(result.get("task_steps_remaining")) is int and data.get("horizon"):
+            steps = data["horizon"] - result["task_steps_remaining"]
+
         def flag(name):
-            return {True: "是", False: "否", None: "未知"}[data.get(name)]
+            return {True: "yes", False: "no", None: "unknown"}[data.get(name)]
 
         lines = [f"=== {data.get('task', 'Policy').upper()}  |  {verdict}  ===",
-                 f"曾达标 {flag('episode_success')}    最终达标 {flag('final_success')}    "
-                 f"首次达标步 {data.get('first_success_step') or '-'}",
-                 f"执行步数 {data.get('executed_steps') if data.get('executed_steps') is not None else '-'}/{data.get('horizon', '-')}    "
-                 f"达标观测 {data.get('success_steps', 0)}/{data.get('observed_steps', 0)}"]
+                 f"Goal reached {flag('episode_success')}    At goal on final step {flag('final_success')}    "
+                 f"First successful step {data.get('first_success_step') or '-'}",
+                 f"Executed steps {steps if steps is not None else '-'}/{data.get('horizon', '-')}    "
+                 f"Observations at goal {data.get('success_steps', 0)}/{data.get('observed_steps', 0)}"]
         if data.get("success_ratio") is not None:
             lines[-1] += f" ({data['success_ratio']:.1%})"
         if data.get("task") == "reach" and (output / "frames.jsonl").is_file():
@@ -178,18 +183,24 @@ def print_summary(output, result=None):
                         last = ep["distance_m"] * 1000
                         minimum = last if minimum is None else min(minimum, last)
             if last is not None:
-                lines.append(f"TCP 距目标最近 {minimum:.2f} mm    最后观测 {last:.2f} mm")
+                lines.append(f"Minimum TCP distance {minimum:.2f} mm    Last TCP distance {last:.2f} mm")
         if "pause_count" in data:
-            lines.append(f"暂停 {data['pause_count']} 次    恢复 {data['recovery_count']} 次    "
-                         f"累计暂停 {data['pause_duration_s']:.2f} s")
-        lines.append(f"结束原因 {reason or data.get('error') or data.get('status')}")
+            lines.append(f"Pauses {data['pause_count']}    Recoveries {data['recovery_count']}    "
+                         f"Total pause time {data['pause_duration_s']:.2f} s")
+        reason = reason or data.get("error") or data.get("status")
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        lines = [f"=== Policy  |  无完整评估结果  ===  {reason or exc}"]
+        lines = ["=== Policy  |  INCOMPLETE  ===", f"Evaluation unavailable  {exc}"]
+    if reason:
+        lines.append(f"Stop reason  {reason}")
+    if motion.get("detail"):
+        lines.append(f"Controller detail  {motion['detail']}")
+    if motion.get("status") == "failed":
+        lines.append(f"Controller session  {motion.get('session_id', '-')}")
     for name in ("raw.mp4", "overlay.mp4"):
         path = output / name
         if path.is_file() and path.stat().st_size > 0:
-            lines.append(f"录像 {name}  {path.stat().st_size/1e6:.2f} MB")
-    lines.append(f"实验目录 {output}")
+            lines.append(f"Video {name}  {path.stat().st_size/1e6:.2f} MB")
+    lines.append(f"Output directory {output}")
     print("\n" + "\n".join(lines), flush=True)
     try:
         (output / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -117,7 +117,7 @@ def test_formal_episode_metadata_and_partial_summary(tmp_path, monkeypatch, fail
 
 
 @pytest.mark.parametrize("complete,hit,label", [
-    (True, True, "成功"), (True, False, "失败"), (False, True, "未完成")])
+    (True, True, "SUCCESS"), (True, False, "FAILURE"), (False, True, "INCOMPLETE")])
 def test_readable_summary(tmp_path, capsys, complete, hit, label):
     log.write_json(tmp_path / "episode.json", dict(
         task="reach", evaluation_complete=complete, task_success=hit if complete else None,
@@ -133,4 +133,19 @@ def test_readable_summary(tmp_path, capsys, complete, hit, label):
     assert text in capsys.readouterr().out and label in text.splitlines()[0]
     assert "14.68 mm" in text and ("21.89" in text or "21.90 mm" in text)
     if not complete:
-        assert "曾达标 是" in text and "最终达标 未知" in text and "timeout" in text
+        assert "Goal reached yes" in text and "At goal on final step unknown" in text and "timeout" in text
+
+
+def test_fault_summary_uses_last_receipt_and_reports_controller_detail(tmp_path):
+    log.write_json(tmp_path / "episode.json", dict(
+        task="reach", horizon=200, task_success=True, evaluation_complete=True,
+        episode_success=True, final_success=False))
+    result = dict(episode_outcome="fault", task_steps_remaining=63, motion_result=dict(
+        reason="motion_supervision_failed", status="failed", session_id="abc",
+        detail="Expected Idle after perception stop, got Move"))
+    log.print_summary(tmp_path, result)
+    text = (tmp_path / "summary.txt").read_text()
+    assert "INCOMPLETE" in text and "Executed steps 137/200" in text
+    assert "Stop reason  motion_supervision_failed" in text
+    assert "Controller detail  Expected Idle" in text and "Controller session  abc" in text
+    assert text.isascii()

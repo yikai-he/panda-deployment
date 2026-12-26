@@ -33,3 +33,5 @@ Policy 窗口初始大小为 1280 × 720，可拖动缩放。按 F 切换全屏�
 录像由可视化子进程完成，需有图形显示。从首个 tracking 决策开始，按 8 fps 编码显示帧，保留原始分辨率，不录音或深度。显示繁忙会丢帧，重注册等待中可能重复上一帧，视频时长可能与实际时长不同。分析时序请使用日志。
 
 Policy 退出时查看终端和当前实验目录的 summary.txt。完整评估按 task_success 判定，曾有有效动作后观测达标即可成功。最终达标单独表示第 200 步的结果。未完成评估时保留已观测数据，不计为完整成功或失败。达标观测比例只统计本轮有效评分步。
+
+英文摘要使用 SUCCESS、FAILURE 和 INCOMPLETE。Stop reason 显示控制器结束码，Controller detail 在有底层故障信息时显示具体原因。查看旧实验时，在 Opti 的 ROS 日志中按 controller_session_id 查找 Panda episode 记录，检查 primary_failure_reason。故障回执增加了可选的 detail 字段，先更新 4090 再更新 Opti，重启两端进程后使用。

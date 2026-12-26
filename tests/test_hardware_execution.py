@@ -237,6 +237,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
+    if case == "contact":
+        assert "contact" in results[-1].detail
     if case.startswith("pause"):
         assert len(receipts) == (2 if case == "pause" else 1)
         if case == "pause":

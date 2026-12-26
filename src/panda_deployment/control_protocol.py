@@ -279,6 +279,7 @@ class MotionResult:
     final_error_m: Optional[float] = None
     gripper_status: Optional[str] = None
     gripper_gpo: Optional[int] = None
+    detail: Optional[str] = None
 
     def __post_init__(self):
         check_header(self.session_id, self.command_sequence, self.timestamp_ns, ROBOT_BASE)
@@ -287,6 +288,9 @@ class MotionResult:
         if (self.status == "completed" and self.reason is not None
                 or self.status != "completed" and not isinstance(self.reason, str)):
             raise ValueError("invalid motion result reason")
+        if self.detail is not None and (self.status != "failed" or not isinstance(self.detail, str)
+                                        or not 1 <= len(self.detail) <= 512 or not self.detail.isprintable()):
+            raise ValueError("invalid motion result detail")
         if self.final_error_m is not None and finite_number(self.final_error_m, "final_error_m") < 0:
             raise ValueError("final_error_m must be nonnegative")
         if self.gripper_gpo is not None and (type(self.gripper_gpo) is not int or not 0 <= self.gripper_gpo <= 255):
@@ -304,6 +308,8 @@ def encode(message):
         for field in ("execute_xyz", "task", "policy_task", "tcp_offset_ee_m", "finish", "pad_calibration_id", "resume_sequence"):
             if not payload[field]:
                 del payload[field]
+    if kind == "motion_result" and payload["detail"] is None:
+        del payload["detail"]
     if kind == "motion_result" and payload["gripper_status"] is None:
         del payload["gripper_status"], payload["gripper_gpo"]
     if kind == "robot_state" and payload["pause_sequence"] is None:

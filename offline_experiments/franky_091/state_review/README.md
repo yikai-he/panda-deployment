@@ -21,3 +21,7 @@ PANDA_ROBOT_ADDRESS=192.168.178.12 ./scripts/lab button controller --state-only
 ```bash
 /usr/bin/python3 -I -B scripts/controller_state_test.py button --replay outputs/panda_readonly_1798393910527138771.jsonl
 ```
+
+## 采样不连续时的离线诊断
+
+使用 `/usr/bin/python3 -B scripts/controller_state_test.py button --diagnose outputs/记录文件.jsonl` 查看记录内的时间缺口、末帧实测和指令位姿误差、关节位置与 J7 速度峰值。仍要求 101 帧、时间严格递增和有效变换。程序不补帧、不调用控制器、不生成运动预览。索引从 0 开始，`[94, 2]` 表示第 95 帧与第 96 帧相隔 2 ms。退出码 0 仅表示已生成报告。停车后采集的记录无法还原先前转腕时的速度。原有 `--read` 和 `--replay` 仍严格检查采样连续性。

@@ -89,3 +89,37 @@ def test_capture_diagnostics_distinguish_timing_and_transforms(gap, bad):
     message = str(fault.value)
     assert ("span_ms=103 expected=100 gaps_after_index_ms=[(63, 4)]" in message) == gap
     assert ("invalid_bottom_rows={'O_T_EE_c': 1}" in message) == bad
+
+
+@pytest.mark.parametrize("index,dt", [(94, 2), (63, 4)])
+def test_diagnostic_only_allows_gaps_in_offline_report(tmp_path, index, dt):
+    rows = [json.loads(line) for line in data().splitlines()]
+    for row in rows[index+1:]:
+        row["time"] += dt - 1
+    rows[17]["dq"][6] = -.019
+    rows[18]["dq_d"][6] = -.008
+    rows[19]["current_errors"] = ["cartesian_reflex"]
+    path = tmp_path / "capture.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    cmd = [sys.executable, "-B", ROOT/"scripts/controller_state_test.py", "button"]
+    result = subprocess.run([*cmd, "--diagnose", path], capture_output=True, check=True, text=True)
+    report = json.loads(result.stdout)
+    assert report["execution_disabled"] and not report["motion_authorized"]
+    assert not report["sampling_continuous"] and not report["controller_checked"]
+    assert report["gaps_after_index_ms"] == [[index, dt]] and report["missing_ms"] == dt-1
+    assert report["last_poses"]["O_T_EE"]["orientation_error_deg"] == pytest.approx(90)
+    assert report["peak_abs_measured_dq7_rad_s"] == .019
+    assert report["peak_abs_desired_dq7_rad_s"] == .008
+    assert report["current_errors"] == ["cartesian_reflex"]
+    assert "home_action" not in report and "preview_j7_delta_deg" not in report
+    strict = subprocess.run([*cmd, "--replay", path], capture_output=True)
+    assert strict.returncode and b"gaps_after_index_ms" in strict.stderr
+    conflict = subprocess.run([*cmd, "--diagnose", path, "--read", "invalid"], capture_output=True)
+    assert conflict.returncode == 2
+
+
+def test_diagnostic_refuses_invalid_rotation():
+    from scripts.controller_state_test import diagnose_recording
+    invalid = [0.] * 15 + [1.]
+    with pytest.raises(ValueError, match="sample 17: O_T_EE_d"):
+        diagnose_recording("button", data(change={"O_T_EE_d": invalid}))

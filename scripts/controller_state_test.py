@@ -19,13 +19,47 @@ from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.task_wrist import WristTransfer
 
 
-def inspect_states(task, data):
+def recording(data):
     info = summarize(data)
     rows = [json.loads(line) for line in data.splitlines() if line.strip() not in (b"", b"Done.")]
+    gaps = [(i, b["time"] - a["time"]) for i, (a, b) in enumerate(zip(rows, rows[1:]))
+            if b["time"] - a["time"] != 1]
+    return info, rows, gaps
+
+
+def diagnose_recording(task, data):
+    """Report observed samples only. Never infer a trajectory across a gap."""
+    import numpy as np
+    from panda_deployment.perception.transforms import rotation_xyzw, validate_transform
+
+    info, rows, gaps = recording(data)
+    _, limits = load_lab_controller(task, None)
+    target = home_orientation(limits)
+    for i, row in enumerate(rows):
+        for key in info["invalid_bottom_rows"]:
+            try:
+                validate_transform(np.asarray(row[key], dtype=float).reshape(4, 4, order="F"))
+            except ValueError as exc:
+                raise ValueError(f"sample {i}: {key}: {exc}") from exc
+    last = rows[-1]
+    poses = {}
+    for key in ("O_T_EE", "O_T_EE_c"):
+        transform = np.asarray(last[key], dtype=float).reshape(4, 4, order="F")
+        quat = rotation_xyzw(transform[:3, :3])
+        poses[key] = dict(home_distance_mm=1000 * math.dist(transform[:3, 3], HOME),
+                          orientation_error_deg=math.degrees(orientation_error(quat, target)))
+    return dict(info, source="offline_diagnostic", task=task, controller_checked=False,
+                sampling_continuous=not gaps, gaps_after_index_ms=gaps,
+                missing_ms=sum(dt - 1 for _, dt in gaps), last_poses=poses,
+                last_q_rad=last["q"], last_q_d_rad=last["q_d"],
+                peak_abs_measured_dq7_rad_s=max(abs(r["dq"][6]) for r in rows),
+                peak_abs_desired_dq7_rad_s=max(abs(r["dq_d"][6]) for r in rows))
+
+
+def inspect_states(task, data):
+    info, rows, gaps = recording(data)
     problems = []
     if info["span_ms"] != 100:
-        gaps = [(i, b["time"] - a["time"]) for i, (a, b) in enumerate(zip(rows, rows[1:]))
-                if b["time"] - a["time"] != 1]
         problems.append(f"span_ms={info['span_ms']} expected=100 gaps_after_index_ms={gaps}")
     invalid = {k: n for k, n in info["invalid_bottom_rows"].items() if n}
     if invalid:
@@ -77,7 +111,12 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--read")
     mode.add_argument("--replay", type=Path)
+    mode.add_argument("--diagnose", type=Path, help="offline pose and timing report only, no controller check")
     args = parser.parse_args()
+    if args.diagnose is not None:
+        report = diagnose_recording(args.task, args.diagnose.read_bytes())
+        print(json.dumps(report, indent=2, allow_nan=False))
+        return
     if args.read is not None:
         load_lab_controller(args.task, None)
         if not check_sdk()["matches_target_python_abi_and_versions"]:

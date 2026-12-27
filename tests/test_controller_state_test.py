@@ -1,0 +1,46 @@
+import json
+import math
+import subprocess
+
+import pytest
+
+from helpers.cartesian import frame
+from scripts.controller_state_test import inspect_states, ROOT
+
+
+def data(yaw=0., change=None):
+    rows = []
+    q = [-.07, .003, -.017, -2.61, 0., 2.61, .699-yaw]
+    for i in range(101):
+        r = vars(frame(i, yaw, q=q, q_d=q, dq_d=[0.]*7, last_motion_errors=[]))
+        r.update(time=i, robot_mode="Idle", O_T_EE_d=r["O_T_EE"][:])
+        if i == 17 and change:
+            r.update(change)
+        rows.append(json.dumps(r))
+    return "\n".join(rows).encode()
+
+
+@pytest.mark.parametrize("yaw", [0., math.pi/2])
+def test_controller_only_reads(yaw):
+    out = inspect_states("button", data(yaw))
+    assert out["controller_samples"] == 6 and out["controller_status"] == "disarmed"
+    assert out["execution_disabled"] and not out["motion_authorized"]
+    assert out["task_home"] == bool(yaw)
+    assert out["preview_j7_delta_deg"] == (None if yaw else -90.)
+
+
+@pytest.mark.parametrize("change", [
+    {"robot_mode": "Reflex"}, {"joint_collision": [1]*7},
+    {"O_T_EE_d": [0]*16}, {"dq_d": [.01]*7}, {"current_errors": ["fault"]},
+    {"time": 16}, {"cartesian_contact": [1]*6},
+])
+def test_reject_fault_between_controller_samples(change):
+    with pytest.raises(ValueError):
+        inspect_states("button", data(change=change))
+
+
+@pytest.mark.parametrize("args", [["controller", "--state-only", "--start"],
+                                   ["controller", "--confirm-fci-and-collision-settings"], ["run"]])
+def test_no_live_fallback(args):
+    p = subprocess.run([ROOT/"scripts/lab", "button", *args], capture_output=True)
+    assert p.returncode == 2 and b"quarantined" in p.stderr

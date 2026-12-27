@@ -5,3 +5,19 @@
 在已配置项目私有运行库的 Opti 仓库根目录，使用 Python 3.8 和 -I -B 运行 panda-state-review.pyz。--read 后接现场 FCI 的 IPv4 地址，--replay 后接已经保存的原始 JSONL。两者互斥。真实采集只在 outputs 写入新的原始记录。静态采样结果不能证明运动和制动安全。
 
 read.cpp 是采集程序，synthetic.cpp 仅输出模拟帧。使用 Franky 离线复核的 Ubuntu 20.04 用户空间、旧 libstdc++ ABI 和隔离 libfranka 构建。build.py 在打包前检查已审核的二进制指纹和 Robot 符号。模拟数据最后一帧注入 Reflex、Z 碰撞标志及损坏的指令矩阵。测试包括完整 101 帧回放和拒绝截断数据。
+
+## Opti 控制器只读测试
+
+确认没有其他进程使用 FCI 后，在 Opti 仓库根目录执行以下命令。需要已经安装的项目私有 Franky 运行库和现有的 ~/Downloads/panda-state-review.pyz。只提取并校验归档中的 state_read 二进制。
+
+```bash
+PANDA_ROBOT_ADDRESS=192.168.178.12 ./scripts/lab button controller --state-only
+```
+
+采集结束后程序用内置任务参数将 101 帧中的 6 帧按 20 ms 间隔送入 Controller.read，随后退出。这个间隔来自记录的设备时间。程序检查所有帧中的错误、接触、碰撞、关节速度和矩阵末行。不会连接 ROS、操作夹爪、修改碰撞设置或驱动关节。task_home 表示最后一个样本是否满足目标 Home 位姿容差。需要转腕时仅显示预览角度。退出码 0 仅说明只读检查完成，不能表示已到达目标或已验证运动路径。
+
+已有记录可用以下指令离线重放。
+
+```bash
+/usr/bin/python3 -I -B scripts/controller_state_test.py button --replay outputs/panda_readonly_1798393910527138771.jsonl
+```

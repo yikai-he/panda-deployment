@@ -11,12 +11,15 @@ import tempfile
 import time
 import zipfile
 
-from project_franky import FILES, RUNTIME
+if __package__:
+    from panda_deployment.project_franky import FILES, RUNTIME
+else:
+    from project_franky import FILES, RUNTIME
 
 HASH = "f2a276fca28d77cca18a593c42d2c04fd1116ea5571bcc002a1845982ba5d898"
 
 
-def capture(address):
+def capture(address, archive=None):
     ip = str(ipaddress.IPv4Address(address))
     root = Path.cwd() / ".runtime" / RUNTIME.name
     if root.resolve() != root:
@@ -33,7 +36,7 @@ def capture(address):
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError("library changed: " + name)
             (dst / src.name).write_bytes(data)
-        with zipfile.ZipFile(sys.argv[0]) as z:
+        with zipfile.ZipFile(archive or sys.argv[0]) as z:
             binary = z.read("state_read")
         if hashlib.sha256(binary).hexdigest() != HASH:
             raise ValueError("reader mismatch")

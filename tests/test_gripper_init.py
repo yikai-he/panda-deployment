@@ -102,6 +102,7 @@ def test_endpoint_preflight_never_commands_gripper(monkeypatch, task):
 
 
 OPEN = dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=0, gPO=3)
+NEAR = dict(OPEN, gPR=2)
 CLOSED = dict(OPEN, gPR=255, gPO=228)
 ACTIVATED = dict(OPEN, gGTO=0, gOBJ=0)
 
@@ -125,6 +126,7 @@ def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
     ("reach", OPEN, CLOSED, "close"),
     ("push_cuboid", CLOSED, OPEN, "open"),
     ("button", ACTIVATED, OPEN, "open"),
+    ("button", NEAR, OPEN, "open"),
 ])
 def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer):
     confirm = Mock(return_value=answer)
@@ -194,3 +196,37 @@ def test_prepare_refuses_running_controller(monkeypatch, prepared_site):
     with pytest.raises(RuntimeError, match="旧控制器"):
         init.prepare(ros, NS, NS, "reach")
     ros.Publisher.assert_not_called()
+
+
+def test_near_open_is_not_confirmed(monkeypatch, prepared_site):
+    ros = driver(monkeypatch, [NEAR] * 3)
+    with pytest.raises(RuntimeError, match="near_open"):
+        init.run(ros, NS, NS, False, "button")
+    with pytest.raises(RuntimeError, match="near_open"):
+        init.stable_endpoint(ros, NS)
+    with pytest.raises(RuntimeError, match="near_open"):
+        init.prepare(ros, NS, NS, "hammer")
+    ros.Publisher.assert_not_called()
+
+
+@pytest.mark.parametrize("states,answer", [
+    ([NEAR] * 3, ""),
+    ([NEAR] * 3 + [dict(NEAR, gPR=1)] * 3, "open"),
+    ([NEAR] * 6 + [dict(NEAR, gPR=3)], "open"),
+    *[([dict(NEAR, **change)], "open") for change in (
+        dict(gPR=4), dict(gCU=1), dict(gOBJ=2), dict(gPO=4), dict(gFLT=5))],
+])
+def test_button_near_open_blocks_unsafe_submission(monkeypatch, prepared_site, states, answer):
+    monkeypatch.setattr("builtins.input", lambda _: answer)
+    ros = driver(monkeypatch, states)
+    with pytest.raises(RuntimeError):
+        init.prepare(ros, NS, NS, "button")
+    ros.Publisher.return_value.publish.assert_not_called()
+
+
+def test_button_near_open_requires_final_zero_echo(monkeypatch, prepared_site):
+    monkeypatch.setattr("builtins.input", lambda _: "open")
+    ros = driver(monkeypatch, [NEAR] * 7 + [OPEN, NEAR])
+    with pytest.raises(RuntimeError, match="near_open"):
+        init.prepare(ros, NS, NS, "button")
+    ros.Publisher.return_value.publish.assert_called_once()

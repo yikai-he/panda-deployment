@@ -236,3 +236,17 @@ def test_button_home_only_local_return(rig, angle):
         run()
         assert rig.events[-1] == ("already_home" if angle == math.pi/2 else "completed")
     rig.sdk.Affine.assert_called_once_with(translation=home.HOME, quaternion=(0, 0, 2**-.5, 2**-.5))
+
+
+def test_button_trial_is_scoped(monkeypatch, capsys):
+    monkeypatch.setenv("PANDA_BUTTON_J7_TRIAL", "1")
+    assert cli.main(["--task", "button"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["execution_disabled"]
+    assert preview["route"]["measured_j7_limit_rad_s"] == .5
+    assert preview["route"]["max_angular_speed_rad_s"] == .016
+    with pytest.raises(SystemExit):
+        cli.main(["--task", "hammer"])
+    monkeypatch.delenv("PANDA_BUTTON_J7_TRIAL")
+    assert cli.main(["--task", "button"]) == 0
+    assert json.loads(capsys.readouterr().out)["route"]["measured_j7_limit_rad_s"] == .0165

@@ -9,7 +9,7 @@ import signal
 import time
 from contextlib import contextmanager, nullcontext
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -99,6 +99,12 @@ def main(argv=None):
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
     args.task = args.task or "reach"
+    route = LAB_TASK_START
+    # The reviewed exception is specific to one Button invocation.
+    if os.environ.get("PANDA_BUTTON_J7_TRIAL") == "1":
+        if args.task != "button":
+            parser.error("PANDA_BUTTON_J7_TRIAL applies only to Button")
+        route = replace(route, measured_j7_limit_rad_s=.5)
     limits = Limits.lab_task(args.task)
     preview = dict(task=args.task, controller_startup=args.prepare_controller, home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=home_orientation(limits),
                    reference="Absolute", execution_disabled=not args.execute,
@@ -109,7 +115,7 @@ def main(argv=None):
                    measured_ee_speed_warning_m_s=limits.measured_ee_speed_warning_m_s,
                    timeout_s=limits.timeout, tracking_error_limit_m=limits.tracking_error_limit_m,
                    torque_threshold_nm=limits.torque_threshold, force_threshold_n=limits.force_threshold,
-                   route=dict(**asdict(LAB_TASK_START), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
+                   route=dict(**asdict(route), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
                               workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
     if args.check_sdk:
@@ -144,14 +150,14 @@ def main(argv=None):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
-    trace = HomeTrace(args.task, LAB_TASK_START)
+    trace = HomeTrace(args.task, route)
     events = EventLog(logging.getLogger("panda.cartesian_home"))
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
         with gripper_guard(args.task) if args.prepare_controller else nullcontext() as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task)
-            run_home(sdk, robot, limits, LAB_TASK_START, emit, warnings=warnings, trace=trace,
+            run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
                      startup_confirm=confirm_startup if args.prepare_controller else None, monitor=monitor)
     finally:
         error = sys.exc_info()[1]

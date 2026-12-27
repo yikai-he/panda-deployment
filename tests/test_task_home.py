@@ -467,3 +467,24 @@ def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip)
     summary = trace.save(tmp_path)
     assert (summary["first_j7_exceedance"] is not None) == trip
     assert summary["limit_rad_s"] == .0165 and summary["desired_limit_rad_s"] == .016
+
+
+@pytest.mark.parametrize("measured,desired,resting,trip", [
+    (-.01765388393818887, -.00783, False, False),
+    (.5, 0., False, False), (-.50001, 0., False, True),
+    (0., .01601, False, True), (.017, 0., True, True),
+])
+def test_button_trial_only_changes_moving_feedback(measured, desired, resting, trip):
+    from dataclasses import replace
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    route = replace(home.LAB_TASK_START, measured_j7_limit_rad_s=.5)
+    raw = wrist_frame(0, 0.)
+    reader = FrankyReadOnlyBackend(lambda: raw)
+    plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
+                                   start_xyzw("button"), route)
+    raw.dq[6], raw.dq_d[6] = measured, desired
+    if trip:
+        with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+            plan.check_axes(reader.read_state(), raw, route, resting=resting)
+    else:
+        plan.check_axes(reader.read_state(), raw, route, resting=resting)

@@ -7,6 +7,7 @@ usage() {
     echo 'TASK: reach | push_cuboid | button | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
     echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings | run --reviewed-home'
+    echo 'Button only: run --preview-ready | run --reviewed-home --when-ready (one episode, 60s)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy | review (window_close only, metaworld)'
 }
@@ -35,6 +36,18 @@ case "$*" in
   gripper)
     load_opti_ros hardware
     exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task" ;;
+  'run --preview-ready'|'run --reviewed-home --when-ready')
+    [[ $task == button ]] || lab_error "READY preauthorization is Button only"
+    if [[ $# == 2 && $2 == --preview-ready ]]; then
+        session_mode=preview_ready
+    elif [[ $# == 3 && $2 == --reviewed-home && $3 == --when-ready ]]; then
+        session_mode=run_when_ready
+    else
+        usage >&2
+        exit 2
+    fi
+    load_opti_ros session
+    exec /usr/bin/python3 -B scripts/reach_session.py "$session_mode" "$task" ;;
   'run --reviewed-home')
     [[ $# == 2 ]] || exit 2
     load_opti_ros session

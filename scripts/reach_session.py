@@ -1,9 +1,12 @@
 """One Lab-v3 expert session. Only an explicit local run command can arm the controller."""
+from collections import deque
+import fcntl
 from itertools import chain
 import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -14,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import ros_state_reader as reader
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC
 from panda_deployment.experiment_log import log_execution, print_summary
-from panda_deployment.robot_state import STATE_FILE
+from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, private_directory
 from panda_deployment.lab_tasks import CONTROL, HOME_TASKS, LAB_POLICY_IDS, session_grip
 
 
@@ -27,6 +30,7 @@ def command(task):
 
 
 READY = ready_topic("reach")
+BUTTON_ONCE = ready_topic("button") + "_once"
 CONTROLLER = "/panda_hardware_controller"
 STEPS = CONTROL["horizon"]
 
@@ -72,6 +76,103 @@ def run(ros, string, task="reach"):
                     "xyz-access", "--authorize-task", str(STEPS), str(speed), str(force)], check=True)
 
 
+def wait_button_ready(ros, string, *, grant=None):
+    """Pin one controller and one new policy. Never reuse a recovered READY."""
+    deadline = time.monotonic() + 60
+    states, signals = deque(maxlen=32), deque(maxlen=1)
+    session = sender = None
+    latest = first = previous = None
+    state_sub = ros.Subscriber(HARDWARE_STATE_TOPIC, string, states.append, queue_size=8)
+    signal_sub = ros.Subscriber(BUTTON_ONCE, string, lambda m: signals.append((time.monotonic(), m)),
+                                queue_size=1)
+    try:
+        startup = time.monotonic() + 2
+        while not ros.is_shutdown() and time.monotonic() < deadline:
+            if not states and latest is None:
+                if time.monotonic() >= startup:
+                    raise RuntimeError("No Button controller state")
+                time.sleep(.01)
+                continue
+            current = graph(ros)
+            pubs = dict(current[0])
+            owners = pubs.get(BUTTON_ONCE, [])
+            if pubs.get(HARDWARE_STATE_TOPIC) != [CONTROLLER]:
+                raise RuntimeError("Controller disconnected or duplicated")
+            if session is None:
+                if owners or pubs.get(ACTION_PREVIEW_TOPIC) or pubs.get(ready_topic("button")):
+                    raise RuntimeError("Start this waiter before a new Button policy")
+                print("Waiting up to 60 s for a new Button policy. Ctrl+C cancels.", flush=True)
+            while states:
+                wire = states.popleft()
+                latest = json.loads(wire.data)["payload"]
+                if session is None:
+                    session = latest["session_id"]
+                if (wire._connection_header.get("callerid") != CONTROLLER
+                        or latest["session_id"] != session or not idle(latest, "button")):
+                    raise RuntimeError("Button controller changed or no longer ready")
+            age = (time.time_ns() - latest["timestamp_ns"]) / 1e9
+            if not 0 <= age <= .1:
+                raise RuntimeError("Stale Button controller")
+            if sender is None and owners:
+                sender = owners[0]
+            if sender and (owners != [sender] or not sender.startswith("/button_policy_")):
+                raise RuntimeError("Button policy changed or disconnected")
+            if first is not None and (pubs.get(ready_topic("button")) != [sender]
+                                      or time.monotonic() - previous > .15):
+                raise RuntimeError("Button READY lost")
+            if signals:
+                received, msg = signals.popleft()
+                if time.monotonic() - received > .1:
+                    raise RuntimeError("Stale Button READY")
+                header = msg._connection_header
+                # Echo the controller clock to reject delayed GPU messages without
+                # comparing the clocks of the two PCs.
+                echoed, _, stamp = msg.data.partition(" ")
+                if (not sender or header.get("callerid") != sender or header.get("latching") == "1"
+                        or echoed != session or not stamp.isdecimal()
+                        or not 0 <= time.time_ns() - int(stamp) <= 200_000_000):
+                    raise RuntimeError("Invalid, stale or cancelled Button READY")
+                previous = received
+                check_start(current, latest, sender, session, age, "button")
+                if first is None:
+                    first = received
+                elif received - first >= .1 and time.monotonic() < deadline and not ros.is_shutdown():
+                    if grant is not None:
+                        grant()
+                    return
+            time.sleep(.05)
+        raise RuntimeError("Button wait expired or ROS stopped")
+    finally:
+        signal_sub.unregister()
+        state_sub.unregister()
+
+
+def button_once(ros, string, *, preview):
+    speed, force = session_grip("button")
+    private_directory(XYZ_SOCKET.parent)
+    with (XYZ_SOCKET.parent / "panda-button-once.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if preview:
+            wait_button_ready(ros, string)
+            print("Button READY preview passed. No authorization sent.")
+            return
+        if not sys.stdin.isatty() or os.tcgetpgrp(0) != os.getpgrp():
+            raise RuntimeError("Use a foreground Opti terminal")
+        # A connected datagram cannot deliver this grant to a replacement controller.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+            channel.setblocking(False)
+            channel.connect(str(XYZ_SOCKET))
+            print("LIVE: first Button READY will start one episode automatically.", flush=True)
+
+            def grant():
+                if ros.is_shutdown() or os.tcgetpgrp(0) != os.getpgrp():
+                    raise RuntimeError("Lost foreground terminal or ROS")
+                channel.send(f"{time.monotonic_ns()} {STEPS} {speed} {force}".encode("ascii"))
+                print("One Button authorization sent. Software stop: ./scripts/lab button stop", flush=True)
+
+            wait_button_ready(ros, string, grant=grant)
+
+
 def stop_child(proc):
     if proc is not None and proc.poll() is None:
         proc.send_signal(signal.SIGINT)
@@ -92,9 +193,11 @@ def policy(ros, string, task="reach", *, review=False):
     output = ROOT / "outputs" / (task + "_real_" + uuid.uuid4().hex)
     if review:
         output = ROOT / "outputs" / ("window_review_" + uuid.uuid4().hex)
-    owned = model = None
+    owned = model = once = None
     result = {}
     try:
+        if task == "button" and not review:
+            once = ros.Publisher(BUTTON_ONCE, string, queue_size=1)
         # A running external Reader owns its own lifetime and IPC lock.
         if not (directory / STATE_FILE).exists() or reader.read_snapshot(directory)["reader_status"] in ("stopped", "exited"):
             owned = subprocess.Popen(["bash", "scripts/start_ros_reader.sh"])
@@ -144,7 +247,12 @@ def policy(ros, string, task="reach", *, review=False):
 
         log = output / "frames.jsonl"
 
+        placement = data.get("placement", {})
+        eligible = (placement.get("in_training_range") is True
+                    and placement.get("goal_in_target_workspace") is True)
+
         def wait_task(endpoints):
+            nonlocal once
             # Drain idle records continuously. Never replay a backlog after a long wait.
             last_ready = None
 
@@ -179,6 +287,9 @@ def policy(ros, string, task="reach", *, review=False):
                         return snap, chain([decision], rows)
                     if last_ready is None or not 0 <= time.monotonic_ns() - last_ready <= 200_000_000:
                         if ready is not None:
+                            if once is not None:
+                                once.unregister()
+                                once = None
                             ready.unregister()
                             ready = None
                             print(f"{label} paused. Waiting for fresh aligned tracking.", flush=True)
@@ -187,9 +298,15 @@ def policy(ros, string, task="reach", *, review=False):
                             ready = ros.Publisher(ready_topic(task), string, queue_size=1)
                             if "placement" in data:
                                 print(data["placement"]["message"], flush=True)
-                            print(f"{label} READY. Check", output / "setup.png",
+                            if once is not None and eligible:
+                                print("BUTTON READY. A pending Opti preauthorization can start motion now.", flush=True)
+                            elif once is not None:
+                                print("Button placement not eligible for automatic start.", flush=True)
+                            print(f"{label} READY. Manual mode only: check", output / "setup.png",
                                   f"then on Opti: {command(task)} run --reviewed-home", flush=True)
                         ready.publish(session)
+                        if once is not None:
+                            once.publish(f"{session} {state['timestamp_ns']}" if eligible else "cancel")
                     time.sleep(.02)
                 raise RuntimeError("ROS shut down before start")
             finally:
@@ -205,6 +322,8 @@ def policy(ros, string, task="reach", *, review=False):
         if exit_code or result.get("episode_outcome") not in ("horizon", "success"):
             raise SystemExit(1)  # The final summary below reports the actual stop reason.
     finally:
+        if once is not None:
+            once.unregister()
         try:
             stop_child(model)
         finally:
@@ -222,7 +341,9 @@ if __name__ == "__main__":
         raise SystemExit("Unknown expert task")
     rospy.init_node(task + "_" + mode, anonymous=True, disable_rostime=True, disable_signals=True)
     try:
-        if mode == "review":
+        if mode in ("preview_ready", "run_when_ready") and task == "button":
+            button_once(rospy, String, preview=mode == "preview_ready")
+        elif mode == "review":
             policy(rospy, String, task, review=True)
         else:
             {"policy": policy, "run": run}[mode](rospy, String, task)

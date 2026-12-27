@@ -39,6 +39,17 @@
 
 每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
 
+## Button 单轮预授权（默认关闭）
+
+保留上述手动流程。单轮预授权把本轮授权提前到启动 4090 策略之前，首次符合条件的 READY 会直接触发实机运动。手动确认夹爪、Home 和转腕的流程不变。READY 不能检查人员、工装或线缆。此前发生过受控停车失败，在查明原因、完成现场停车复核及自动启动验收前只使用预演。预演本身不发送运动授权，启动控制器时的初始化仍可能运动。
+
+1. 两端同步版本，退出旧策略。Opti 完成原有控制器初始化，确认当前 Button 控制器处于 disarmed/Idle，夹爪已张开。
+2. Opti 第二终端运行 `./scripts/lab button run --preview-ready`，等待显示 `Waiting up to 60 s`。
+3. 在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab button policy`。预演通过后 Opti 打印 `No authorization sent` 并退出。检查 4090 的 setup.png 和摆放提示，再用 Ctrl+C 退出该策略。预演不会转为实机授权。
+4. 通过现场复核后，若选择自动模式，重新从第 1 步开始，第 2 步换成 `./scripts/lab button run --reviewed-home --when-ready`。仅在 Opti 前台终端执行。运行此命令即授权下一次有效 READY 自动启动一轮，最多 200 步。保持现场监护，不要另开手动 run。授权发送后等待进程退出，控制器继续运行。
+
+等待期间 Ctrl+C 取消。已发送授权后，软件停止使用 `./scripts/lab button stop`，紧急情况按现场物理急停流程处置。超时、控制器异常、已观察到的策略退出或更换、首次 READY 丢失均取消等待，不自动重试。重新尝试需退出旧策略并重新预授权。自动模式要求 setup.json 中 in_training_range 和 goal_in_target_workspace 均为 true，且同一策略持续发送有效 READY 至少 100 ms。手动模式仍需检查 setup.png。
+
 ## 控制器启动时的任务 Home
 
 所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Button +90°、Hammer −45°、Reach / Push Cuboid / Window 0°，以当前部署任务定义为准。Window 沿用默认姿态，尚未根据新训练模型重新标定。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。

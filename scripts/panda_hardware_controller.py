@@ -51,7 +51,7 @@ from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
 )
 from panda_deployment.perception.transforms import transform_point
-from panda_deployment.robot_state import private_directory
+from panda_deployment.robot_state import XYZ_SOCKET, private_directory
 
 
 NAMESPACE = "/panda_hardware"
@@ -63,7 +63,6 @@ ARM = NAMESPACE + "/arm"
 STOP = NAMESPACE + "/stop"
 MOTION_TEST_RSP = 255
 MOTION_TEST_RFR = 5
-XYZ_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock"
 TASK_HZ = 8.0
 GRIPPER_PERIOD_NS = 125_000_000
 

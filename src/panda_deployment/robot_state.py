@@ -16,6 +16,7 @@ from .control_protocol import HARDWARE_STATE_TOPIC, RobotState, decode
 
 TOPIC = "/robot_cur_pose"
 TOPIC_TYPES = {TOPIC: "std_msgs/Float32MultiArray", HARDWARE_STATE_TOPIC: "std_msgs/String"}
+XYZ_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock"
 STATE_FILE = "latest.json"
 LOCK_FILE = "reader.lock"
 WIDTH_SCALE_M = 0.085

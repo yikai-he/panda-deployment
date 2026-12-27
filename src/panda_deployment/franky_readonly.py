@@ -105,7 +105,10 @@ class FrankyReadOnlyBackend:
                 field = lambda name: getattr(raw, name, None)
 
             flat = finite_vector(field("O_T_EE"), 16, "O_T_EE")
-            pose = validate_transform(np.asarray(flat).reshape((4, 4), order="F"))
+            try:
+                pose = validate_transform(np.asarray(flat).reshape((4, 4), order="F"))
+            except ValueError as exc:
+                raise ValueError(f"O_T_EE bottom row={flat[3::4]}: {exc}") from exc
             q = finite_vector(field("q"), 7, "q")
             dq = finite_vector(field("dq"), 7, "dq")
             robot_time = field("time")

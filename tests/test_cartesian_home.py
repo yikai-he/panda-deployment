@@ -177,42 +177,14 @@ def test_shared_limits_without_json(monkeypatch, capsys):
     assert not route.at_home(sample, (.437, -.038, .149), home.XYZW)
     assert not route.at_home(sample, home.HOME, (math.sin(.002), 0, 0, math.cos(.002)))
 
-@pytest.mark.parametrize("samples", [1, 4, 25])
-def test_direct_entry_from_x_test_never_prompts(rig, monkeypatch, tmp_path, samples, caplog):
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("unexpected prompt"))
-    monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
-    monkeypatch.setitem(cli.sys.modules, "franky", rig.sdk)
-    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setattr(cli.signal, "signal", Mock())
-    rig.sdk.RobotState = frame(0)
-    start = (.43529446, -.03775815, .1459)
-    states = [frame(i, 0) for i in range(4 + samples + 2)]
-    for i, state in enumerate(states):
-        u = min(1., max(0., (i - 3) / samples))
-        fraction = (1 - math.cos(math.pi * u)) / 2
-        state.O_T_EE[12:15] = [a + (b-a)*fraction for a, b in zip(start, home.HOME)]
-        if 0 < u < 1:
-            state.robot_mode.name = "Move"
-    rig.robot.poll_motion.side_effect = [True, True] + [False]*(samples-1) + [True, True]
-    frames = iter(states)
-    type(rig.robot).state = property(lambda _: next(frames))
-    backend = Mock(return_value=(rig.sdk, rig.robot))
+@pytest.mark.parametrize("flag", ["--prepare-controller", "--execute-direct"])
+def test_home_quarantine_before_connection(monkeypatch, flag, capsys):
+    backend = Mock()
     monkeypatch.setattr(cli, "open_robot", backend)
-    args = ["--confirm-fci-and-collision-settings"]
     with pytest.raises(SystemExit):
-        cli.main(args + ["--execute"])
+        cli.main([flag, "--task", "button", "--confirm-fci-and-collision-settings"])
+    assert "quarantined" in capsys.readouterr().err
     backend.assert_not_called()
-    if samples == 1:
-        with pytest.raises(RuntimeError, match="estimated linear speed exceeded"):
-            cli.main(args + ["--execute-direct"])
-    else:
-        assert cli.main(args + ["--execute-direct"]) == 0
-    rig.robot.move.assert_called_once_with("home", asynchronous=True)
-    backend.assert_called_once_with(Limits.lab_reach(), "mock")
-    rig.sdk.RelativeDynamicsFactor.assert_called_with(.05, .05, .05)
-    assert ("measured_ee_speed_m_s" in caplog.text) == (samples == 4)
 
 
 @pytest.mark.parametrize("limits", [replace(Limits.lab_reach(), tracking_error_limit_m=.0005),

@@ -17,7 +17,6 @@ START = (home.HOME_Q[0] - 0.02,) + home.HOME_Q[1:]
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
-    monkeypatch.setattr(home.time, "sleep", lambda _: None)
     model = json.loads((ROOT / "configs/defaults/simulation.json").read_text())
     model.pop("offline_only")
     model["motion_timeout_s"] = 2
@@ -81,129 +80,10 @@ def test_bad_route(rig, changes):
         home.JointRoute.load(rig.file)
 
 
-def test_return(rig):
-    rig.robot.poll_motion.side_effect = [True, True, False, True]
-    rig.run(before() + [frame(4, robot_mode=SimpleNamespace(name="Move"))] +
-            [frame(i, home.HOME_Q) for i in range(5, 8)])
-    rig.robot.move.assert_called_once_with("home", asynchronous=True)
-    assert tuple(rig.sdk.JointState.call_args[0][0].flatten()) == home.HOME_Q
-    rig.sdk.JointWaypoint.assert_called_once_with(rig.sdk.JointState.return_value, "absolute")
-    rig.sdk.RelativeDynamicsFactor.assert_called_once_with(*rig.route.joint_dynamics_factors)
-    rig.sdk.JointWaypointMotion.assert_called_once_with(
-        [rig.sdk.JointWaypoint.return_value], relative_dynamics_factor=rig.sdk.RelativeDynamicsFactor.return_value,
-        return_when_finished=True)
-    assert rig.events == ["preview", "completed"]
-
-
-@pytest.mark.parametrize("q,expected", [(home.HOME_Q, "already_home"), (START, "cancelled")])
-def test_skip(rig, q, expected):
-    rig.run([frame(i, q) for i in range(2)], False)
+def test_quarantine(rig):
+    with pytest.raises(RuntimeError, match="quarantined"):
+        home.joint_motion(rig.sdk, rig.route)
+    with pytest.raises(RuntimeError, match="quarantined"):
+        rig.run(before())
     rig.robot.move.assert_not_called()
-    assert rig.events[-1] == expected
-
-
-def test_recheck(rig):
-    with pytest.raises(RuntimeError, match="moved"):
-        rig.run(before()[:2] + [frame(i, home.HOME_Q) for i in (2,3)])
-    rig.robot.move.assert_not_called()
-
-
-@pytest.mark.parametrize("bad", [
-    frame(4, joint_contact=[1]*7), frame(4, cartesian_collision=[1]*6),
-    frame(4, q_d=home.HOME_Q), frame(4, dq=[float("nan")]*7), frame(4, dq_d=[float("nan")]*7),
-    frame(4, [0]*7), frame(3), frame(4, current_errors=["joint_reflex"]),
-    frame(4, robot_mode=SimpleNamespace(name="Reflex")),
-])
-def test_stop(rig, bad):
-    rig.robot.poll_motion.side_effect = [True, True, False]
-    with pytest.raises((RuntimeError, ValueError)):
-        rig.run(before() + [bad, frame(5), frame(6)])
-    rig.robot.move.assert_called_with("brake", asynchronous=True)
-    assert rig.events[-1] == "stop_confirmed"
-
-
-def test_reject_bad_landing(rig):
-    with pytest.raises(RuntimeError, match="endpoint"):
-        rig.run(before() + [frame(i) for i in range(4,8)])
-    assert "completed" not in rig.events
-
-
-def test_stop_fallback(rig):
-    rig.robot.move.side_effect = [None, RuntimeError("brake failed")]
-    rig.robot.poll_motion.side_effect = [True, True, False, False]
-    with pytest.raises(RuntimeError, match="contact"):
-        rig.run(before() + [frame(4, joint_contact=[1]*7), frame(5), frame(6)])
-    rig.robot.stop.assert_called_once()
-    assert rig.events[-1] == "stop_confirmed"
-
-
-def test_stop_not_joined(rig):
-    rig.robot.poll_motion.side_effect = [True, True, False]
-    rig.robot.join_motion.return_value = False
-    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED"):
-        rig.run(before() + [frame(4, joint_contact=[1]*7)])
-    assert rig.robot.stop.call_count == 2
-
-
-def test_timeout(rig, monkeypatch):
-    clock = iter([0.0])
-    monkeypatch.setattr(home.time, "monotonic", lambda: next(clock, 3.0))
-    with pytest.raises(RuntimeError, match="timeout"):
-        rig.run(before() + [frame(i) for i in range(4,7)])
-    assert rig.events[-1] == "stop_confirmed"
-
-
-def test_interrupted(rig):
-    rig.robot.move.side_effect = [KeyboardInterrupt(), None]
-    rig.robot.poll_motion.side_effect = [True, True, False]
-    with pytest.raises(KeyboardInterrupt):
-        rig.run(before() + [frame(4), frame(5)])
-    rig.robot.move.assert_called_with("brake", asynchronous=True)
-    assert rig.events[-1] == "stop_confirmed"
-
-
-def test_rejected_submission_does_not_start_stop_trajectory(rig):
-    rig.robot.move.side_effect = RuntimeError("rejected")
-    with pytest.raises(RuntimeError, match="rejected"):
-        rig.run(before() + [frame(4), frame(5)])
-    rig.robot.move.assert_called_once()
-    assert rig.events[-1] == "stop_confirmed"
-
-
-def test_stop_missing_feedback(rig):
-    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED"):
-        rig.run(before() + [frame(4, joint_contact=[1]*7)])
-
-
-def test_same_measured_ee_speed_guard_as_task(rig):
-    fast = frame(4)
-    fast.O_T_EE[12] += 0.001  # 50 mm/s, above the shared 10 mm/s fixture
-    rig.robot.poll_motion.side_effect = [True, True, False]
-    with pytest.raises(RuntimeError, match="linear speed"):
-        rig.run(before() + [fast, frame(5), frame(6)])
-    assert rig.events[-1] == "stop_confirmed"
-
-
-@pytest.mark.parametrize("value", [None, [], [1, 1], [True, 1, 1], [0, 1, 1],
-                                   [1, -1, 1], [1, 1, 1.01], [1, float("nan"), 1]])
-def test_require_reviewed_joint_factors(rig, value):
-    data = json.loads(rig.file.read_text())
-    if value is None:
-        del data["joint_dynamics_factors"]
-    else:
-        data["joint_dynamics_factors"] = value
-    rig.file.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="joint_dynamics_factors"):
-        home.JointRoute.load(rig.file)
-
-
-def test_cartesian_and_home_pass_independent_factors(rig):
-    from panda_deployment.franky_motion import cartesian_motion
-    rig.sdk.Affine = Mock()
-    rig.sdk.CartesianMotion = Mock()
-    cartesian_motion(rig.sdk, (.4, 0, .3), (0, 0, 0, 1), rig.limits.dynamics, hold=False)
-    home.joint_motion(rig.sdk, rig.route)
-    first, second = rig.sdk.RelativeDynamicsFactor.call_args_list
-    assert first[0] == rig.limits.dynamics.factors
-    assert second[0] == rig.route.joint_dynamics_factors
-    assert first != second
+    rig.sdk.JointPositionStopMotion.assert_not_called()

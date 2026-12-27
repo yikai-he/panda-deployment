@@ -62,9 +62,4 @@ class WristTransfer:
         return 15 + abs(self.end[6] - self.start[6]) / .006
 
     def motion(self, sdk):
-        import numpy as np
-        sdk.JointPositionStopMotion()
-        point = sdk.JointWaypoint(sdk.JointState(np.asarray(self.end).reshape(7, 1)),
-                                  sdk.ReferenceType.Absolute)
-        return sdk.JointWaypointMotion([point], relative_dynamics_factor=sdk.RelativeDynamicsFactor(
-            .003, .003, .003), return_when_finished=True)
+        raise RuntimeError("Wrist transfer quarantined after unexpected joint motion")

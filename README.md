@@ -1,3 +1,8 @@
+> **Motion quarantine following unexpected multi-joint movement**
+> Do not start a controller, reset, recover, or run an experiment. Earlier motion instructions are suspended.
+> This patch blocks the lab controller and run commands and Home execution. It also blocks the shared open_robot connection, including state-only mode. It does not stop existing processes or interlock other clients.
+> Follow the site incident procedure and preserve controller logs for review.
+
 # Panda 实机部署 · Lab-v3
 
 [每日启动](docs/DAILY_STARTUP.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [七任务运行手册](docs/LAB_V3_TASKS_CN.md)

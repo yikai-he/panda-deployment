@@ -290,24 +290,15 @@ def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):
     robot.stop.assert_called_once()
 
 
-def test_sdk_gate_and_exact_existing_collision_settings(cli, limits, monkeypatch):
+def test_quarantine_before_sdk_load(cli, limits, monkeypatch):
     construct = Mock()
-    check = Mock(return_value={"matches_target_python_abi_and_versions": False})
+    check = Mock(return_value={"matches_target_python_abi_and_versions": True})
     monkeypatch.setattr(franky_motion, "check_sdk", check)
-    monkeypatch.setitem(sys.modules, "franky", SimpleNamespace(
-        Robot=construct, RealtimeConfig=SimpleNamespace(Enforce="enforce"),
-    ))
-    with pytest.raises(RuntimeError, match="libfranka 0.9.2"):
+    monkeypatch.setitem(sys.modules, "franky", SimpleNamespace(Robot=construct))
+    with pytest.raises(RuntimeError, match="quarantined"):
         cli.open_robot(limits, "mock-address")
+    check.assert_not_called()
     construct.assert_not_called()
-    check.return_value = {"matches_target_python_abi_and_versions": True}
-    cli.open_robot(limits, "mock-address")
-    construct.assert_called_once_with(
-        "mock-address",
-        default_torque_threshold=limits.torque_threshold,
-        default_force_threshold=limits.force_threshold,
-        realtime_config="enforce",
-    )
 
 
 @pytest.mark.parametrize("measured_dx", [0, -0.00015])

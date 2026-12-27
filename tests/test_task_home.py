@@ -12,20 +12,22 @@ from panda_deployment.lab_tasks import DYNAMIC_TASKS, start_xyzw
 
 
 @pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
-@pytest.mark.parametrize("failure", [0, 1, 2])
-def test_start_order(monkeypatch, task, failure):
-    launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1,4)])
+def test_quarantined_before_gripper(monkeypatch, task):
+    launch = Mock()
     monkeypatch.setattr(lab_task.subprocess, "call", launch)
-    result = lab_task.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"])
-    assert result == (9 if failure else 0)
-    calls = [c.args[0] for c in launch.call_args_list]
-    assert len(calls) == (failure or 3)
-    assert calls[0][-2:] == ["--prepare-task", task]
-    if failure != 1:
-        assert calls[1][-4:] == ["--task", task, "--prepare-controller", "--confirm-fci-and-collision-settings"]
-    if not failure:
-        assert calls[-1][0] == "roslaunch"
-    assert home.home_orientation(Limits.lab_task(task)) == start_xyzw(task)
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"])
+    launch.assert_not_called()
+
+
+def test_no_joint_stop_trajectory():
+    from panda_deployment.franky_motion import stop_motion
+    robot, sdk = Mock(), Mock()
+    robot.join_motion.return_value = True
+    assert stop_motion(robot, Mock(), sdk=sdk, smooth=True, joint=True) == (True, None)
+    robot.stop.assert_called_once()
+    robot.move.assert_not_called()
+    sdk.JointPositionStopMotion.assert_not_called()
 
 
 def wrist_frame(i, yaw, j7=.699, dx=0):
@@ -48,15 +50,9 @@ def run(rig, task, rows, confirm, monitor=lambda: None):
     ("button", 0., math.pi/2), ("hammer", math.pi/2, -math.pi/4),
     ("reach", -math.pi/4, 0.), ("push_cuboid", math.pi/2, 0.)])
 def test_transfer(rig, task, source, target):
-    count = math.ceil(abs(target-source)/.0007)
-    yaw = [source]*6 + [source+(target-source)*j/count for j in range(1,count+1)] + [target]*2
-    rig.robot.poll_motion.side_effect = [True,True]+[False]*(count-1)+[True]
-    confirm = Mock(return_value=True)
-    run(rig, task, (wrist_frame(i, a) for i,a in enumerate(yaw)), confirm)
-    confirm.assert_called_once_with("wrist")
-    rig.robot.move.assert_called_once_with(rig.sdk.JointWaypointMotion.return_value, asynchronous=True)
-    assert rig.sdk.JointState.call_args.args[0][-1,0] == pytest.approx(.699-target)
-    assert rig.events == ["start_state", "wrist_preview", "completed"]
+    with pytest.raises(RuntimeError, match="quarantined"):
+        run(rig, task, [wrist_frame(i,source) for i in range(3)], lambda _:True)
+    rig.robot.move.assert_not_called()
 
 
 @pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
@@ -71,36 +67,11 @@ def test_already_home(rig, task):
 
 @pytest.mark.parametrize("yaw,j7,dx,reason", [
     (.4,.699,0,"known stationary"), (0.,.699,.01,"known stationary"),
-    (0.,-2.,0,"joint limits"), (0.,.699,0,"cancelled")])
+    (0.,-2.,0,"joint limits"), (0.,.699,0,"quarantined")])
 def test_unsafe_or_cancelled(rig,yaw,j7,dx,reason):
     with pytest.raises(RuntimeError, match=reason):
         run(rig,"button",[wrist_frame(i,yaw,j7,dx) for i in range(3)],lambda _:False)
     rig.robot.move.assert_not_called()
-
-
-@pytest.mark.parametrize("fault", ["contact","feedback","drift","speed","stale","joint"])
-def test_wrist_fault_stops(rig,monkeypatch,fault):
-    rows = [wrist_frame(i,0.) for i in range(7)]
-    r = rows[-1]
-    if fault == "contact":
-        r.joint_contact[0] = 1
-    elif fault == "drift":
-        r.O_T_EE[12] += .004
-    elif fault == "speed":
-        r.dq_d[-1] = .02
-    elif fault == "stale":
-        r.time = rows[-2].time
-    elif fault == "joint":
-        r.q[1] += .01
-    def monitor():
-        if fault == "feedback" and rig.robot.move.called:
-            raise RuntimeError("feedback lost")
-    stop = Mock()
-    monkeypatch.setattr(home,"confirm_home_stop",stop)
-    with pytest.raises(RuntimeError):
-        run(rig,"button",rows,lambda _:True,monitor)
-    stop.assert_called_once()
-    assert stop.call_args.kwargs["joint"]
 
 
 def test_startup_requires_local_terminal(monkeypatch):
@@ -142,3 +113,52 @@ def test_guard_latches_feedback_loss(monkeypatch):
             sub.receive(sample)
             check()
     sub.unregister.assert_called_once()
+
+
+@pytest.mark.parametrize("field", ["O_T_EE_c", "O_T_EE"])
+def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
+    from panda_deployment.franky_readonly import FrankyStateReadError
+    # Only the test double can pass the quarantined wrist constructor.
+    sentinel = object()
+    monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
+    rows = [wrist_frame(i, 0.) for i in range(9)]
+    setattr(rows[6], field, [0.] * 16)
+    rig.robot.poll_motion.side_effect = [True, True, False]
+    error = ValueError if field == "O_T_EE_c" else FrankyStateReadError
+    with pytest.raises(error) as caught:
+        run(rig, "button", rows, lambda _: True)
+    reason = caught.value if field == "O_T_EE_c" else caught.value.__cause__
+    assert f"{field} bottom row=" in str(reason)
+    rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
+    rig.sdk.JointPositionStopMotion.assert_not_called()
+    rig.robot.stop.assert_called_once()
+    assert "stop_confirmed" in rig.events
+
+
+@pytest.mark.parametrize("joint", range(6))
+def test_off_axis_drift_during_mock_wrist_transfer(rig, monkeypatch, joint):
+    sentinel = object()
+    monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
+    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows[6].q[joint] += .01
+    rows[6].q_d[joint] += .01
+    rig.robot.poll_motion.side_effect = [True, True, False]
+    with pytest.raises(RuntimeError, match="joint corridor"):
+        run(rig, "button", rows, lambda _: True)
+    rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
+    rig.robot.stop.assert_called_once()
+    rig.sdk.JointPositionStopMotion.assert_not_called()
+
+
+def test_unconfirmed_joint_stop_preserves_original_error(rig, monkeypatch):
+    sentinel = object()
+    monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
+    rows = [wrist_frame(i, 0.) for i in range(7)]
+    rows[6].O_T_EE_c = [0.] * 16
+    rig.robot.poll_motion.side_effect = [True, True, False]
+    rig.robot.join_motion.return_value = False
+    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED.*O_T_EE_c"):
+        run(rig, "button", rows, lambda _: True)
+    rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
+    rig.sdk.JointPositionStopMotion.assert_not_called()
+    assert "stop_confirmed" not in rig.events

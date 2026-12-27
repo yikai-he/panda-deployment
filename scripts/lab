@@ -18,6 +18,10 @@ if [[ $# == 1 && $1 == stop ]]; then
     exec /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --stop
 fi
 mode=$1
+if [[ $mode == controller || $mode == run ]]; then
+    echo "Motion quarantined after unexpected joint motion. Do not retry." >&2
+    exit 2
+fi
 if [[ $mode == controller || $mode == run || $mode == gripper ]]; then
     if [[ -f configs/local/opti.env ]]; then
         source configs/local/opti.env

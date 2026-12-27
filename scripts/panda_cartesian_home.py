@@ -89,6 +89,8 @@ def main(argv=None):
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved collision thresholds and tool setup verified")
     args = parser.parse_args(argv)
+    if args.prepare_controller or args.execute:
+        parser.error("Home motion quarantined after unexpected joint motion. Do not retry.")
     if args.prepare_controller and args.task is None:
         parser.error("--prepare-controller needs an explicit --task")
     args.execute = args.execute or args.prepare_controller

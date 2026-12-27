@@ -535,7 +535,10 @@ def commanded_pose(raw):
     from panda_deployment.perception.transforms import rotation_xyzw, validate_transform
 
     commanded = finite_vector(getattr(raw, "O_T_EE_c", None), 16, "O_T_EE_c")
-    pose = validate_transform(np.asarray(commanded).reshape((4, 4), order="F"))
+    try:
+        pose = validate_transform(np.asarray(commanded).reshape((4, 4), order="F"))
+    except ValueError as exc:
+        raise ValueError(f"O_T_EE_c bottom row={commanded[3::4]}: {exc}") from exc
     orientation = tuple(rotation_xyzw(pose[:3, :3]).tolist())
     return tuple(pose[:3, 3].tolist()), orientation
 
@@ -593,13 +596,14 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
                 fail_on_smooth_timeout=False, smooth_pending=False):
     """Return whether the control thread exited and any unexpected SDK error."""
     failure = None
-    if smooth:
+    # Never submit a replacement joint trajectory for a stop (Franky v0.9.1).
+    if smooth and not joint:
         submitted = smooth_pending
         try:
             # A manual cancellation during registration joins the existing
             # brake. Faults still take the immediate StopMove path below.
             if not submitted:
-                stop = sdk.JointPositionStopMotion() if joint else sdk.CartesianPoseStopMotion()
+                stop = sdk.CartesianPoseStopMotion()
                 robot.move(stop, asynchronous=True)
                 submitted = True
             if robot.join_motion(timeout=STOP_WAIT_S):
@@ -651,17 +655,7 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
 def open_robot(limits, address):
     if limits.configuration_source != "hardware_explicit":
         raise ValueError("offline limits cannot open a hardware connection")
-    # Reuse the read-only version gate before any FCI connection.
-    if not check_sdk()["matches_target_python_abi_and_versions"]:
-        raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
-    import franky
-
-    return franky, franky.Robot(
-        address,
-        default_torque_threshold=limits.torque_threshold,
-        default_force_threshold=limits.force_threshold,
-        realtime_config=franky.RealtimeConfig.Enforce,
-    )
+    raise RuntimeError("FCI connection quarantined after unexpected joint motion. Do not retry.")
 
 
 def landing_tolerance_m(distance):

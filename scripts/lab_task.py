@@ -104,6 +104,8 @@ def main(role, argv):
         parser.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，不授权策略")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
+    if role == "controller" and args.start:
+        parser.error("Controller startup quarantined after unexpected joint motion. Do not retry.")
     checkpoint = getattr(args, "checkpoint", None)
     if checkpoint and (args.list or args.contract or args.action):
         parser.error("--checkpoint 仅与 --task 和可选的 --inference-only 一起使用")

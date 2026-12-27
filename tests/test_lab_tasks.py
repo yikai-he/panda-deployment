@@ -85,8 +85,9 @@ def test_no_implicit_execution(role, flags, monkeypatch):
     if role == "controller":
         with pytest.raises(SystemExit):
             cli.main(role, ["--task", "reach", "--start"])
-        assert cli.main(role, ["--task", "reach", *flags]) == 0
-        assert run.call_args.args[0][:3] == ["roslaunch", "panda_deployment", "panda_hardware_controller.launch"]
+        with pytest.raises(SystemExit):
+            cli.main(role, ["--task", "reach", *flags])
+        run.assert_not_called()
 
 
 def test_local_config(tmp_path, monkeypatch):
@@ -366,8 +367,9 @@ def test_sim_tool_shared_by_controller_and_preview(task, monkeypatch):
     with pytest.raises(SystemExit):
         cli.main("controller", ["--task", task, "--start"])
     run.assert_not_called()
-    assert cli.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"]) == 0
-    assert f"lab_task:={task}" in run.call_args.args[0]
+    with pytest.raises(SystemExit):
+        cli.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"])
+    run.assert_not_called()
     info = cli.preview(load_task(task))
     assert info["execution_disabled"] and info["tcp_status"] == "estimated_lab_v3_pad_midpoint"
     assert info["dynamic_tool"]["pad_offsets_by_width_m"] == limits.pad_offsets_by_width_m

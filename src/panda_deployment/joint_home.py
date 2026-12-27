@@ -2,15 +2,11 @@
 
 import json
 import math
-import time
 from dataclasses import dataclass
 from typing import Tuple
 
 from .control_protocol import finite_number, finite_vector
-from .franky_motion import (
-    POLL_S, check_sample_timing, check_state, confirm_home_stop, stationary_issue,
-)
-from .franky_readonly import FrankyReadOnlyBackend
+from .franky_motion import stationary_issue
 
 # lab_v2.json, button-open-360, Panda joints 1..7 (rad). No user-supplied target.
 HOME_Q = (0.62815374, -0.44883318, -0.52131018, -2.17573692,
@@ -79,93 +75,9 @@ class JointRoute:
         return desired
 
 
-def joint_motion(sdk, route: JointRoute):
-    import numpy as np
-    target = sdk.JointState(np.asarray(HOME_Q, dtype=np.float64).reshape(7, 1))
-    # Franky 0.9.1 JointMotion only binds a scalar. Use one waypoint so the
-    # native joint planner can use separate velocity, acceleration and jerk factors.
-    waypoint = sdk.JointWaypoint(target, sdk.ReferenceType.Absolute)
-    factor = sdk.RelativeDynamicsFactor(*route.joint_dynamics_factors)
-    return sdk.JointWaypointMotion([waypoint], relative_dynamics_factor=factor,
-                                   return_when_finished=True)
+def joint_motion(sdk, route):
+    raise RuntimeError("Joint Home quarantined after unexpected joint motion")
 
 
 def run_home(sdk, robot, limits, route, confirm, emit):
-    raw = None
-
-    def read():
-        nonlocal raw
-        raw = robot.state
-        return raw
-
-    reader = FrankyReadOnlyBackend(read)
-
-    def snapshot(previous=None, resting=True):
-        sample = reader.read_state()
-        check_state(sample, raw, previous, limits, active=not resting)
-        desired = route.check(sample, raw, resting=resting)
-        return sample, desired
-
-    def stationary_pair():
-        first, _ = snapshot()
-        time.sleep(POLL_S)
-        return snapshot(first)
-
-    def at_home(sample, desired):
-        return max(gap(sample.joint_positions_rad, HOME_Q), gap(desired, HOME_Q)) <= route.home_tolerance_rad
-
-    motion = joint_motion(sdk, route)
-    if not robot.poll_motion():
-        raise RuntimeError("another motion is active")
-    preview, desired = stationary_pair()
-    emit("preview", q_rad=preview.joint_positions_rad, q_d_rad=desired,
-         ee_base_m=preview.ee_position_base_m, target_rad=HOME_Q)
-    if at_home(preview, desired):
-        emit("already_home")
-        return
-    if not confirm():
-        emit("cancelled")
-        return
-    # Operator interaction can take arbitrarily long. Start a fresh pair after it.
-    before, current = stationary_pair()
-    if (gap(preview.joint_positions_rad, before.joint_positions_rad) > route.home_tolerance_rad
-            or gap(desired, current) > route.home_tolerance_rad
-            or math.dist(preview.ee_position_base_m, before.ee_position_base_m) > limits.preview_tolerance):
-        raise RuntimeError("robot moved after preview")
-    if not robot.poll_motion():
-        raise RuntimeError("motion active before submission")
-    check_sample_timing(before, None, limits)
-    if at_home(before, current):
-        emit("already_home")
-        return
-
-    deadline = time.monotonic() + limits.timeout
-    joined = False
-    previous = before
-    settled = 0
-    try:
-        robot.move(motion, asynchronous=True)
-        while settled < 2:
-            time.sleep(POLL_S)
-            sample, desired = snapshot(previous, resting=False)
-            previous = sample
-            if time.monotonic() >= deadline:
-                raise RuntimeError("joint Home timeout")
-            if not joined:
-                joined = robot.poll_motion()
-                continue  # count only fresh observations after SDK completion
-            if (sample.robot_mode != "Idle" or stationary_issue(sample.joint_velocities_rad_s)
-                    or stationary_issue(finite_vector(raw.dq_d, 7, "dq_d"))):
-                settled = 0
-                continue
-            if not at_home(sample, desired):
-                raise RuntimeError("joint Home endpoint mismatch")
-            settled += 1
-    except BaseException:
-        try:
-            confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=True)
-        except BaseException as stop_error:
-            raise RuntimeError(f"STOP UNCONFIRMED: follow site stop procedure ({stop_error})") from stop_error
-        raise
-    emit("completed", q_rad=sample.joint_positions_rad, ee_base_m=sample.ee_position_base_m,
-         max_error_rad=gap(sample.joint_positions_rad, HOME_Q))
+    raise RuntimeError("Joint Home quarantined after unexpected joint motion")

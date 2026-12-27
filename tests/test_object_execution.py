@@ -43,10 +43,9 @@ def test_bound_site_cli(task, rig, monkeypatch, capsys):
     from panda_deployment import lab_tasks
     if task in DYNAMIC_TASKS:
         monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", data)
-    assert lab_task.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"]) == 0
-    assert not any(opt.startswith("limits:=") for opt in launch.call_args.args[0])
-    assert f"lab_task:={task}" in launch.call_args.args[0]
-    assert "ros_mode:=action-task" in launch.call_args.args[0]
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"])
+    launch.assert_not_called()
     for change in (dict(lab_task="reach"), dict(pad_offsets_by_width_m=None) if task in DYNAMIC_TASKS else dict(tcp_offset_ee_m=None), dict(offline_only=True),
                    dict(workspace_min_base_m=[.5,0,.2]), dict(measured_ee_speed_limit_m_s=None)):
         rig.site.write_text(json.dumps(dict(data, **change)))

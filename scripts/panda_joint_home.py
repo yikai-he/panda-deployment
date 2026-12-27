@@ -3,17 +3,14 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
-import signal
 import sys
 from dataclasses import asdict
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.franky_motion import Limits, measured_velocity_limit_m_s, open_robot
-from panda_deployment.franky_sdk import check_sdk
-from panda_deployment.joint_home import HOME_Q, JointRoute, joint_motion, run_home
+from panda_deployment.franky_motion import Limits, measured_velocity_limit_m_s
+from panda_deployment.joint_home import HOME_Q, JointRoute
 
 
 def main(argv=None):
@@ -28,6 +25,8 @@ def main(argv=None):
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved uniform thresholds and tool setup verified")
     args = parser.parse_args(argv)
+    if args.execute or args.check_sdk:
+        parser.error("Home motion quarantined after unexpected joint motion. Do not retry.")
     if (args.config is None) != (args.limits is None):
         parser.error("provide both --config and --limits")
     if (args.execute or args.start_q or args.check_sdk) and not args.config:
@@ -47,35 +46,7 @@ def main(argv=None):
         if args.start_q:
             route.check_position(args.start_q)
             preview["delta_q_rad"] = [q - start for q, start in zip(HOME_Q, args.start_q)]
-    if args.check_sdk or args.execute:
-        if not check_sdk()["matches_target_python_abi_and_versions"]:
-            raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
-        import franky
-        joint_motion(franky, route)
-        franky.JointPositionStopMotion()
-        preview["sdk_constructors_checked"] = True
-    print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
-    if not args.execute:
-        return 0
-    address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
-    if not address:
-        raise ValueError("set PANDA_ROBOT_ADDRESS locally")
-    if (Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock").exists():
-        raise RuntimeError("controller socket exists; verify exclusive ownership before connecting")
-
-    def confirm():
-        return input("Verify the live start, full arm/tool clearance, secured gripper and site stop. "
-                     "Type joint-home to move: ").strip() == "joint-home"
-
-    def emit(event, **details):
-        print(json.dumps(dict(event=event, **details), allow_nan=False), flush=True)
-
-    def interrupt(signum, frame):
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, interrupt)
-    sdk, robot = open_robot(limits, address)
-    run_home(sdk, robot, limits, route, confirm, emit)
+    print(json.dumps(preview, indent=2, allow_nan=False))
     return 0
 
 

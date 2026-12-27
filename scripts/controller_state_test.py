@@ -21,9 +21,17 @@ from panda_deployment.task_wrist import WristTransfer
 
 def inspect_states(task, data):
     info = summarize(data)
-    if info["span_ms"] != 100 or any(info["invalid_bottom_rows"].values()):
-        raise ValueError("incomplete sample series or invalid transform")
     rows = [json.loads(line) for line in data.splitlines() if line.strip() not in (b"", b"Done.")]
+    problems = []
+    if info["span_ms"] != 100:
+        gaps = [(i, b["time"] - a["time"]) for i, (a, b) in enumerate(zip(rows, rows[1:]))
+                if b["time"] - a["time"] != 1]
+        problems.append(f"span_ms={info['span_ms']} expected=100 gaps_after_index_ms={gaps}")
+    invalid = {k: n for k, n in info["invalid_bottom_rows"].items() if n}
+    if invalid:
+        problems.append(f"invalid_bottom_rows={invalid}")
+    if problems:
+        raise ValueError(" | ".join(problems))
     adapter, limits = load_lab_controller(task, None)
     source = SimpleNamespace()
     controller = Controller(None, source, limits, None, mode=ExecutionMode.STATE_ONLY)

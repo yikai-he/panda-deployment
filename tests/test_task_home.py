@@ -387,3 +387,15 @@ def test_waypoint_readback_refuses_zeroed_joint_target():
     with pytest.raises(RuntimeError, match="disagrees with preview"):
         plan.motion(sdk)
     sdk.JointWaypointMotion.assert_not_called()
+
+
+@pytest.mark.parametrize("measured,desired", [(-.017, -.008), (.008, .017), (-.017, -.018)])
+def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, measured, desired):
+    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows[6].dq[6], rows[6].dq_d[6] = measured, desired
+    with pytest.raises(RuntimeError, match="task wrist velocity exceeded") as fault:
+        mock_wrist_move(rig, monkeypatch, rows)
+    assert "robot_time_ms=420" in str(fault.value)
+    assert f"measured_dq7={measured} desired_dq7={desired} limit_rad_s=0.016" in str(fault.value)
+    rig.robot.stop.assert_called_once()
+    assert "stop_confirmed" in rig.events and "completed" not in rig.events

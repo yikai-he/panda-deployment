@@ -1,5 +1,7 @@
 """Offline only. Exercise the actual startup dispatch and Franky supervision."""
 import math
+import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -8,6 +10,7 @@ from helpers.cartesian import frame, waypoint_mock
 from scripts import lab_task, panda_cartesian_home
 from panda_deployment import cartesian_home as home
 from panda_deployment.franky_motion import Limits
+from panda_deployment.home_trace import HomeTrace
 from panda_deployment.lab_tasks import DYNAMIC_TASKS, start_xyzw
 
 
@@ -38,12 +41,12 @@ def wrist_frame(i, yaw, j7=.699, dx=0):
     return r
 
 
-def run(rig, task, rows, confirm, monitor=lambda: None):
+def run(rig, task, rows, confirm, monitor=lambda: None, trace=None):
     it = iter(rows)
     type(rig.robot).state = property(lambda _: next(it))
     waypoint_mock(rig.sdk)
     home.run_home(rig.sdk, rig.robot, Limits.lab_task(task), home.LAB_TASK_START,
-                  lambda event, **kw: rig.events.append(event), startup_confirm=confirm, monitor=monitor)
+                  lambda event, **kw: rig.events.append(event), startup_confirm=confirm, monitor=monitor, trace=trace)
 
 
 @pytest.mark.parametrize("task,source,target", [
@@ -167,12 +170,12 @@ def test_unconfirmed_joint_stop_preserves_original_error(rig, monkeypatch):
     assert "stop_confirmed" not in rig.events
 
 
-def mock_wrist_move(rig, monkeypatch, rows, task="button", polls=None):
+def mock_wrist_move(rig, monkeypatch, rows, task="button", polls=None, trace=None):
     sentinel = object()
     monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
     rig.robot.poll_motion.side_effect = polls or [True, True, False]
     try:
-        run(rig, task, rows, lambda _: True)
+        run(rig, task, rows, lambda _: True, trace=trace)
     finally:
         rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
         rig.sdk.JointPositionStopMotion.assert_not_called()
@@ -256,7 +259,10 @@ def test_full_synthetic_handoff(rig, monkeypatch, source, target):
         settled.append(True)
         yield wrist_frame(9+n, end)
     settled = []
-    mock_wrist_move(rig, monkeypatch, rows(), target, [True,True]+[False]*(n-1)+[True])
+    trace = HomeTrace(target, .016)
+    mock_wrist_move(rig, monkeypatch, rows(), target, [True,True]+[False]*(n-1)+[True], trace)
+    assert trace.rows[-1]["event"] == "completed" and not trace.dropped
+    assert sum(r["event"] == "sample" for r in trace.rows) == n + 10
     assert rig.events[-1] == "completed"
     assert settled
     rig.robot.stop.assert_not_called()
@@ -399,3 +405,39 @@ def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, meas
     assert f"measured_dq7={measured} desired_dq7={desired} limit_rad_s=0.016" in str(fault.value)
     rig.robot.stop.assert_called_once()
     assert "stop_confirmed" in rig.events and "completed" not in rig.events
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed):
+    trace = HomeTrace("button", .016)
+    rows = [wrist_frame(i, 0.) for i in range(10)]
+    rows[7].dq[6] = -.019
+    rows[7].dq_d[6] = -.008
+    if not confirmed:
+        rows[9].robot_mode.name = "Reflex"
+    with pytest.raises(RuntimeError, match="task wrist velocity exceeded") as fault:
+        mock_wrist_move(rig, monkeypatch, rows, polls=[True, True, False, False], trace=trace)
+    rig.robot.stop.assert_called_once()
+    rows[7].dq[6] = 0.
+    summary = trace.save(tmp_path, fault.value)
+    records = [json.loads(line) for line in Path(summary["path"]).read_text().splitlines()]
+    samples = [r for r in records if r["event"] == "sample"]
+    assert [r["phase"] for r in samples] == ["precheck"]*6 + ["motion"]*2 + ["stop"]*2
+    assert all(len(r[key]) == 7 for r in samples for key in ("q", "q_d", "dq", "dq_d"))
+    assert samples[7]["dq"][6] == -.019 and samples[7]["robot_time_ms"] == 490
+    assert samples[-1]["robot_mode"] == ("Idle" if confirmed else "Reflex")
+    assert summary["first_j7_exceedance"] == dict(robot_time_ms=490, measured_rad_s=-.019, desired_rad_s=-.008)
+    assert summary["max_motion_interval_ms"] == 70
+    assert summary["stop_confirmed"] is confirmed and not summary["completed"]
+    assert ("STOP UNCONFIRMED" in summary["error"]) != confirmed
+    assert records[-1] == dict(event="summary", **summary)
+
+
+def test_trace_bounded_and_no_report_for_non_wrist(tmp_path):
+    trace = HomeTrace("button", .016, capacity=2)
+    trace.observe(wrist_frame(1, 0.))
+    assert trace.save(tmp_path) is None
+    trace.event("wrist_preview", target_q_rad=[0.]*7)
+    trace.observe(object())
+    summary = trace.save(tmp_path)
+    assert summary["dropped"] == summary["unavailable"] == 1
+    assert summary["peak_abs_dq7_rad_s"] is None

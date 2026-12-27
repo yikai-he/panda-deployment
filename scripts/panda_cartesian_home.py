@@ -18,6 +18,7 @@ from panda_deployment.cartesian_home import (
 )
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
+from panda_deployment.home_trace import HomeTrace
 from panda_deployment.lab_tasks import DYNAMIC_TASKS
 from panda_deployment.reach_warnings import EventLog, ReachWarnings
 
@@ -143,16 +144,26 @@ def main(argv=None):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
+    trace = HomeTrace(args.task, LAB_TASK_START.max_angular_speed_rad_s)
     events = EventLog(logging.getLogger("panda.cartesian_home"))
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
         with gripper_guard(args.task) if args.prepare_controller else nullcontext() as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task)
-            run_home(sdk, robot, limits, LAB_TASK_START, emit, warnings=warnings,
+            run_home(sdk, robot, limits, LAB_TASK_START, emit, warnings=warnings, trace=trace,
                      startup_confirm=confirm_startup if args.prepare_controller else None, monitor=monitor)
     finally:
+        error = sys.exc_info()[1]
+        if error is not None and trace.preview is not None:
+            print(f"Wrist preparation aborted: {error}", file=sys.stderr, flush=True)
         events.close()
+        try:
+            summary = trace.save(Path(__file__).resolve().parents[1] / "outputs", error)
+            if summary:
+                emit("wrist_trace", **summary)
+        except Exception as exc:
+            print(f"Wrist trace unavailable: {exc}", file=sys.stderr)
     return 0
 
 

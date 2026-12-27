@@ -89,7 +89,7 @@ def needs_wrist(sample, command_xyzw, target):
     return max(orientation_error(q, target) for q in poses) > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12
 
 
-def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=None, monitor=None):
+def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=None, monitor=None, trace=None):
     if not limits.contains(HOME) or route.home_tolerance_m > limits.tracking_error_limit_m:
         raise ValueError("Home must fit inside the workspace and tracking limit")
     raw = None
@@ -97,7 +97,16 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
     def read():
         nonlocal raw
         raw = robot.state
+        if trace is not None:
+            trace.observe(raw)
         return raw
+
+    if trace is not None:
+        output = emit
+
+        def emit(event, **details):
+            trace.event(event, **details)
+            output(event, **details)
 
     reader = FrankyReadOnlyBackend(read)
 
@@ -191,6 +200,9 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
     progress = 0.
     previous, joined, settled = before, False, 0
     try:
+        if wrist and trace is not None:
+            trace.phase = "motion"
+            trace.append("submission_attempt")
         robot.move(motion, asynchronous=True)
         while settled < 2:
             time.sleep(POLL_S)
@@ -231,6 +243,10 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             settled += 1
     except BaseException as exc:
         try:
+            if wrist and trace is not None:
+                trace.append("motion_aborted", error_type=type(exc).__name__)
+                trace.phase = "stop"
+
             def verify_joint(sample):
                 check_motion_safety(sample, raw, limits, active=True, joint=True)
                 pos, ori = check_pose(sample, raw, limits, route, joint=True)

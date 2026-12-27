@@ -1,9 +1,12 @@
 """Pure SE(3) utilities; transforms map child coordinates into parent coordinates."""
 
 from __future__ import annotations
+from typing import TYPE_CHECKING
 
 import numpy as np
-import numpy.typing as npt
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
 
 
 def validate_transform(T: npt.ArrayLike, *, atol: float = 1e-5) -> np.ndarray:

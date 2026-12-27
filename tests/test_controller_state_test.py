@@ -1,6 +1,7 @@
 import json
 import math
 import subprocess
+import sys
 
 import pytest
 
@@ -44,3 +45,24 @@ def test_reject_fault_between_controller_samples(change):
 def test_no_live_fallback(args):
     p = subprocess.run([ROOT/"scripts/lab", "button", *args], capture_output=True)
     assert p.returncode == 2 and b"quarantined" in p.stderr
+
+
+def test_button_replay_without_numpy_typing(tmp_path):
+    recording = tmp_path / "input.jsonl"
+    recording.write_bytes(data())
+    code = """
+import numpy
+import runpy
+import sys
+sys.modules['numpy.typing'] = None
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code, ROOT / "scripts/controller_state_test.py",
+         "button", "--replay", recording],
+        capture_output=True, text=True, check=True,
+    )
+    report = json.loads(result.stdout)
+    assert report["controller_status"] == "disarmed"
+    assert report["execution_disabled"] and report["preview_j7_delta_deg"] == -90.

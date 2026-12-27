@@ -145,7 +145,8 @@ class Controller:
             sample = self.gripper_sample
         dynamic = getattr(self.limits, "pad_offsets_by_width_m", None) is not None
         now = time.monotonic_ns()
-        width = gripper_width(sample, now, dynamic=dynamic)
+        policy = self.diagnostics.policy if self.diagnostics.open else None
+        width = gripper_width(sample, now, dynamic=dynamic, policy=policy)
         if dynamic and self.diagnostics.open:
             info = sample if isinstance(sample, dict) else {}
             registers = info.get("registers", {})

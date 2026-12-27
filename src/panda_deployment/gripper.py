@@ -3,6 +3,7 @@ from pathlib import Path
 import time
 
 from .franky_motion import POLL_S
+from .lab_tasks import LAB_POLICY_IDS
 from .franky_readonly import read_robotiq_registers
 
 ROBOTIQ_INPUT = "/Robotiq2FGripperRobotInput"
@@ -42,18 +43,21 @@ def _at_target(r, position):
     return abs(r["gPO"] - position) <= ROBOTIQ_POSITION_TOLERANCE
 
 
-def gripper_width(sample, now, *, dynamic=False):
+def gripper_width(sample, now, *, dynamic=False, policy=None):
     """Estimate pad spacing from fresh feedback, never acknowledge a command."""
     if not gripper_fresh(sample, now):
         return None
     r = sample["registers"]
     if _closed_gpo is not None and r["gPO"] >= _closed_gpo:
-        # Continuous policies can reach the calibrated physical end stop at
-        # rPR 253/254. Keep contact, command echo and endpoint checks separate.
         if dynamic:
-            # One count beyond the Opti endpoint is also the zero of the
-            # original linear width model. Never extend _at_target or lab_closed.
-            return 0.0 if r["gPO"] in (_closed_gpo, _closed_gpo + 1) else None
+            if r["gPO"] in (_closed_gpo, _closed_gpo + 1):
+                return 0.0
+            # One count past the linear zero during Button closure. Clamp
+            # the estimated width only, never the raw feedback.
+            if (policy == LAB_POLICY_IDS["button"] and r["gPO"] == 230
+                    and r["gGTO"] == 1 and r["gOBJ"] == 0 and r["gPR"] > r["gPO"]):
+                return 0.0
+            return None
         return 0.0 if _at_target(r, 255) else None
     # Preserve the existing conversion for intermediate positions and other drivers.
     width = (229 - r["gPO"]) / 226 * ROBOTIQ_MAX_WIDTH_M

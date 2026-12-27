@@ -41,6 +41,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
     *((task, "task_step_limit") for task in OBJECT_TASKS),
+    ("button_overshoot_endpoint", "task_step_limit"),
     *((task + "_endpoint", "task_step_limit") for task in DYNAMIC_TASKS),
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
@@ -96,9 +97,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                                                            target_error_limit_m=.045))
         rig.site.write_text(json.dumps(config))
         limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
+    overshoot = case == "button_overshoot_endpoint"
     endpoint = case.endswith("_endpoint")
     if endpoint:
-        case = case[:-len("_endpoint")]
+        case = "button" if overshoot else case[:-len("_endpoint")]
         monkeypatch.setattr(gripper, "_closed_gpo", 228)
     trace = case == "push_cuboid_trace"
     if trace:
@@ -265,7 +267,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     if scenario.endswith("_final_no_ack"):
                         feedback.update(gPR=67)
                 if endpoint:
-                    feedback.update(gPO=229 if commands[-1].rPR == 254 else 228, gOBJ=3)
+                    if overshoot and commands[-1].rPR == 245:
+                        feedback.update(gPO=230, gOBJ=0, gCU=27)
+                    else:
+                        feedback.update(gPO=229 if commands[-1].rPR == 254 else 228, gOBJ=3)
                 if delayed and len(commands) == 1:
                     feedback.update(gPO=10, gOBJ=3)
                 if case in ("hammer_pause_motion", "hammer_pause_pending") and len(receipts) == 1:
@@ -322,7 +327,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             # with a synthetic 255 to exercise strict terminal confirmation.
             if commands and elapsed > 0:
                 assert s.measurement.gripper_width_m == 0.
-            target = min(253 + len(receipts), 255)
+            target = (247, 245, 255)[min(len(receipts), 2)] if overshoot else min(253 + len(receipts), 255)
             action = replace(action, action=[sign]*3 + [target*2/255 - 1])
         if trace:
             state_times.append((clock.ns, s.sequence))
@@ -435,8 +440,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             assert [r["stop_step"] for r, _ in receipts] == [3]*3
             event = rows[0]["last_opening_event"]
             assert event["width_m"] == 0
-            assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=254, gPO=229, gCU=0)
-            assert [c.rPR for c in commands] == [253, 254, 255]
+            if overshoot:
+                assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=0, gFLT=0, gPR=245, gPO=230, gCU=27)
+                assert [c.rPR for c in commands] == [247, 245, 255]
+            else:
+                assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=254, gPO=229, gCU=0)
+                assert [c.rPR for c in commands] == [253, 254, 255]
             assert len(receipts) == 3 and rows[0]["stop_confirmed"]
             assert results[-1].gripper_status == "at_target"
             assert rows[0]["dynamic_tcp"]["feedback_width"]["width_m"] == 0.

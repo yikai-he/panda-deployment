@@ -1529,6 +1529,25 @@ def test_dynamic_opti_width_does_not_confirm_command(opti_endpoint, target, obj,
     assert gripper.gripper_width(sample, now + gripper.ROBOTIQ_MAX_AGE_NS + 1, dynamic=True) is None
 
 
+def test_button_transient_230_is_width_only(opti_endpoint):
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS
+    registers = dict(opti_endpoint, gPR=245, gPO=230, gOBJ=0, gCU=27)
+    sample = gripper.gripper_feedback(SimpleNamespace(**registers))
+    now = sample["host_observed_monotonic_ns"]
+    button = LAB_POLICY_IDS["button"]
+    assert gripper.gripper_width(sample, now, dynamic=True, policy=button) == 0.
+    assert gripper.gripper_width(sample, now, dynamic=True, policy=LAB_POLICY_IDS["hammer"]) is None
+    assert gripper.gripper_width(sample, now, policy=button) is None
+    assert not gripper.lab_closed(sample, now)
+    assert gripper.grip_outcome(sample, 245, now - 1) == (None, 230)
+    assert gripper.gripper_width(sample, now + gripper.ROBOTIQ_MAX_AGE_NS + 1,
+                                 dynamic=True, policy=button) is None
+    for change in (dict(gPO=231), dict(gGTO=0), dict(gOBJ=1), dict(gOBJ=2),
+                   dict(gOBJ=3), dict(gFLT=5), dict(gPR=230), dict(gPR=1)):
+        other = gripper.gripper_feedback(SimpleNamespace(**dict(registers, **change)))
+        assert gripper.gripper_width(other, time.monotonic_ns(), dynamic=True, policy=button) is None
+
+
 def test_button_229_only_estimates_width(opti_endpoint):
     sample = gripper.gripper_feedback(SimpleNamespace(**dict(opti_endpoint, gPO=229)))
     now = sample["host_observed_monotonic_ns"]

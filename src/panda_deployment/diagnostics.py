@@ -165,7 +165,7 @@ def log_motion_event(logger, phase, sample, raw, level, details):
     })
 
 
-def dynamic_tcp_snapshot(limits, sample, gripper, now):
+def dynamic_tcp_snapshot(limits, sample, gripper, now, *, policy=None):
     """Describe the measured EE at feedback width and at the tightest pad knot."""
     from .action_adapter import PadCalibration
     from .gripper import gripper_width
@@ -187,7 +187,7 @@ def dynamic_tcp_snapshot(limits, sample, gripper, now):
                     violation_axis=axis if clearance < 0 else None,
                     violation_mm=max(0., -clearance * 1000))
 
-    width = gripper_width(gripper, now, dynamic=True)
+    width = gripper_width(gripper, now, dynamic=True, policy=policy)
     worst = min((describe(w) for w in pads.table[:, 0]), key=lambda r: r["clearance_mm"])
     return dict(feedback_width=describe(width) if width is not None else None,
                 worst_opening=worst, target_margin_mm=1000 * DYNAMIC_TCP_TARGET_MARGIN_M)
@@ -564,7 +564,7 @@ class EpisodeDiagnostics:
                 row["dynamic_tcp"] = None
                 if sample is not None:
                     try:
-                        row["dynamic_tcp"] = dynamic_tcp_snapshot(limits, sample, gripper, now)
+                        row["dynamic_tcp"] = dynamic_tcp_snapshot(limits, sample, gripper, now, policy=self.policy)
                     except Exception:
                         self.diagnostic_errors += 1
                 row["diagnostic_errors"] = self.diagnostic_errors

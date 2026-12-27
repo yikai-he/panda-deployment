@@ -6,10 +6,11 @@ import time
 
 
 class HomeTrace:
-    def __init__(self, task, limit, capacity=30000):
+    def __init__(self, task, route, capacity=30000):
         # More than 540 seconds at 50 Hz. Retain the latest samples on overflow.
         self.task = task
-        self.limit = limit
+        self.limit = route.measured_j7_limit_rad_s
+        self.desired_limit = route.max_angular_speed_rad_s
         self.rows = deque(maxlen=capacity)
         self.dropped = 0
         self.phase = "precheck"
@@ -51,11 +52,12 @@ class HomeTrace:
         moving = [r for r in self.rows if r["event"] == "sample" and r["phase"] == "motion"]
         summary = dict(task=self.task, path=str(path), dropped=self.dropped,
                        unavailable=sum(r["event"] == "sample_unavailable" for r in self.rows),
-                       motion_samples=len(moving), limit_rad_s=self.limit,
+                       motion_samples=len(moving), limit_rad_s=self.limit, desired_limit_rad_s=self.desired_limit,
                        stop_confirmed=any(r["event"] == "stop_confirmed" for r in self.rows),
                        completed=any(r["event"] == "completed" for r in self.rows),
                        error=str(error) if error is not None else None)
-        trip = next((r for r in moving if max(abs(r["dq"][6]), abs(r["dq_d"][6])) > self.limit), None)
+        trip = next((r for r in moving if abs(r["dq"][6]) > self.limit
+                     or abs(r["dq_d"][6]) > self.desired_limit), None)
         summary["first_j7_exceedance"] = None if trip is None else dict(
             robot_time_ms=trip["robot_time_ms"], measured_rad_s=trip["dq"][6], desired_rad_s=trip["dq_d"][6])
         summary["max_motion_interval_ms"] = max(

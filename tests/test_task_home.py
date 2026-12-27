@@ -259,7 +259,7 @@ def test_full_synthetic_handoff(rig, monkeypatch, source, target):
         settled.append(True)
         yield wrist_frame(9+n, end)
     settled = []
-    trace = HomeTrace(target, .016)
+    trace = HomeTrace(target, home.LAB_TASK_START)
     mock_wrist_move(rig, monkeypatch, rows(), target, [True,True]+[False]*(n-1)+[True], trace)
     assert trace.rows[-1]["event"] == "completed" and not trace.dropped
     assert sum(r["event"] == "sample" for r in trace.rows) == n + 10
@@ -402,13 +402,13 @@ def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, meas
     with pytest.raises(RuntimeError, match="task wrist velocity exceeded") as fault:
         mock_wrist_move(rig, monkeypatch, rows)
     assert "robot_time_ms=420" in str(fault.value)
-    assert f"measured_dq7={measured} desired_dq7={desired} limit_rad_s=0.016" in str(fault.value)
+    assert f"measured_dq7={measured} desired_dq7={desired} desired_limit_rad_s=0.016 measured_limit_rad_s=0.0165" in str(fault.value)
     rig.robot.stop.assert_called_once()
     assert "stop_confirmed" in rig.events and "completed" not in rig.events
 
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed):
-    trace = HomeTrace("button", .016)
+    trace = HomeTrace("button", home.LAB_TASK_START)
     rows = [wrist_frame(i, 0.) for i in range(10)]
     rows[7].dq[6] = -.019
     rows[7].dq_d[6] = -.008
@@ -433,7 +433,7 @@ def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed
 
 
 def test_trace_bounded_and_no_report_for_non_wrist(tmp_path):
-    trace = HomeTrace("button", .016, capacity=2)
+    trace = HomeTrace("button", home.LAB_TASK_START, capacity=2)
     trace.observe(wrist_frame(1, 0.))
     assert trace.save(tmp_path) is None
     trace.event("wrist_preview", target_q_rad=[0.]*7)
@@ -441,3 +441,29 @@ def test_trace_bounded_and_no_report_for_non_wrist(tmp_path):
     summary = trace.save(tmp_path)
     assert summary["dropped"] == summary["unavailable"] == 1
     assert summary["peak_abs_dq7_rad_s"] is None
+
+@pytest.mark.parametrize("measured,desired,trip", [
+    (-.016182211499492463, -.006298352110301053, False),
+    (.0165, .016, False), (-.016501, 0., True), (0., -.016001, True),
+])
+def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip):
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    route = home.LAB_TASK_START
+    raw = wrist_frame(0, 0.)
+    reader = FrankyReadOnlyBackend(lambda: raw)
+    plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
+                                   start_xyzw("button"), route)
+    raw.dq[6], raw.dq_d[6] = measured, desired
+    sample = reader.read_state()
+    if trip:
+        with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+            plan.check_axes(sample, raw, route)
+    else:
+        plan.check_axes(sample, raw, route)
+    trace = HomeTrace("button", route)
+    trace.event("wrist_preview", target_q_rad=plan.end)
+    trace.phase = "motion"
+    trace.observe(raw)
+    summary = trace.save(tmp_path)
+    assert (summary["first_j7_exceedance"] is not None) == trip
+    assert summary["limit_rad_s"] == .0165 and summary["desired_limit_rad_s"] == .016

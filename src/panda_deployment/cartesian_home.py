@@ -27,6 +27,7 @@ class HomePoseLimits:
     max_angular_speed_rad_s: float
     home_tolerance_m: float
     home_tolerance_rad: float
+    measured_j7_limit_rad_s: float = .016
 
     def at_home(self, sample, command, orientation, *, expected_xyzw=XYZW):
         return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
@@ -37,7 +38,8 @@ class HomePoseLimits:
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
 # Shared by Lab-v3 task admission and independent Cartesian Home.
-LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=.005)
+LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=.005,
+                         measured_j7_limit_rad_s=.0165)
 
 
 LAB_REST_SAMPLES = 3

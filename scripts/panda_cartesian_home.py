@@ -144,7 +144,7 @@ def main(argv=None):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
-    trace = HomeTrace(args.task, LAB_TASK_START.max_angular_speed_rad_s)
+    trace = HomeTrace(args.task, LAB_TASK_START)
     events = EventLog(logging.getLogger("panda.cartesian_home"))
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(

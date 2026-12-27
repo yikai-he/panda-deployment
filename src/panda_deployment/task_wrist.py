@@ -51,11 +51,12 @@ class WristTransfer:
             raise RuntimeError("wrist planner still moving")
         measured_j7 = sample.joint_velocities_rad_s[6]
         limit = route.max_angular_speed_rad_s
-        if max(abs(dq[6]), abs(measured_j7)) > limit:
+        measured_limit = limit if resting else route.measured_j7_limit_rad_s
+        if abs(dq[6]) > limit or abs(measured_j7) > measured_limit:
             # Preserve the triggering sample. The caller handles stopping before logging.
             raise RuntimeError(
                 f"task wrist velocity exceeded: robot_time_ms={sample.robot_time_ms} "
-                f"measured_dq7={measured_j7!r} desired_dq7={dq[6]!r} limit_rad_s={limit!r} "
+                f"measured_dq7={measured_j7!r} desired_dq7={dq[6]!r} desired_limit_rad_s={limit!r} measured_limit_rad_s={measured_limit!r} "
                 f"measured_q7={actual[6]!r} desired_q7={desired[6]!r} "
                 f"start_q7={self.start[6]!r} target_q7={self.end[6]!r}")
         for name, q, velocity in (("measured", actual, sample.joint_velocities_rad_s),

@@ -8,7 +8,7 @@ import time
 import uuid
 
 from .cartesian_home import (
-    HOME, LAB_TASK_START, XYZW, check_pose, LAB_REST_SAMPLES, LAB_START_PEAK_RAD_S,
+    HOME, LAB_TASK_START, check_pose, LAB_REST_SAMPLES, LAB_START_PEAK_RAD_S,
     LAB_REST_WAIT_NS, rest_confirmed,
 )
 from .control_protocol import (
@@ -24,7 +24,7 @@ from .franky_motion import (
 )
 from .franky_readonly import FrankyReadOnlyBackend
 from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_width, lab_open, lab_closed
-from .lab_tasks import DYNAMIC_POLICIES, HAMMER_POLICY, HAMMER_START_XYZW, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS
+from .lab_tasks import DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS, TASK_BY_POLICY, start_xyzw
 from .perception.transforms import transform_point
 
 ARM_WINDOW_NS = 10_000_000_000
@@ -52,7 +52,7 @@ def load_lab_controller(task, site):
     if adapter.pads:
         adapter.pads.offset(0.)
         adapter.pads.offset(ROBOTIQ_MAX_WIDTH_M)
-        limits.check_tcp(HOME, HAMMER_START_XYZW if task == "hammer" else XYZW, "Lab-v3 Home")
+        limits.check_tcp(HOME, start_xyzw(task), "Lab-v3 Home")
     adapter.execution_task = adapter.policy_task
     return adapter, limits
 
@@ -233,7 +233,7 @@ class Controller:
             if policy in LAB_POLICY_IDS.values():
                 validate_lab_start(self.limits)
                 cmd, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START)
-                expected = HAMMER_START_XYZW if policy == HAMMER_POLICY else XYZW
+                expected = start_xyzw(TASK_BY_POLICY[policy])
                 if not LAB_TASK_START.at_home(self.sample, cmd, quat, expected_xyzw=expected):
                     return "lab_reach_not_at_home"
                 issue = self._rest_issue()

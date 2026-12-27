@@ -91,9 +91,9 @@ def test_push_boundary_from_logged_receipt():
 @pytest.mark.parametrize("task", DYNAMIC_TASKS)
 def test_dynamic_margin_replays_low_push_target_without_changing_guard(task):
     from panda_deployment.diagnostics import dynamic_tcp_snapshot
-    from panda_deployment.lab_tasks import HAMMER_START_XYZW
+    from panda_deployment.lab_tasks import start_xyzw
     adapter, limits = load_lab_controller(task, None)
-    q = HAMMER_START_XYZW if task == "hammer" else (0, 0, 0, 1)
+    q = start_xyzw(task)
     def state(z):
         return RobotMeasurement(1, (.524094, -.050078, z), q, (0,)*7, (0,)*7, (0,)*6, .08)
 
@@ -177,9 +177,9 @@ def test_push_held_height_preserves_horizontal_motion():
 @pytest.mark.parametrize("axis", range(3))
 @pytest.mark.parametrize("side", [-1, 1])
 def test_dynamic_margin_is_directional_on_each_face(task, axis, side):
-    from panda_deployment.lab_tasks import HAMMER_START_XYZW
+    from panda_deployment.lab_tasks import start_xyzw
     adapter, limits = load_lab_controller(task, None)
-    q = HAMMER_START_XYZW if task == "hammer" else (0, 0, 0, 1)
+    q = start_xyzw(task)
     lower, upper = limits.dynamic_tcp_workspace
     offsets = adapter.pads.table[:, 1:] @ rotation_matrix_xyzw(q).T
     face = (lower[axis] - min(offsets[:, axis]) if side < 0
@@ -247,9 +247,9 @@ def test_push_f3ef7e57_no_downward_ratchet():
 @pytest.mark.parametrize("axis", range(3))
 @pytest.mark.parametrize("side", [-1, 1])
 def test_dynamic_margin_anchor_only_changes_on_accept(task, axis, side):
-    from panda_deployment.lab_tasks import HAMMER_START_XYZW
+    from panda_deployment.lab_tasks import start_xyzw
     adapter, limits = load_lab_controller(task, None)
-    q = HAMMER_START_XYZW if task == "hammer" else (0, 0, 0, 1)
+    q = start_xyzw(task)
     bounds = limits.dynamic_tcp_workspace
     offsets = adapter.pads.table[:, 1:] @ rotation_matrix_xyzw(q).T
     face = bounds[int(side > 0)][axis] - side * max(side * offsets[:, axis])

@@ -42,6 +42,8 @@ class SACExpert:
 
         contract, config = payload["contract"], payload["config"]
         check_training(cfg, contract)
+        if contract["task"] == "button":
+            self.button_layout = contract["layout"]["layouts"]["button"]
         # Older two-layer checkpoints predate the network field.
         architecture = (config.get("network", "relu"), config["hidden_sizes"], config["activation"])
         self.sawyer = architecture == ("sawyer", [256] * 4, "LayerNorm+Tanh/LeakyReLU(0.01)")

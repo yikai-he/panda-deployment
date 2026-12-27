@@ -243,3 +243,23 @@ def test_home_peak_and_persistent_motion_block_submission(rig, monkeypatch):
     with pytest.raises(RuntimeError, match="not stationary"):
         rig.run([frame(i, dq=[0]*5 + [.005328, 0]) for i in range(10)])
     rig.robot.move.assert_not_called()
+
+
+@pytest.mark.parametrize("angle", [0, math.pi/4, math.pi/2, math.pi/2 + .0051])
+def test_button_home_only_local_return(rig, angle):
+    # 0.2 mrad in 20 ms, within the Home angular speed limit.
+    states = iter([frame(i, angle) for i in range(4)] +
+                  [frame(i, math.pi/2 + .0049) for i in range(4, 8)])
+
+    type(rig.robot).state = property(lambda _: next(states))
+    def run():
+        home.run_home(rig.sdk, rig.robot, Limits.lab_task("button"), home.LAB_TASK_START,
+                      lambda e, **kw: rig.events.append(e))
+    if angle < math.pi/2:
+        with pytest.raises(RuntimeError, match="within 5 degrees"):
+            run()
+        rig.robot.move.assert_not_called()
+    else:
+        run()
+        assert rig.events[-1] == ("already_home" if angle == math.pi/2 else "completed")
+    rig.sdk.Affine.assert_called_once_with(translation=home.HOME, quaternion=(0, 0, 2**-.5, 2**-.5))

@@ -1,7 +1,7 @@
 """Reference actions from ManiSkill Actor.get_eval_action on CPU, seed 0.
 
 Frames 0, 55 and 176 of demonstration 0 from lab-v3-four and
-lab-v3-button-r7-4096. Reach uses hardware closed-pad widths in both frames.
+CPU development scene 2 for Button Jaw90. Reach uses hardware closed-pad widths in both frames.
 """
 import json
 from pathlib import Path

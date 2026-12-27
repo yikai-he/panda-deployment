@@ -1,9 +1,9 @@
 {
   "button": {
-    "variant": "maniskill_button_r7_4096",
+    "variant": "maniskill_button_front_jaw90_4096",
     "training_seed": 0,
     "transitions": 4096000,
-    "checkpoint_sha256": "96720b823b6f765b7faaa48591db84ead6abed50947348d31a7a711c0e7e3467"
+    "checkpoint_sha256": "3f0619eec6f1537471fc75e85bad577500b6956822782f4cdde8768200837f40"
   },
   "hammer": {
     "variant": "maniskill_hammer_r6_3072",

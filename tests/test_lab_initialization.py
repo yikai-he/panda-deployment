@@ -347,3 +347,15 @@ def test_button_target_margin_and_placement(tmp_path, x, valid):
     assert placement["goal_in_target_workspace"] is valid
     assert placement["shift_to_center_mm"] == pytest.approx([-1000*x,0])
     assert placement["goal_tcp_margins_mm"][0] == pytest.approx(90-1000*x)
+
+
+def test_button_front_range_follows_expert():
+    from panda_deployment.lab_initialization import button_placement
+    layout = dict(xy=[.610, -.038], spread=[.020, .120], yaw_half_range_deg=8)
+    for y in (-.158, .082, -.159, .083):
+        primary = dict(position_base_m=[.61, y, .22], rotation_base=np.eye(3))
+        goal = np.array([.61, y, .205])
+        report = button_placement(primary, goal, layout)
+        assert button_placement(primary, goal) == report
+        assert report["in_training_range"] == (-.158 <= y <= .082)
+        assert "Y -158..82 mm" in report["message"]

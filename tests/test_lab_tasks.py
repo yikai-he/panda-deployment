@@ -23,8 +23,16 @@ def native(task):
     layouts = dict(reach=dict(radius=.05), push_cube=dict(direction=[0,1], distance=.11, radius=.035),
                    push_cuboid=dict(direction=[1,0], distance=.2, radius=.06),
                    window={}, window_open={}, hammer={}, button=dict(activation_depth=.015))
+    measured = {}
+    if task == "button":
+        palm = [0, -2**-.5, 2**-.5, 0]
+        home.update(ee_xyzw=[0, 0, .3826834323650898, .9238795325112867],
+                    palm_world_wxyz=palm, jaw_axis_base=[0, 1, 0])
+        measured.update(button_base=[.16]*3, button=[.065,.065,.02], button_gap=.05, button_stroke=.04)
+        layouts["button"].update(geometry_version="button-real-geometry-v2", placement_version="button-front-v3",
+                                 xy=[.61,-.038], spread=[.02,.12], yaw_half_range_deg=8)
     return dict(schema="lab-v3", physical_contract="lab-v3-tip70-pad-5", task=task,
-                layout=dict(home=home, hammer_alignment=dict(yaw_deg=-45), control=control, layouts=layouts, estimated=dict(window_stroke=.22),
+                layout=dict(home=home, measured=measured, hammer_alignment=dict(yaw_deg=-45), control=control, layouts=layouts, estimated=dict(window_stroke=.22),
                             unconfirmed=dict(nail=dict(target=.034)), gripper_mode={task:grip}),
                 home=home["id"], palm_world_wxyz=[0,0,1,0] if task == "hammer" else palm, robot="Panda+Robotiq-2F85",
                 simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
@@ -412,3 +420,23 @@ def test_dynamic_training_bounds_match_on_both_hosts(task):
         assert offline["clipped"] and preview.training_target_clipped
         assert offline["target_tcp_base_m"] == pytest.approx(expected)
         assert preview.candidate_target_base_m == pytest.approx(expected)
+
+
+def test_button_mount_and_geometry_contract():
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS, start_xyzw
+    from panda_deployment.perception.transforms import rotation_matrix_xyzw
+    import numpy as np
+    cfg = load_task("button")
+    rotation = cli.preview(cfg)["required_start_ee_xyzw"]
+    assert rotation == start_xyzw("button")
+    np.testing.assert_allclose(rotation_matrix_xyzw(rotation)[:, 0], [0, 1, 0], atol=1e-8)
+    assert LAB_POLICY_IDS["button"] != "panda-button-lab-v3-sim"
+    for key, value in (("jaw_axis_base", [1,0,0]), ("ee_xyzw", list(rotation)), ("ee_xyzw", [0,0,0,1])):
+        data = native("button")
+        data["layout"]["home"][key] = value
+        with pytest.raises(ValueError):
+            validate_contract("button", data)
+    data = native("button")
+    data["layout"]["measured"]["button_gap"] = .07
+    with pytest.raises(ValueError):
+        validate_contract("button", data)

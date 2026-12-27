@@ -11,7 +11,7 @@ from dataclasses import asdict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.cartesian_home import (
-    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, XYZW, factors, home_motion, run_home,
+    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, home_orientation, factors, home_motion, run_home,
 )
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
@@ -20,6 +20,7 @@ from panda_deployment.reach_warnings import EventLog, ReachWarnings
 
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
+    parser.add_argument("--task", choices=("reach", "button"), default="reach")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
@@ -30,8 +31,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
-    limits = Limits.lab_reach()
-    preview = dict(home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=XYZW,
+    limits = Limits.lab_task(args.task)
+    preview = dict(home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=home_orientation(limits),
                    reference="Absolute", execution_disabled=not args.execute,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
                    tcp_workspace_min_base_m=limits.tcp_workspace[0],

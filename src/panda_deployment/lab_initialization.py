@@ -84,21 +84,26 @@ def push_placement(primary):
                 shift_to_center_mm=[dx, dy], message=message)
 
 
-def button_placement(primary, goal):
+def button_placement(primary, goal, layout=None):
     """Report the Lab-v3 training distribution separately from TCP target limits."""
     point = vector3(primary["position_base_m"])
     x, y = point[:2] * 1000
     rotation = upright_button_rotation(np.asarray(primary["rotation_base"]), np.eye(3))
     yaw = float(np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0])))
-    dx, dy = 610 - x, -38 - y
-    inside = bool(abs(dx) <= 20 + 1e-8 and abs(dy) <= 60 + 1e-8 and abs(yaw) <= 8 + 1e-8)
+    # Without a checkpoint (setup-only), use the deployed front-v3 reference.
+    layout = layout or {}
+    cx, cy = np.asarray(layout.get("xy", [.610, -.038])) * 1000
+    sx, sy = np.asarray(layout.get("spread", [.020, .120])) * 1000
+    angle = layout.get("yaw_half_range_deg", 8)
+    dx, dy = cx - x, cy - y
+    inside = bool(abs(dx) <= sx + 1e-8 and abs(dy) <= sy + 1e-8 and abs(yaw) <= angle + 1e-8)
     low, high = np.asarray(DYNAMIC_TCP_BOUNDS)
     margin = DYNAMIC_TCP_TARGET_MARGIN_M
     gaps = np.minimum(goal - low, high - goal) * 1000
     usable = bool(np.all(gaps >= margin * 1000 - 1e-8))
     label = "In training range" if inside else "WARNING outside training range"
     message = (f"{label}. Button Base XYZ ({x:.1f}, {y:.1f}, {point[2]*1000:.1f}) mm, yaw {yaw:+.1f} deg. "
-               "Training X 590..630, Y -98..22 mm, yaw +/-8 deg. "
+               f"Training X {cx-sx:g}..{cx+sx:g}, Y {cy-sy:g}..{cy+sy:g} mm, yaw +/-{angle:g} deg. "
                f"Goal TCP margins XYZ (mm) {gaps.round(1).tolist()}.")
     if not usable:
         message += f" Goal outside usable TCP workspace (required margin {margin*1000:g} mm)."
@@ -130,6 +135,8 @@ def overlay(path, frame, base_camera, positions):
 class Initialization:
     def __init__(self, decisions, output, *, setup_only=False):
         self.setup_only = setup_only
+        actor = getattr(getattr(decisions, "preview", None), "actor", None)
+        self.button_layout = getattr(actor, "button_layout", None)
         self.builder = decisions.builder
         self.nail = decisions.nail
         self.geometry = geometry(self.builder, self.nail)
@@ -319,7 +326,7 @@ class Initialization:
                                                insertion_axis_base=[-1, 0, 0], face_offset_m=.005)
             print("HAMMER unloaded center Base [m]", center.tolist(), flush=True)
         if self.episode.task == "button":
-            placement = data["placement"] = button_placement(primary, goal)
+            placement = data["placement"] = button_placement(primary, goal, self.button_layout)
             print(placement["message"], flush=True)
             if not placement["goal_in_target_workspace"]:
                 write_json(self.output / "setup.json", dict(data, setup_valid=False))

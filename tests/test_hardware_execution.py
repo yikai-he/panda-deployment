@@ -172,7 +172,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     feedback.update(gPR=67)
                 if case != "hammer_final_stale":
                     ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
-        raw = frame(0, angle=-math.pi/4 if hammer else 0)
+        raw = frame(0, angle=-math.pi/4 if hammer else (math.pi/2 if case == "button" else 0))
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
         if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner", "cancel_wait"):

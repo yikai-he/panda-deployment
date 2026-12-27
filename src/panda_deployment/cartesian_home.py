@@ -4,6 +4,7 @@ import math
 import time
 from dataclasses import dataclass, replace
 
+from .lab_tasks import start_xyzw
 from .control_protocol import finite_vector
 from .franky_motion import (
     LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, commanded_pose,
@@ -52,9 +53,13 @@ def factors(limits):
     return tuple(min(LAB_REACH_FACTOR, f) for f in limits.dynamics.factors)
 
 
+def home_orientation(limits):
+    return start_xyzw("button") if limits.configuration_path == "builtin://lab-v3/button" else XYZW
+
+
 def home_motion(sdk, limits):
     return sdk.CartesianMotion(
-        sdk.Affine(translation=HOME, quaternion=XYZW), sdk.ReferenceType.Absolute,
+        sdk.Affine(translation=HOME, quaternion=home_orientation(limits)), sdk.ReferenceType.Absolute,
         relative_dynamics_factor=sdk.RelativeDynamicsFactor(*factors(limits)), return_when_finished=True)
 
 
@@ -116,6 +121,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
                 return sample, command, orientation
             previous = sample
 
+    target = home_orientation(limits)
     motion = home_motion(sdk, limits)
     if not robot.poll_motion():
         raise RuntimeError("another motion is active")
@@ -123,13 +129,13 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
     emit("start_state", ee_base_m=start.ee_position_base_m, measured_xyzw=start.ee_quaternion_base_xyzw,
          commanded_base_m=cmd, commanded_xyzw=quat, q_rad=start.joint_positions_rad,
          distance_m=math.dist(start.ee_position_base_m, HOME),
-         rotation_deg=math.degrees(orientation_error(start.ee_quaternion_base_xyzw, XYZW)))
-    if route.at_home(start, cmd, quat):
+         rotation_deg=math.degrees(orientation_error(start.ee_quaternion_base_xyzw, target)))
+    if route.at_home(start, cmd, quat, expected_xyzw=target):
         emit("already_home")
         return
     before, current, rotation = await_rest(start)
     # Direct local return must not initiate a large wrist reorientation.
-    start_angle = max(orientation_error(q, XYZW) for q in (before.ee_quaternion_base_xyzw, rotation))
+    start_angle = max(orientation_error(q, target) for q in (before.ee_quaternion_base_xyzw, rotation))
     # Allow roundoff from matrix-to-quaternion conversion at exactly 5 degrees.
     if start_angle > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
         raise RuntimeError(f"direct Cartesian Home requires start orientation within "
@@ -145,7 +151,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
     if not robot.poll_motion():
         raise RuntimeError("motion active before submission")
     check_sample_timing(before, None, limits)
-    if route.at_home(before, current, rotation):
+    if route.at_home(before, current, rotation, expected_xyzw=target):
         emit("already_home")
         return
 
@@ -166,13 +172,13 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
                     or not planner_at_rest(raw, sample)):
                 settled = 0
                 continue
-            if not route.at_home(sample, command, orientation):
+            if not route.at_home(sample, command, orientation, expected_xyzw=target):
                 raise RuntimeError(
                     "Cartesian Home endpoint mismatch: "
                     f"measured {1000*math.dist(sample.ee_position_base_m, HOME):.3f} mm, "
-                    f"{orientation_error(sample.ee_quaternion_base_xyzw, XYZW):.7f} rad, "
+                    f"{orientation_error(sample.ee_quaternion_base_xyzw, target):.7f} rad, "
                     f"commanded {1000*math.dist(command, HOME):.3f} mm, "
-                    f"{orientation_error(orientation, XYZW):.7f} rad")
+                    f"{orientation_error(orientation, target):.7f} rad")
             settled += 1
     except BaseException as exc:
         try:
@@ -183,4 +189,4 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
         raise
     emit("completed", ee_base_m=sample.ee_position_base_m, measured_xyzw=sample.ee_quaternion_base_xyzw,
          position_error_m=math.dist(sample.ee_position_base_m, HOME),
-         orientation_error_rad=orientation_error(sample.ee_quaternion_base_xyzw, XYZW))
+         orientation_error_rad=orientation_error(sample.ee_quaternion_base_xyzw, target))

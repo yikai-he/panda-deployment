@@ -45,6 +45,10 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
     *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
+    ("button_final_moving", "task_step_limit"),
+    ("button_final_timeout", "robotiq_stop_unconfirmed"),
+    ("button_final_no_ack", "robotiq_target_not_acknowledged"),
+    ("button_final_cancel", "stop_requested"),
     ("hammer_final_stale", "robotiq_stop_unconfirmed"),
     ("hammer_final_no_ack", "robotiq_target_not_acknowledged"),
     ("hammer_final_cancel", "stop_requested"),
@@ -105,6 +109,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     delayed = case.endswith("_delayed")
     if delayed:
         case = case[:-len("_delayed")]
+    button_final = case.startswith("button_final_")
+    scenario = case
+    if button_final:
+        case = "button"
     hammer = case.startswith("hammer")
     dynamic = hammer or case in DYNAMIC_TASKS
     if case in OBJECT_TASKS or hammer:
@@ -148,7 +156,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     robot.join_motion.side_effect = join
 
     waiting_samples = []
-    final_case = case.startswith("hammer_final_")
+    final_case = button_final or case.startswith("hammer_final_")
 
     def state(_):
         # Independent gripper callbacks continue during synchronous arm braking.
@@ -159,6 +167,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                 gPO=116, gOBJ=2, gCU=0)
                 if final_case:
                     feedback.update(gPO=69, gOBJ=0)
+                    if button_final and elapsed >= 750_000_000:
+                        if scenario == "button_final_moving":
+                            feedback.update(gOBJ=3)
+                        elif scenario == "button_final_cancel":
+                            grants.append(b"stop")
                     if elapsed >= 250_000_000:
                         if case == "hammer_final_cancel":
                             grants.append(b"stop")
@@ -168,7 +181,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                             feedback.update(gOBJ=1)
                         elif case == "hammer_final_fault":
                             feedback.update(gFLT=14)
-                if case == "hammer_final_no_ack":
+                if scenario.endswith("_final_no_ack"):
                     feedback.update(gPR=67)
                 if case != "hammer_final_stale":
                     ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
@@ -249,7 +262,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
                 if final_case:
                     feedback.update(gPO=commands[-1].rPR, gOBJ=0 if len(commands) == 2 else 3)
-                    if case == "hammer_final_no_ack":
+                    if scenario.endswith("_final_no_ack"):
                         feedback.update(gPR=67)
                 if endpoint:
                     feedback.update(gPO=229 if commands[-1].rPR == 254 else 228, gOBJ=3)
@@ -401,7 +414,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             assert [c.rPR for c in commands[:2]] == [67, 69]
             assert 125_000_000 <= switches[0] - receipts[-1][1] < 150_000_000
             final = rows[0]["final_gripper"]
-            if case.endswith(("timeout", "no_ack")):
+            if scenario == "button_final_timeout":
+                assert 1500 <= final["elapsed_ms"] < 1525
+            elif scenario in ("button_final_cancel", "button_final_moving"):
+                assert 750 <= final["elapsed_ms"] < 775
+            elif scenario.endswith(("timeout", "no_ack")):
                 assert 500 <= final["elapsed_ms"] < 525
             elif case.endswith("stale"):
                 assert 300 <= final["elapsed_ms"] < 500

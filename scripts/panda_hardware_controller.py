@@ -42,7 +42,7 @@ from panda_deployment.controller import (
     execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start, within_ttl,
 )
 from panda_deployment.gripper import (
-    RegistrationGrip, TargetEcho, ROBOTIQ_ACK_TIMEOUT_NS, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
+    RegistrationGrip, TargetEcho, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
     gripper_move, gripper_problem, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
@@ -238,6 +238,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     task_period_ns = round(1e9 / policy_hz)
     policy_task = preview_adapter.policy_task if execute_task else None
     dynamic_gripper = policy_task in DYNAMIC_POLICIES
+    # Arrival can lag the echo when Button reverses grip on its last action.
+    final_grip_wait_ns = 1_500_000_000 if policy_task == LAB_POLICY_IDS["button"] else 500_000_000
     fixed = policy_task in FIXED_POLICIES
     windowed = fixed or dynamic_gripper
     if dynamic_gripper and (limits.robotiq_caps is None or limits.pad_offsets_by_width_m is None or
@@ -518,7 +520,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         elif dynamic_gripper:
             issue = grip_echo.observe(sample, now, grip_sent_ns + task_period_ns, controller.diagnostics.event)
             outcome, _ = grip_outcome(sample, last_grip, grip_sent_ns)
-            final_deadline = progress.last_message_ns + ROBOTIQ_ACK_TIMEOUT_NS
+            final_deadline = progress.last_message_ns + final_grip_wait_ns
             if not issue:
                 if outcome == "opening_contact":
                     issue = "robotiq_opening_contact"

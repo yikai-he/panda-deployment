@@ -29,6 +29,10 @@ def load_gripper_profile(path=PROFILE_PATH):
     _closed_gpo = 228
 
 
+def intermediate_position(actual):
+    return ROBOTIQ_POSITION_TOLERANCE < actual < (_closed_gpo or 255) - ROBOTIQ_POSITION_TOLERANCE
+
+
 def _at_target(r, position):
     if (not robotiq_ready(r) or r["gGTO"] != 1 or r["gOBJ"] != 3
             or r["gPR"] != position):

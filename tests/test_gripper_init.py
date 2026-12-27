@@ -103,6 +103,7 @@ def test_endpoint_preflight_never_commands_gripper(monkeypatch, task):
 
 OPEN = dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=0, gPO=3)
 NEAR = dict(OPEN, gPR=2)
+MID = dict(OPEN, gGTO=0, gOBJ=0, gPR=174, gPO=154, gCU=0)
 CLOSED = dict(OPEN, gPR=255, gPO=228)
 ACTIVATED = dict(OPEN, gGTO=0, gOBJ=0)
 
@@ -127,6 +128,7 @@ def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
     ("push_cuboid", CLOSED, OPEN, "open"),
     ("button", ACTIVATED, OPEN, "open"),
     ("button", NEAR, OPEN, "open"),
+    ("button", MID, OPEN, "open"),
 ])
 def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer):
     confirm = Mock(return_value=answer)
@@ -230,3 +232,28 @@ def test_button_near_open_requires_final_zero_echo(monkeypatch, prepared_site):
     with pytest.raises(RuntimeError, match="near_open"):
         init.prepare(ros, NS, NS, "button")
     ros.Publisher.return_value.publish.assert_called_once()
+
+@pytest.mark.parametrize("states,answer", [
+    ([MID] * 3, ""),
+    ([MID] * 3 + [dict(MID, gPO=155)] * 3, "open"),
+    ([MID] * 6 + [dict(MID, gPR=173)], "open"),
+    *[([dict(MID, **change)], "open") for change in (
+        dict(gGTO=1), dict(gCU=1), dict(gOBJ=2), dict(gPO=228), dict(gFLT=5))],
+])
+def test_intermediate_recovery_requires_stability_and_confirmation(monkeypatch, prepared_site, states, answer):
+    monkeypatch.setattr("builtins.input", lambda _: answer)
+    ros = driver(monkeypatch, states)
+    with pytest.raises(RuntimeError):
+        init.prepare(ros, NS, NS, "button")
+    ros.Publisher.return_value.publish.assert_not_called()
+
+
+def test_intermediate_is_not_an_endpoint(monkeypatch, prepared_site):
+    ros = driver(monkeypatch, [MID] * 3)
+    with pytest.raises(RuntimeError, match="active_not_open"):
+        init.run(ros, NS, NS, False, "button")
+    with pytest.raises(RuntimeError, match="active_not_open"):
+        init.stable_endpoint(ros, NS)
+    with pytest.raises(RuntimeError, match="active_not_open"):
+        init.prepare(ros, NS, NS, "hammer")
+    ros.Publisher.assert_not_called()

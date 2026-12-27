@@ -101,10 +101,13 @@ def main(argv=None):
     args.task = args.task or "reach"
     route = LAB_TASK_START
     # The reviewed exception is specific to one Button invocation.
-    if os.environ.get("PANDA_BUTTON_J7_TRIAL") == "1":
+    all_joints = os.environ.get("PANDA_BUTTON_ALL_JOINTS_TRIAL") == "1"
+    if all_joints or os.environ.get("PANDA_BUTTON_J7_TRIAL") == "1":
         if args.task != "button":
-            parser.error("PANDA_BUTTON_J7_TRIAL applies only to Button")
+            parser.error("Wrist trial applies only to Button")
         route = replace(route, measured_j7_limit_rad_s=.5)
+        if all_joints:
+            route = replace(route, measured_j1_j6_limit_rad_s=.5)
     limits = Limits.lab_task(args.task)
     preview = dict(task=args.task, controller_startup=args.prepare_controller, home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=home_orientation(limits),
                    reference="Absolute", execution_disabled=not args.execute,

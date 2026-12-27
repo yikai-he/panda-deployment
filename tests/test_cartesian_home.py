@@ -250,3 +250,16 @@ def test_button_trial_is_scoped(monkeypatch, capsys):
     monkeypatch.delenv("PANDA_BUTTON_J7_TRIAL")
     assert cli.main(["--task", "button"]) == 0
     assert json.loads(capsys.readouterr().out)["route"]["measured_j7_limit_rad_s"] == .0165
+
+
+def test_button_all_joint_trial_is_separate(monkeypatch, capsys):
+    for switch, expected in (("PANDA_BUTTON_J7_TRIAL", .005), ("PANDA_BUTTON_ALL_JOINTS_TRIAL", .5)):
+        monkeypatch.setenv(switch, "1")
+        assert cli.main(["--task", "button"]) == 0
+        route = json.loads(capsys.readouterr().out)["route"]
+        assert route["measured_j1_j6_limit_rad_s"] == expected
+        assert route["measured_j7_limit_rad_s"] == .5
+        assert route["max_angular_speed_rad_s"] == .016
+        with pytest.raises(SystemExit):
+            cli.main(["--task", "hammer"])
+        monkeypatch.delenv(switch)

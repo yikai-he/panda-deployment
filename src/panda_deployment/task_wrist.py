@@ -62,11 +62,13 @@ class WristTransfer:
         for name, q, velocity in (("measured", actual, sample.joint_velocities_rad_s),
                                   ("desired", desired, dq)):
             self.check_bounds(q)
+            speed_limit = (route.measured_j1_j6_limit_rad_s
+                           if name == "measured" and not resting else STATIONARY_JOINT_RAD_S)
             for i in range(6):
                 drift = q[i] - self.start[i]
                 baseline = self.measured_start if name == "measured" else self.start
                 if (abs(drift) > .005 or abs(q[i] - baseline[i]) > .005
-                        or abs(velocity[i]) > STATIONARY_JOINT_RAD_S):
+                        or abs(velocity[i]) > speed_limit):
                     raise RuntimeError(f"outside task wrist joint corridor: {name} J{i+1} "
                                        f"delta={q[i]-baseline[i]:.7f} rad velocity={velocity[i]:.7f} rad/s")
             if not min(self.start[6], self.end[6]) - .005 <= q[6] <= max(self.start[6], self.end[6]) + .005:

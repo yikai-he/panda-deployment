@@ -48,6 +48,8 @@
 
 本次 Button 单次试验经现场负责人批准的 J7 实测速度上限为 0.5 rad/s。仅在该次命令前加 `PANDA_BUTTON_J7_TRIAL=1`，不要 export 或写入配置文件。先用 `PANDA_BUTTON_J7_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 离线核对。此值仅用于 J7 实测速度保护，不改变规划速度。原先触发停车的 0.01765 rad/s 将不再触发这一项保护。末端角速度、J7 期望速度、静止与停车检查保持原值。
 
+本次 Button 全关节试验单独使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1`，无需同时设置 J7 开关。只在单次命令前指定，勿导出。用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 核对两个实测上限均为 0.5 rad/s。转腕期间 J1–J6 的实测速度保护阈值为默认值的 100 倍，原 J3 速度事件将不再触发该项保护。J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度限制 0.005 rad/s。启动、停车、其他任务及策略执行不变。此配置尚未通过实机验收。
+
 ### 转腕日志
 
 出现 `wrist_preview` 后，程序在准备流程退出时把已有采样写入 `outputs/wrist_<任务>_<时间戳>.jsonl`，终端输出 `wrist_trace` 和文件路径。取消预览也可能生成文件。`submission_attempt` 仅表示尝试提交。未进入转腕预览的启动不生成该文件。

@@ -488,3 +488,33 @@ def test_button_trial_only_changes_moving_feedback(measured, desired, resting, t
             plan.check_axes(reader.read_state(), raw, route, resting=resting)
     else:
         plan.check_axes(reader.read_state(), raw, route, resting=resting)
+
+
+@pytest.mark.parametrize("joint", range(6))
+def test_button_all_joints_feedback_only(joint):
+    from dataclasses import replace
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    route = replace(home.LAB_TASK_START, measured_j7_limit_rad_s=.5, measured_j1_j6_limit_rad_s=.5)
+    raw = wrist_frame(0, 0.)
+    reader = FrankyReadOnlyBackend(lambda: raw)
+    plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
+                                   start_xyzw("button"), route)
+    raw.dq[joint] = -.0061951
+    plan.check_axes(reader.read_state(), raw, route)
+    with pytest.raises(RuntimeError, match="corridor"):
+        plan.check_axes(reader.read_state(), raw, home.LAB_TASK_START)
+    with pytest.raises(RuntimeError, match="corridor"):
+        plan.check_axes(reader.read_state(), raw, route, resting=True)
+    raw.dq[joint] = .5
+    plan.check_axes(reader.read_state(), raw, route)
+    raw.dq[joint] = -.50001
+    with pytest.raises(RuntimeError, match="corridor"):
+        plan.check_axes(reader.read_state(), raw, route)
+    raw.dq[joint] = 0.
+    raw.dq_d[joint] = .00501
+    with pytest.raises(RuntimeError, match="corridor"):
+        plan.check_axes(reader.read_state(), raw, route)
+    raw.dq_d[joint] = 0.
+    raw.q[joint] += .006
+    with pytest.raises(RuntimeError, match="corridor"):
+        plan.check_axes(reader.read_state(), raw, route)

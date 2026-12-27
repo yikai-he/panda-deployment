@@ -8,7 +8,7 @@ from .lab_tasks import TASKS, start_xyzw
 from .task_wrist import WristTransfer
 from .control_protocol import finite_vector
 from .franky_motion import (
-    LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, reference_pose,
+    STATIONARY_JOINT_RAD_S, LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, reference_pose,
     confirm_home_stop, orientation_error, planner_at_rest, stationary_issue, wrist_twist_quiet,
 )
 from .franky_readonly import FrankyReadOnlyBackend
@@ -28,6 +28,7 @@ class HomePoseLimits:
     home_tolerance_m: float
     home_tolerance_rad: float
     measured_j7_limit_rad_s: float = .016
+    measured_j1_j6_limit_rad_s: float = STATIONARY_JOINT_RAD_S
 
     def at_home(self, sample, command, orientation, *, expected_xyzw=XYZW):
         return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m

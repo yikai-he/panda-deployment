@@ -3,6 +3,7 @@ from pathlib import Path
 
 TASKS = ("reach", "push_cube", "push_cuboid", "button", "window_open", "window_close", "hammer")
 DYNAMIC_TASKS = ("push_cuboid", "button", "window_close", "hammer")
+HOME_TASKS = ("reach", *DYNAMIC_TASKS)
 # Reject mixed controller/sender revisions, especially the previous Hammer Home.
 LAB_POLICY_IDS = {
     task: "panda-" + task.replace("_", "-") + "-lab-v3" + ("-sim" if task in DYNAMIC_TASKS else "")

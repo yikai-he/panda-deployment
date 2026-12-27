@@ -84,6 +84,11 @@ def check_pose(sample, raw, limits, pose_limits: HomePoseLimits, *, joint=False)
     return command, orientation
 
 
+def needs_wrist(sample, command_xyzw, target):
+    poses = (sample.ee_quaternion_base_xyzw, command_xyzw)
+    return max(orientation_error(q, target) for q in poses) > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12
+
+
 def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=None, monitor=None):
     if not limits.contains(HOME) or route.home_tolerance_m > limits.tracking_error_limit_m:
         raise ValueError("Home must fit inside the workspace and tracking limit")
@@ -145,7 +150,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
     if startup_confirm is not None:
         if monitor is None:
             raise RuntimeError("task startup requires gripper monitoring")
-        if max(orientation_error(q, target) for q in (start.ee_quaternion_base_xyzw, quat)) > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
+        if needs_wrist(start, quat, target):
             wrist = WristTransfer.plan(start, raw, cmd, quat, target, route)
             motion = wrist.motion(sdk)
             emit("wrist_preview", start_q_rad=wrist.start, target_q_rad=wrist.end,
@@ -155,14 +160,13 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
         rest.clear()
     before, current, rotation = await_rest(start if startup_confirm is None else None)
     # Direct local return must not initiate a large wrist reorientation.
-    start_angle = max(orientation_error(q, target) for q in (before.ee_quaternion_base_xyzw, rotation))
     # Allow roundoff from matrix-to-quaternion conversion at exactly 5 degrees.
     if wrist:
-        if WristTransfer.plan(before, raw, current, rotation, target, route).source_xyzw != wrist.source_xyzw:
-            raise RuntimeError("wrist source changed")
+        # Validate the confirmed path without rebuilding it from noisy feedback.
+        wrist.check(before, raw, current, rotation, route, resting=True)
         if max(abs(x-y) for x,y in zip(raw.q_d, wrist.start)) > 1e-5:
             raise RuntimeError("joint command changed during confirmation")
-    elif start_angle > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
+    elif needs_wrist(before, rotation, target):
         raise RuntimeError(f"direct Cartesian Home requires start orientation within "
                            f"{DIRECT_HOME_START_LIMIT_DEG} degrees of Home")
     # Home acceptance must not relax the stationary pre-submission checks.

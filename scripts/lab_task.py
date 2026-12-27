@@ -12,7 +12,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.lab_tasks import (
-    CLOSED_OFFSET, CONTROL, DYNAMIC_TASKS, DYNAMIC_TOOL, start_xyzw, SITE_LIMIT_TASKS, ROOT, TASKS,
+    CLOSED_OFFSET, CONTROL, HOME_TASKS, DYNAMIC_TASKS, DYNAMIC_TOOL, start_xyzw, SITE_LIMIT_TASKS, ROOT, TASKS,
     LAB_EE_SPEED_LIMIT_M_S, LAB_EE_SPEED_WARNING_M_S, task_path, check_training, home_tcp, load_task,
 )
 from panda_deployment.lab_site import check_geometry, episode_settings
@@ -101,11 +101,13 @@ def main(role, argv):
         readonly.add_argument("--preview-only", action="store_true", help="只读预览，默认使用内置限位")
         parser.add_argument("--episode", type=Path)
         parser.add_argument("--limits", type=Path)
+        parser.add_argument("--reviewed-home", action="store_true")
         parser.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，不授权策略")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
-    if role == "controller" and args.start:
-        parser.error("Controller startup quarantined after unexpected joint motion. Do not retry.")
+    if role == "controller" and (args.start or args.reviewed_home):
+        if not (args.start and args.reviewed_home and args.task in HOME_TASKS and sys.stdin.isatty()):
+            parser.error("Reviewed Lab startup requires an explicit task and a local terminal")
     checkpoint = getattr(args, "checkpoint", None)
     if checkpoint and (args.list or args.contract or args.action):
         parser.error("--checkpoint 仅与 --task 和可选的 --inference-only 一起使用")
@@ -179,17 +181,19 @@ def main(role, argv):
                 from panda_deployment.controller import load_lab_controller
                 load_lab_controller(args.task, None)
                 options = [f"lab_task:={args.task}"]
-            if args.task == "reach" or args.task in DYNAMIC_TASKS:
+            if args.task in HOME_TASKS:
+                # Reject missing or unpatched SDKs before any gripper preparation.
                 for command in (
+                    ["scripts/panda_cartesian_home.py", "--task", args.task, "--check-sdk"],
                     ["scripts/panda_gripper_init.py", "--prepare-task", args.task],
-                    ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller",
+                    ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller", "--reviewed-home",
                      "--confirm-fci-and-collision-settings"],
                 ):
                     result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
                     if result:
                         return result
             return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
-                                    "ros_mode:=action-task", *options, f"policy_hz:={CONTROL['control_freq']}",
+                                    "ros_mode:=action-task", f"reviewed_home:={args.task}", *options, f"policy_hz:={CONTROL['control_freq']}",
                                     "confirm_fci_and_collision_settings:=true"], cwd=ROOT)
         if not single_file and not (args.task == "reach" and (Path(cfg["artifact"]) / "manifest.json").is_file()):
             raise ValueError("需要 --checkpoint 或已配置的策略文件")

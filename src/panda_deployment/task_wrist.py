@@ -1,4 +1,4 @@
-"""A single J7 waypoint between known MA task Homes. No XYZ approach."""
+"""A single J7 waypoint from a vertical tool at Home XYZ. No XYZ approach."""
 from dataclasses import dataclass
 import math
 
@@ -18,11 +18,17 @@ class WristTransfer:
     @classmethod
     def plan(cls, sample, raw, cmd, quat, target, route):
         # The MA flange frame reverses Z. Positive Base yaw decreases J7.
-        source = next((start_xyzw(t) for t in TASKS
-                       if route.at_home(sample, cmd, quat, expected_xyzw=start_xyzw(t))), None)
-        if source is None or source == target or target not in tuple(map(start_xyzw, TASKS)):
-            raise RuntimeError("wrist transfer requires a known stationary task Home at the Home XYZ")
-        delta = 2 * (math.atan2(source[2], source[3]) - math.atan2(target[2], target[3]))
+        if target not in tuple(map(start_xyzw, TASKS)):
+            raise RuntimeError("unknown wrist target")
+        # Project the commanded orientation onto Base Z. Check both poses
+        # against that projection so J7 never has to correct roll or pitch.
+        half_yaw = math.atan2(quat[2], quat[3])
+        source = (0., 0., math.sin(half_yaw), math.cos(half_yaw))
+        if not route.at_home(sample, cmd, quat, expected_xyzw=source):
+            raise RuntimeError("wrist transfer requires a vertical tool at Home XYZ")
+        # Quaternion signs are arbitrary. Only preview the shortest turn,
+        # and reject it if the endpoint exceeds the J7 travel range.
+        delta = math.remainder(2 * (half_yaw - math.atan2(target[2], target[3])), math.tau)
         q = finite_vector(raw.q_d, 7, "q_d")
         end = (*q[:6], q[6] + delta)
         for pos in (q, end):
@@ -76,4 +82,16 @@ class WristTransfer:
         return 15 + abs(self.end[6] - self.start[6]) / .006
 
     def motion(self, sdk):
-        raise RuntimeError("Wrist transfer quarantined after unexpected joint motion")
+        import numpy as np
+        self.check_bounds(self.start)
+        self.check_bounds(self.end)
+        if self.start[:6] != self.end[:6] or abs(self.end[6] - self.start[6]) > math.pi:
+            raise RuntimeError("invalid single-axis wrist target")
+        point = sdk.JointWaypoint(sdk.JointState(np.asarray(self.end).reshape(7, 1)),
+                                  sdk.ReferenceType.Absolute)
+        if (point.reference_type != sdk.ReferenceType.Absolute
+                or not np.array_equal(point.target.position, self.end)
+                or not np.array_equal(point.target.velocity, np.zeros(7))):
+            raise RuntimeError("SDK wrist waypoint disagrees with preview")
+        return sdk.JointWaypointMotion([point], relative_dynamics_factor=sdk.RelativeDynamicsFactor(
+            .003, .003, .003), return_when_finished=True)

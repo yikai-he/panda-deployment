@@ -49,3 +49,15 @@ def frame(i, angle=.01, dx=0., **kw):
                   current_errors=[], joint_contact=[0]*7, joint_collision=[0]*7,
                   cartesian_contact=[0]*6, cartesian_collision=[0]*6, O_dP_EE_c=[0]*6, O_ddP_EE_c=[0]*6)
     return SimpleNamespace(**dict(fields, **kw))
+
+
+def waypoint_mock(sdk):
+    for name in ("JointPositionStopMotion", "JointState", "JointWaypoint", "JointWaypointMotion"):
+        setattr(sdk, name, Mock())
+
+    def make_point(state, ref):
+        point = Mock(reference_type=ref)
+        point.target.position = sdk.JointState.call_args.args[0][:, 0]
+        point.target.velocity = [0.] * 7
+        return point
+    sdk.JointWaypoint.side_effect = make_point

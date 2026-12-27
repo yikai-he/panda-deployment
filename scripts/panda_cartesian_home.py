@@ -79,6 +79,7 @@ def confirm_startup(kind):
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
     parser.add_argument("--task", choices=("reach", *DYNAMIC_TASKS))
+    parser.add_argument("--reviewed-home", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
@@ -89,7 +90,7 @@ def main(argv=None):
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved collision thresholds and tool setup verified")
     args = parser.parse_args(argv)
-    if args.prepare_controller or args.execute:
+    if args.execute or args.prepare_controller != args.reviewed_home:
         parser.error("Home motion quarantined after unexpected joint motion. Do not retry.")
     if args.prepare_controller and args.task is None:
         parser.error("--prepare-controller needs an explicit --task")
@@ -110,7 +111,7 @@ def main(argv=None):
                    route=dict(**asdict(LAB_TASK_START), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
                               workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
-    if args.execute or args.check_sdk:
+    if args.check_sdk:
         if not check_sdk()["matches_target_python_abi_and_versions"]:
             raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
         import franky
@@ -120,6 +121,11 @@ def main(argv=None):
                 raise RuntimeError(f"missing Franky RobotState.{field}")
         home_motion(franky, limits)
         franky.CartesianPoseStopMotion()
+        from panda_deployment.task_wrist import WristTransfer
+        # Exercise the actual binding and read back a synthetic absolute pose.
+        # This object is discarded in this SDK-only process.
+        q = (0., 0., 0., -2., 0., 2., .7)
+        WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q).motion(franky)
         preview["sdk_constructors_checked"] = True
     print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
     if not args.execute:
@@ -142,7 +148,7 @@ def main(argv=None):
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
         with gripper_guard(args.task) if args.prepare_controller else nullcontext() as monitor:
-            sdk, robot = open_robot(limits, address)
+            sdk, robot = open_robot(limits, address, reviewed_task=args.task)
             run_home(sdk, robot, limits, LAB_TASK_START, emit, warnings=warnings,
                      startup_confirm=confirm_startup if args.prepare_controller else None, monitor=monitor)
     finally:

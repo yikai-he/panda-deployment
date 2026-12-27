@@ -66,3 +66,11 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     report = json.loads(result.stdout)
     assert report["controller_status"] == "disarmed"
     assert report["execution_disabled"] and report["preview_j7_delta_deg"] == -90.
+
+
+@pytest.mark.parametrize("deg,action,delta", [(90, "none", None), (87, "home", None), (30, "wrist", -60)])
+def test_startup_preview_matches_controller(deg, action, delta):
+    result = inspect_states("button", data(math.radians(deg)))
+    assert result["home_action"] == action
+    assert result["preview_j7_delta_deg"] == pytest.approx(delta)
+    assert result["execution_disabled"] and not result["motion_authorized"]

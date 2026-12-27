@@ -1051,6 +1051,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     serve = modes.add_parser("serve")
+    serve.add_argument("--reviewed-home", default="")
     serve.add_argument("--limits", type=lambda value: Path(value) if value else None)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz", "action-task"), default="state-only")
@@ -1250,7 +1251,13 @@ def main(argv=None):
             address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
             if not address:
                 raise ValueError("set PANDA_ROBOT_ADDRESS locally")
-            sdk, robot = open_robot(limits, address)
+            if args.reviewed_home:
+                if (not execute_task or args.reviewed_home != (args.lab_task or "reach")
+                        or args.limits or args.reset_config or args.action_preview_config):
+                    raise ValueError("Reviewed Home task and built-in controller must match")
+                sdk, robot = open_robot(limits, address, reviewed_task=args.reviewed_home)
+            else:
+                sdk, robot = open_robot(limits, address)
             reset_options = {} if reset_plan is None else dict(reset_plan=reset_plan, reset_output_type=robotiq_output_type)
             run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
                            state_only=networked, robotiq_message_type=robotiq_message_type,

@@ -661,10 +661,20 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
     return False, failure
 
 
-def open_robot(limits, address):
+def open_robot(limits, address, *, reviewed_task=None):
     if limits.configuration_source != "hardware_explicit":
         raise ValueError("offline limits cannot open a hardware connection")
-    raise RuntimeError("FCI connection quarantined after unexpected joint motion. Do not retry.")
+    from .lab_tasks import HOME_TASKS
+    if reviewed_task not in HOME_TASKS or limits != Limits.lab_task(reviewed_task):
+        raise RuntimeError("FCI connection quarantined outside reviewed Lab task startup")
+    if not check_sdk()["matches_target_python_abi_and_versions"]:
+        raise RuntimeError("Reviewed project SDK mismatch")
+    import franky
+    return franky, franky.Robot(
+        address, default_torque_threshold=limits.torque_threshold,
+        default_force_threshold=limits.force_threshold,
+        realtime_config=franky.RealtimeConfig.Enforce,
+    )
 
 
 def landing_tolerance_m(distance):

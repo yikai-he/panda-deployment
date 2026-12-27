@@ -13,7 +13,7 @@ from panda_deployment import cartesian_home as home
 from panda_deployment.franky_motion import Limits
 from scripts import panda_cartesian_home as cli
 
-from helpers.cartesian import frame
+from helpers.cartesian import frame, waypoint_mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,6 +46,7 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
     with pytest.raises(RuntimeError, match="F_T_EE"):
         cli.main(args + ["--check-sdk"])
     rig.sdk.RobotState = frame(0)
+    waypoint_mock(rig.sdk)
     assert cli.main(["--check-sdk"]) == 0
     rig.sdk.CartesianPoseStopMotion.assert_called_once()
     backend.assert_not_called()

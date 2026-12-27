@@ -189,3 +189,45 @@ def test_reach_preview_uses_current_workspace_for_candidate():
     assert result["candidate_ee_target_base_m"][0] == pytest.approx(.51998402)
     outside = evaluate(limits.workspace_max[0] + .001)
     assert not outside["preview_accepted"] and outside["execution_disabled"]
+
+
+@pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
+def test_reviewed_home_launch_xml(monkeypatch, task):
+    import shlex
+    import sys
+    import xml.etree.ElementTree as ET
+
+    monkeypatch.setitem(sys.modules, "rospy", SimpleNamespace(init_node=Mock()))
+    monkeypatch.setitem(sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
+    monkeypatch.setitem(sys.modules, "std_srvs.srv", SimpleNamespace(Trigger=object, TriggerResponse=object))
+    monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg", SimpleNamespace(
+        Robotiq2FGripper_robot_input=object, Robotiq2FGripper_robot_output=object))
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    for name in ("check_ros_transport", "check_names", "run_controller", "load_gripper_profile"):
+        monkeypatch.setattr(hardware, name, Mock())
+    monkeypatch.setattr(hardware, "open_robot", Mock(return_value=(object(), object())))
+
+    def launch(args, cwd):
+        if args[0] != "roslaunch":
+            return 0
+        xml = ET.parse(cwd / "launch" / args[2])
+        params = {a.get("name"): a.get("default") for a in xml.findall("arg")}
+        params.update(a.split(":=", 1) for a in args[3:])
+        command = xml.find("node").get("args")
+        for name, value in params.items():
+            command = command.replace("$(arg " + name + ")", value)
+        argv = shlex.split(command)
+        bad = argv.copy()
+        bad[bad.index("--reviewed-home") + 1] = "reach" if task != "reach" else "button"
+        assert hardware.main(bad) == 1
+        hardware.open_robot.assert_not_called()
+        return hardware.main(argv)
+
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    assert lab_task.main("controller", ["--task", task, "--start", "--reviewed-home",
+                                         "--confirm-fci-and-collision-settings"]) == 0
+    hardware.open_robot.assert_called_once_with(hardware.Limits.lab_task(task), "mock-address", reviewed_task=task)
+    kw = hardware.run_controller.call_args.kwargs
+    assert kw["execute_xyz"] and kw["robotiq_output_type"] is object
+    assert kw["preview_adapter"].policy_task == LAB_POLICY_IDS[task]

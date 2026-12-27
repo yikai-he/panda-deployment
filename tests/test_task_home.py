@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from helpers.cartesian import frame
+from helpers.cartesian import frame, waypoint_mock
 from scripts import lab_task, panda_cartesian_home
 from panda_deployment import cartesian_home as home
 from panda_deployment.franky_motion import Limits
@@ -41,8 +41,7 @@ def wrist_frame(i, yaw, j7=.699, dx=0):
 def run(rig, task, rows, confirm, monitor=lambda: None):
     it = iter(rows)
     type(rig.robot).state = property(lambda _: next(it))
-    for name in ("JointPositionStopMotion", "JointState", "JointWaypoint", "JointWaypointMotion"):
-        setattr(rig.sdk, name, Mock())
+    waypoint_mock(rig.sdk)
     home.run_home(rig.sdk, rig.robot, Limits.lab_task(task), home.LAB_TASK_START,
                   lambda event, **kw: rig.events.append(event), startup_confirm=confirm, monitor=monitor)
 
@@ -51,8 +50,13 @@ def run(rig, task, rows, confirm, monitor=lambda: None):
     ("button", 0., math.pi/2), ("hammer", math.pi/2, -math.pi/4),
     ("reach", -math.pi/4, 0.), ("push_cuboid", math.pi/2, 0.)])
 def test_transfer(rig, task, source, target):
-    with pytest.raises(RuntimeError, match="quarantined"):
-        run(rig, task, [wrist_frame(i,source) for i in range(3)], lambda _:True)
+    # Cancel at preview. The absolute waypoint may be built but never submitted.
+    confirm = Mock(return_value=False)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        run(rig, task, [wrist_frame(i, source) for i in range(3)], confirm)
+    confirm.assert_called_once_with("wrist")
+    rig.sdk.JointWaypoint.assert_called_once_with(rig.sdk.JointState.return_value, rig.sdk.ReferenceType.Absolute)
+    assert rig.sdk.JointState.call_args.args[0][-1, 0] == pytest.approx(.699 - target)
     rig.robot.move.assert_not_called()
 
 
@@ -67,8 +71,8 @@ def test_already_home(rig, task):
 
 
 @pytest.mark.parametrize("yaw,j7,dx,reason", [
-    (.4,.699,0,"known stationary"), (0.,.699,.01,"known stationary"),
-    (0.,-2.,0,"joint limits"), (0.,.699,0,"quarantined")])
+    (.4,.699,0,"cancelled"), (0.,.699,.01,"Home XYZ"),
+    (0.,-2.,0,"joint limits"), (0.,.699,0,"cancelled")])
 def test_unsafe_or_cancelled(rig,yaw,j7,dx,reason):
     with pytest.raises(RuntimeError, match=reason):
         run(rig,"button",[wrist_frame(i,yaw,j7,dx) for i in range(3)],lambda _:False)
@@ -119,7 +123,6 @@ def test_guard_latches_feedback_loss(monkeypatch):
 @pytest.mark.parametrize("field", ["O_T_EE_d", "O_T_EE"])
 def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
     from panda_deployment.franky_readonly import FrankyStateReadError
-    # Only the test double can pass the quarantined wrist constructor.
     sentinel = object()
     monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
     rows = [wrist_frame(i, 0.) for i in range(10)]
@@ -224,8 +227,11 @@ def test_task_pairs_offline(source, target):
     plan = home.WristTransfer.plan(sample, raw, home.HOME, start_xyzw(source), dest, home.LAB_TASK_START)
     assert plan.end[:6] == plan.start[:6]
     assert plan.end[6] == pytest.approx(.699 - 2*math.atan2(*dest[2:]))
-    with pytest.raises(RuntimeError, match="quarantined"):
-        plan.motion(Mock())
+    sdk = Mock()
+    waypoint_mock(sdk)
+    plan.motion(sdk)
+    assert tuple(sdk.JointState.call_args.args[0][:, 0]) == plan.end
+    sdk.JointPositionStopMotion.assert_not_called()
 
 
 @pytest.mark.parametrize("source,target", [("reach","button"), ("button","hammer"), ("hammer","reach")])
@@ -297,3 +303,87 @@ def test_wrist_needs_two_quiet_twists(rig, monkeypatch, dx, yaw):
         mock_wrist_move(rig, monkeypatch, readings())
     assert "stop_confirmed" in rig.events
     assert consumed[-1] == 11
+
+
+def test_wrist_preview_wraps_to_shortest_turn(rig):
+    yaw = math.radians(-170)
+    rows = [wrist_frame(i, yaw, j7=yaw) for i in range(3)]
+    with pytest.raises(RuntimeError, match="cancelled"):
+        run(rig, "button", rows, lambda _: False)
+    # From -170 to +90 degrees, Base yaw decreases by 100 and J7 increases by 100.
+    assert rig.sdk.JointState.call_args.args[0][-1, 0] == pytest.approx(math.radians(100))
+    rig.robot.move.assert_not_called()
+
+
+def test_wrist_rejects_tilt_at_home(rig):
+    rows = [wrist_frame(i, 0.) for i in range(3)]
+    c, s = math.cos(.02), math.sin(.02)
+    for row in rows:
+        row.O_T_EE[4:12] = [0, c, s, 0, 0, -s, c, 0]
+    confirm = Mock(return_value=True)
+    with pytest.raises(RuntimeError, match="vertical tool"):
+        run(rig, "button", rows, confirm)
+    confirm.assert_not_called()
+    rig.robot.move.assert_not_called()
+
+
+def test_wrist_rechecks_preview_after_confirmation(rig):
+    rows = [wrist_frame(i, .4 if i < 3 else .401) for i in range(6)]
+    with pytest.raises(RuntimeError, match="joint command changed"):
+        run(rig, "button", rows, lambda _: True)
+    rig.robot.move.assert_not_called()
+
+
+
+@pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
+@pytest.mark.parametrize("failure", [0, 1, 2, 3])
+def test_reviewed_start_order(monkeypatch, task, failure):
+    launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 5)])
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    rc = lab_task.main("controller", ["--task", task, "--start", "--reviewed-home",
+                                      "--confirm-fci-and-collision-settings"])
+    assert rc == (9 if failure else 0)
+    calls = [c.args[0] for c in launch.call_args_list]
+    assert len(calls) == (failure or 4)
+    assert calls[0][-3:] == ["--task", task, "--check-sdk"]
+    if len(calls) > 1:
+        assert calls[1][-2:] == ["--prepare-task", task]
+    if len(calls) > 2:
+        assert calls[2][-5:] == ["--task", task, "--prepare-controller", "--reviewed-home",
+                                 "--confirm-fci-and-collision-settings"]
+    if not failure:
+        assert calls[3][0] == "roslaunch" and "reviewed_home:=" + task in calls[3]
+
+
+def test_reviewed_connection_requires_pinned_sdk_and_matching_limits(monkeypatch):
+    from panda_deployment import franky_motion as motion
+    import sys
+    sdk = Mock()
+    monkeypatch.setitem(sys.modules, "franky", sdk)
+    check = Mock(return_value={"matches_target_python_abi_and_versions": False})
+    monkeypatch.setattr(motion, "check_sdk", check)
+    limits = Limits.lab_task("button")
+    with pytest.raises(RuntimeError, match="quarantined"):
+        motion.open_robot(limits, "mock", reviewed_task="reach")
+    check.assert_not_called()
+    with pytest.raises(RuntimeError, match="SDK mismatch"):
+        motion.open_robot(limits, "mock", reviewed_task="button")
+    sdk.Robot.assert_not_called()
+    check.return_value["matches_target_python_abi_and_versions"] = True
+    motion.open_robot(limits, "mock", reviewed_task="button")
+    sdk.Robot.assert_called_once_with("mock", default_torque_threshold=limits.torque_threshold,
+                                      default_force_threshold=limits.force_threshold,
+                                      realtime_config=sdk.RealtimeConfig.Enforce)
+
+
+def test_waypoint_readback_refuses_zeroed_joint_target():
+    sdk = Mock()
+    point = sdk.JointWaypoint.return_value
+    point.reference_type = sdk.ReferenceType.Absolute
+    point.target.position = point.target.velocity = [0.] * 7
+    q = (0., 0., 0., -2., 0., 2., .7)
+    plan = home.WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q)
+    with pytest.raises(RuntimeError, match="disagrees with preview"):
+        plan.motion(sdk)
+    sdk.JointWaypointMotion.assert_not_called()

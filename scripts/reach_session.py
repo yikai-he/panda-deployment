@@ -188,7 +188,7 @@ def policy(ros, string, task="reach", *, review=False):
                             if "placement" in data:
                                 print(data["placement"]["message"], flush=True)
                             print(f"{label} READY. Check", output / "setup.png",
-                                  f"then on Opti: {command(task)} run", flush=True)
+                                  f"then on Opti: {command(task)} run --reviewed-home", flush=True)
                         ready.publish(session)
                     time.sleep(.02)
                 raise RuntimeError("ROS shut down before start")

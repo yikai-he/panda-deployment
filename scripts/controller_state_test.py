@@ -11,8 +11,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
-from offline_experiments.franky_091.state_review.review import capture, summarize
-from panda_deployment.cartesian_home import HOME, LAB_TASK_START, check_pose, home_orientation
+from panda_deployment.state_review import capture, summarize
+from panda_deployment.cartesian_home import HOME, LAB_TASK_START, check_pose, home_orientation, needs_wrist
 from panda_deployment.controller import Controller, ExecutionMode, load_lab_controller
 from panda_deployment.franky_motion import check_motion_safety, orientation_error, planner_at_rest, stationary_issue
 from panda_deployment.franky_sdk import check_sdk
@@ -52,13 +52,14 @@ def inspect_states(task, data):
             raise RuntimeError("planner not stationary")
     at_home = LAB_TASK_START.at_home(sample, cmd, quat, expected_xyzw=target)
     delta = None
-    if not at_home:
+    if not at_home and needs_wrist(sample, quat, target):
         plan = WristTransfer.plan(sample, raw, cmd, quat, target, LAB_TASK_START)
         delta = math.degrees(plan.end[6] - plan.start[6])
     return dict(info, task=task, policy=adapter.policy_task, controller_status=controller.status,
                 controller_samples=controller.sequence, task_home=at_home,
                 home_distance_mm=1000 * math.dist(sample.ee_position_base_m, HOME),
                 orientation_error_deg=math.degrees(orientation_error(sample.ee_quaternion_base_xyzw, target)),
+                home_action="none" if at_home else ("wrist" if delta is not None else "home"),
                 preview_j7_delta_deg=delta, gripper_checked=False, route_checked=False)
 
 

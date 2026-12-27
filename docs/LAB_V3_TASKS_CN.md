@@ -4,7 +4,7 @@
 
 ## 五个 Expert 共用的启动入口
 
-两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。切换任务不会自动复位机械臂或转腕。夹爪需要动作时，启动命令会单独提示确认。
+两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。启动控制器会自动检查夹爪和任务 Home，实际开合、回位或转腕需要分别在本机确认。重复运行策略不会自动触发复位。
 
 | 任务名 | 开始时 | 回合内 | 额外准备 |
 | --- | --- | --- | --- |
@@ -16,13 +16,19 @@
 
 **首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
 
+**启动前**　此前发生过非预期多关节运动。确认使用经实验室复核的修补版 Franky 及相同的工具、负载、碰撞设置和现场停止方案。项目只接受通过指纹校验的 `.runtime/franky-091-review1`。不回退到系统安装。以下以 Button 为例，先在 Opti 检查环境和状态。
+
+- `/usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 离线验证版本、构造器及合成绝对关节目标，设备保持断开。
+- `./scripts/lab button gripper` 只读检查夹爪。确认独占 FCI、已导出 PANDA_ROBOT_ADDRESS 并准备好[只读采集程序](../offline_experiments/franky_091/state_review/README.md)后，使用 `./scripts/lab button controller --state-only` 查看末端姿态。`home_action` 为 none、home 或 wrist，只表示当前采样对应的动作，不检查路径或夹爪。
+- `--reviewed-home` 表示现场已复核本次配置与停止措施。旧命令不会启动运动。准备阶段 ROS 控制器尚未运行，`lab TASK stop` 无法停止准备动作。启动终端 Ctrl+C 请求软件中止，遇险按实验室物理急停流程处置。发生异常或无法确认停车时，保留日志并停止测试。
+
 现场条件和参数均核实后，用同一任务名完成三步。以下以 Button 为例。
 
-1. Opti 运行 `./scripts/lab button controller --confirm-fci-and-collision-settings`。
+1. Opti 运行 `./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`。
 2. 4090 运行 `./scripts/lab button policy`，核对本轮 setup.png，等待 BUTTON READY。录像可前置 `PANDA_VIDEO=overlay` 或 `PANDA_VIDEO=raw`。
-3. Opti 另一终端运行 `./scripts/lab button run`，启动一个最多 200 步的回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
+3. Opti 另一终端运行 `./scripts/lab button run --reviewed-home`，启动一个最多 200 步的回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
 
-统一入口 `./scripts/lab TASK controller --confirm-fci-and-collision-settings` 依次检查内置参数、夹爪端点和任务 Home。只有准备成功才启动 ROS 控制器。单独只读查看用 `./scripts/lab TASK gripper`。
+统一入口 `./scripts/lab TASK controller --reviewed-home --confirm-fci-and-collision-settings` 依次检查内置参数、修补版 SDK、夹爪端点和任务 Home。只有准备成功才启动 ROS 控制器。单独只读查看用 `./scripts/lab TASK gripper`。
 
 - Reach 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Button、Window 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
 - 连续三帧已到位时直接继续，不发指令。处于另一端点或刚激活张开但缺少指令回显时，核对空载、净空、独占控制和所示参数，按提示输入 `open` 或 `close`。若从复位状态开始，同一次确认还包含激活的全行程开合。确认后重新读取反馈，到位后才启动控制器。
@@ -35,9 +41,9 @@
 所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Button +90°、Hammer −45°、Reach / Push Cuboid / Window 0°，以当前部署任务定义为准。Window 沿用默认姿态，尚未根据新训练模型重新标定。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
 
 - 实测及指令均在目标 3 mm 和 0.005 rad 内时跳过运动。任务接纳时仍会复查。
-- 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立的 `--execute-direct` 仍受原 5° 限制。
-- 更大的切换只允许从已经到位的已知 Home 发起。预览显示当前关节、目标关节、J7 转角和独立时限。确认现场已经核验全程净空、线缆、空载夹爪和关节轨迹后输入 `wrist`。程序保持前六个关节目标不变，仅改变 J7，确认后重新采样。未识别的起点、非 Home 位置或超出关节范围都会拒绝大角度切换。
-- 转腕使用单独的低速关节规划，保留 Home 角速度上限 0.016 rad/s。90° 转腕可能持续数分钟。阶段超时为 15 秒加上转角弧度除以 0.006，连续 3 秒没有足够进展即中止。直接复位和策略运动时限不变。
+- 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立的 `--execute-direct` 保持禁用。
+- 超过 5° 时，允许从任意偏航角起转。实测与指令位置均须在 Home XYZ 的 3 mm 内，二者相对指令偏航对应的竖直姿态偏差均须在 0.005 rad 内。预览显示当前关节、目标关节、J7 转角和独立时限。确认现场已经核验全程净空、线缆、空载夹爪和关节轨迹后输入 `wrist`。程序保持前六个关节目标不变，仅改变 J7，确认后重新采样。只规划最短转角，超出关节范围时拒绝运动。读回 SDK 绝对目标与预览不一致时中止。J1–J6 的位置及速度、J7 跟踪和姿态继续受监督。异常时不提交替代关节轨迹。
+- 转腕使用单独的低速关节规划，保留 Home 角速度上限 0.016 rad/s。90° 转腕可能持续数分钟。阶段超时为 15 秒加上转角弧度除以 0.006，连续 3 秒没有足够进展即中止。策略运动时限不变。
 - 准备阶段 ROS 控制器尚未运行，`lab TASK stop` 尚不可用。可在启动终端按 Ctrl+C 请求受控停止，紧急情况遵循现场急停流程。启动脚本无法验证外部障碍物或线缆，首次实机验证前不要确认运动。
 
 ## Button 摆放与启动检查

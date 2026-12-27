@@ -101,7 +101,7 @@ def main(role, argv):
         readonly.add_argument("--preview-only", action="store_true", help="只读预览，默认使用内置限位")
         parser.add_argument("--episode", type=Path)
         parser.add_argument("--limits", type=Path)
-        parser.add_argument("--start", action="store_true", help="启动已有 ROS 控制器，不授权")
+        parser.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，不授权策略")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
     checkpoint = getattr(args, "checkpoint", None)
@@ -177,6 +177,15 @@ def main(role, argv):
                 from panda_deployment.controller import load_lab_controller
                 load_lab_controller(args.task, None)
                 options = [f"lab_task:={args.task}"]
+            if args.task == "reach" or args.task in DYNAMIC_TASKS:
+                for command in (
+                    ["scripts/panda_gripper_init.py", "--prepare-task", args.task],
+                    ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller",
+                     "--confirm-fci-and-collision-settings"],
+                ):
+                    result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
+                    if result:
+                        return result
             return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
                                     "ros_mode:=action-task", *options, f"policy_hz:={CONTROL['control_freq']}",
                                     "confirm_fci_and_collision_settings:=true"], cwd=ROOT)

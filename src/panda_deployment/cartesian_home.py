@@ -4,7 +4,8 @@ import math
 import time
 from dataclasses import dataclass, replace
 
-from .lab_tasks import start_xyzw
+from .lab_tasks import TASKS, start_xyzw
+from .task_wrist import WristTransfer
 from .control_protocol import finite_vector
 from .franky_motion import (
     LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, commanded_pose,
@@ -54,7 +55,10 @@ def factors(limits):
 
 
 def home_orientation(limits):
-    return start_xyzw("button") if limits.configuration_path == "builtin://lab-v3/button" else XYZW
+    for task in TASKS:
+        if limits.configuration_path == f"builtin://lab-v3/{task}":
+            return start_xyzw(task)
+    return XYZW
 
 
 def home_motion(sdk, limits):
@@ -80,7 +84,7 @@ def check_pose(sample, raw, limits, pose_limits: HomePoseLimits):
     return command, orientation
 
 
-def run_home(sdk, robot, limits, route, emit, *, warnings=None):
+def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=None, monitor=None):
     if not limits.contains(HOME) or route.home_tolerance_m > limits.tracking_error_limit_m:
         raise ValueError("Home must fit inside the workspace and tracking limit")
     raw = None
@@ -93,6 +97,8 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
     reader = FrankyReadOnlyBackend(read)
 
     def snapshot(previous=None, active=False):
+        if monitor is not None:
+            monitor()
         sample = reader.read_state()
         check_sample_timing(sample, previous, limits)
         check_motion_safety(sample, raw, limits, active=active)
@@ -133,11 +139,28 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
     if route.at_home(start, cmd, quat, expected_xyzw=target):
         emit("already_home")
         return
-    before, current, rotation = await_rest(start)
+    wrist = None
+    if startup_confirm is not None:
+        if monitor is None:
+            raise RuntimeError("task startup requires gripper monitoring")
+        if max(orientation_error(q, target) for q in (start.ee_quaternion_base_xyzw, quat)) > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
+            wrist = WristTransfer.plan(start, raw, cmd, quat, target, route)
+            motion = wrist.motion(sdk)
+            emit("wrist_preview", start_q_rad=wrist.start, target_q_rad=wrist.end,
+                 delta_j7_deg=math.degrees(wrist.end[6] - wrist.start[6]), timeout_s=wrist.timeout)
+        if not startup_confirm("wrist" if wrist else "home"):
+            raise RuntimeError("task Home cancelled")
+        rest.clear()
+    before, current, rotation = await_rest(start if startup_confirm is None else None)
     # Direct local return must not initiate a large wrist reorientation.
     start_angle = max(orientation_error(q, target) for q in (before.ee_quaternion_base_xyzw, rotation))
     # Allow roundoff from matrix-to-quaternion conversion at exactly 5 degrees.
-    if start_angle > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
+    if wrist:
+        if WristTransfer.plan(before, raw, current, rotation, target, route).source_xyzw != wrist.source_xyzw:
+            raise RuntimeError("wrist source changed")
+        if max(abs(x-y) for x,y in zip(raw.q_d, wrist.start)) > 1e-5:
+            raise RuntimeError("joint command changed during confirmation")
+    elif start_angle > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12:
         raise RuntimeError(f"direct Cartesian Home requires start orientation within "
                            f"{DIRECT_HOME_START_LIMIT_DEG} degrees of Home")
     # Home acceptance must not relax the stationary pre-submission checks.
@@ -155,7 +178,11 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
         emit("already_home")
         return
 
-    deadline = time.monotonic() + limits.timeout
+    if monitor is not None:
+        monitor()
+    deadline = time.monotonic() + (wrist.timeout if wrist else limits.timeout)
+    progress_time = time.monotonic()
+    progress = 0.
     previous, joined, settled = before, False, 0
     try:
         robot.move(motion, asynchronous=True)
@@ -163,6 +190,13 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
             time.sleep(POLL_S)
             sample, command, orientation = snapshot(previous, active=True)
             previous = sample
+            if wrist:
+                wrist.check(sample, raw, command, orientation, route)
+                moved = abs(sample.joint_positions_rad[6] - wrist.start[6])
+                if moved > progress + .001:
+                    progress, progress_time = moved, time.monotonic()
+                elif time.monotonic() - progress_time > 3:
+                    raise RuntimeError("task wrist transfer stalled")
             if time.monotonic() >= deadline:
                 raise RuntimeError("Cartesian Home timeout")
             if not joined:
@@ -172,6 +206,10 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
                     or not planner_at_rest(raw, sample)):
                 settled = 0
                 continue
+            if wrist:
+                wrist.check(sample, raw, command, orientation, route, resting=True)
+                if max(abs(x-y) for x,y in zip(raw.q_d, wrist.end)) > route.home_tolerance_rad:
+                    raise RuntimeError("wrist endpoint mismatch")
             if not route.at_home(sample, command, orientation, expected_xyzw=target):
                 raise RuntimeError(
                     "Cartesian Home endpoint mismatch: "
@@ -182,7 +220,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None):
             settled += 1
     except BaseException as exc:
         try:
-            confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=False)
+            confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=wrist is not None)
         except BaseException as stop_error:
             raise RuntimeError(f"STOP UNCONFIRMED: follow site stop procedure ({stop_error}); "
                                f"original error: {exc!r}") from stop_error

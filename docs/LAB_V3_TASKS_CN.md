@@ -22,13 +22,23 @@
 2. 4090 运行 `./scripts/lab button policy`，核对本轮 setup.png，等待 BUTTON READY。录像可前置 `PANDA_VIDEO=overlay` 或 `PANDA_VIDEO=raw`。
 3. Opti 另一终端运行 `./scripts/lab button run`，启动一个最多 200 步的回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
 
-统一入口 `./scripts/lab TASK controller --confirm-fci-and-collision-settings` 先核对内置参数，再检查夹爪。单独只读查看用 `./scripts/lab TASK gripper`。
+统一入口 `./scripts/lab TASK controller --confirm-fci-and-collision-settings` 依次检查内置参数、夹爪端点和任务 Home。只有准备成功才启动 ROS 控制器。单独只读查看用 `./scripts/lab TASK gripper`。
 
-- Reach 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Button、Window Close 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
+- Reach 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Button、Window 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
 - 连续三帧已到位时直接继续，不发指令。处于另一端点或刚激活张开但缺少指令回显时，核对空载、净空、独占控制和所示参数，按提示输入 `open` 或 `close`。若从复位状态开始，同一次确认还包含激活的全行程开合。确认后重新读取反馈，到位后才启动控制器。
 - 反馈过期、接触、正在运动、未知中间位置、其他发布者占用或取消确认都会中止启动。不要自动释放可能夹持的物体。每轮 run 再检查起始端点。若需重新准备，先确认停稳并退出旧控制器，再运行 controller 命令。
 
 每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
+
+## 控制器启动时的任务 Home
+
+所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Button +90°、Hammer −45°、Reach / Push Cuboid / Window 0°，以当前部署任务定义为准。Window 沿用默认姿态，尚未根据新训练模型重新标定。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
+
+- 实测及指令均在目标 3 mm 和 0.005 rad 内时跳过运动。任务接纳时仍会复查。
+- 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立的 `--execute-direct` 仍受原 5° 限制。
+- 更大的切换只允许从已经到位的已知 Home 发起。预览显示当前关节、目标关节、J7 转角和独立时限。确认现场已经核验全程净空、线缆、空载夹爪和关节轨迹后输入 `wrist`。程序保持前六个关节目标不变，仅改变 J7，确认后重新采样。未识别的起点、非 Home 位置或超出关节范围都会拒绝大角度切换。
+- 转腕使用单独的低速关节规划，保留 Home 角速度上限 0.016 rad/s。90° 转腕可能持续数分钟。阶段超时为 15 秒加上转角弧度除以 0.006，连续 3 秒没有足够进展即中止。直接复位和策略运动时限不变。
+- 准备阶段 ROS 控制器尚未运行，`lab TASK stop` 尚不可用。可在启动终端按 Ctrl+C 请求受控停止，紧急情况遵循现场急停流程。启动脚本无法验证外部障碍物或线缆，首次实机验证前不要确认运动。
 
 ## Button 摆放与启动检查
 
@@ -38,7 +48,7 @@ Button Jaw90 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm �
 
 **两台主机必须同时更新并重启相应进程。** Button 的策略标识增加 `-jaw90`，旧版与新版不能混用。部署采用实机 MA Home 时两指连线沿 Base X 的现场描述，选取绕 Base Z 正转 90° 的解。仿真初始安装有 45° 偏角，权重内 EE 的 +45° 仅用于校验仿真模型。两者的开合轴均沿 Base Y。TCP 偏移仍由开度决定，沿 EE 的 Z 轴，动作坐标转换不变。
 
-在 Opti 用 `./scripts/panda_reset --cartesian-home --task button` 离线核对目标，EE XYZ 为 (435, −38, 149) mm，XYZW 为 (0, 0, 0.707107, 0.707107)。该复位只允许从目标姿态附近 5° 内返回。控制器启动只准备夹爪开度，任务接纳时检查实测及指令姿态。默认 Home 到 Button 的首次转腕需要现场另行验证路线、线缆和工装净空，控制器不会自动完成。不得从仿真成绩推断实机接触安全性。
+在 Opti 用 `./scripts/panda_reset --cartesian-home --task button` 离线核对目标，EE XYZ 为 (435, −38, 149) mm，XYZW 为 (0, 0, 0.707107, 0.707107)。该复位只允许从目标姿态附近 5° 内返回。启动时的专用转腕流程见上文。不得从仿真成绩推断实机接触安全性。
 
 按钮释放后，将按钮帽中心放在 Base X 610 mm、Y −38 mm 附近，边缘与基座坐标轴对齐。训练范围为 X 590 至 630 mm、Y −158 至 82 mm、偏航 ±8°。稳定采样后，终端和 setup.json 的 placement 给出实际位置、校正后的偏航角、回到训练中心的有符号偏移量及目标在 TCP 范围内的各轴余量。
 
@@ -254,7 +264,7 @@ SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#
 
 本节的动态夹爪要求适用于 **push_cuboid、button、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 和 Window Close 保持 MA Home 的 EE 姿态。Button 使用上文的专用 Home。Hammer 启动时自动采集钉盘零位，仍需下述手腕对齐。
 
-**Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器不会自动转腕，普通 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
+**Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器启动时按上文流程准备转腕。未指定任务时 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
 
 **旧配置迁移** 两台机器同步更新。四项任务的协议标识增加 `-sim` 后缀，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 

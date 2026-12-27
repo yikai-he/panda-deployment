@@ -150,7 +150,8 @@ class FrankyReadOnlyBackend:
             )
         except Exception as exc:
             self._previous = None
-            raise FrankyStateReadError("could not read Franka state") from exc
+            detail = f": {exc}" if isinstance(exc, ValueError) and str(exc).startswith("O_T_EE ") else ""
+            raise FrankyStateReadError("could not read Franka state" + detail) from exc
 
     def _estimate(self, pose, robot_time):
         previous = self._previous

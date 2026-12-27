@@ -461,7 +461,7 @@ def check_sample_timing(sample, previous, limits):
         raise RuntimeError(f"Cartesian velocity estimate unavailable: {sample.velocity_unavailable_reason}")
 
 
-def check_robot_interlocks(sample, raw, limits, *, active=False):
+def check_robot_interlocks(sample, raw, limits, *, active=False, joint=False):
     if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
         raise RuntimeError("robot mode or errors prevent this motion "
                            f"(mode={sample.robot_mode}, errors={sample.current_errors})")
@@ -473,14 +473,14 @@ def check_robot_interlocks(sample, raw, limits, *, active=False):
         raise RuntimeError("actual EE is outside the approved workspace")
     if limits.tcp_workspace is not None:
         limits.check_tcp(sample.ee_position_base_m, sample.ee_quaternion_base_xyzw, "actual")
-        command, orientation = commanded_pose(raw)
+        command, orientation = reference_pose(raw, joint=joint)
         if not limits.contains(command):
             raise RuntimeError("commanded EE is outside the approved workspace")
         limits.check_tcp(command, orientation, "commanded")
 
 
-def check_motion_safety(sample, raw, limits, *, active=False):
-    check_robot_interlocks(sample, raw, limits, active=active)
+def check_motion_safety(sample, raw, limits, *, active=False, joint=False):
+    check_robot_interlocks(sample, raw, limits, active=active, joint=joint)
     speed = sample.estimated_cartesian_velocity_base
     if speed is not None:
         linear_speed = math.hypot(*speed.linear_m_s)
@@ -531,14 +531,20 @@ def check_motion_envelope(sample, start, target, limits, *, stream):
 
 
 def commanded_pose(raw):
+    return reference_pose(raw, joint=False)
+
+
+def reference_pose(raw, *, joint):
+    """Select by control mode, never by trying alternatives after invalid data."""
+    field = "O_T_EE_d" if joint else "O_T_EE_c"
     import numpy as np
     from panda_deployment.perception.transforms import rotation_xyzw, validate_transform
 
-    commanded = finite_vector(getattr(raw, "O_T_EE_c", None), 16, "O_T_EE_c")
+    commanded = finite_vector(getattr(raw, field, None), 16, field)
     try:
         pose = validate_transform(np.asarray(commanded).reshape((4, 4), order="F"))
     except ValueError as exc:
-        raise ValueError(f"O_T_EE_c bottom row={commanded[3::4]}: {exc}") from exc
+        raise ValueError(f"{field} bottom row={commanded[3::4]}: {exc}") from exc
     orientation = tuple(rotation_xyzw(pose[:3, :3]).tolist())
     return tuple(pose[:3, 3].tolist()), orientation
 
@@ -662,7 +668,7 @@ def landing_tolerance_m(distance):
     return max(0.001, 0.05 * distance)
 
 
-def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint):
+def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint, verify_joint=None):
     # A rejected submission or a failed poll may already have joined the worker.
     # Do not start a fresh stop trajectory on an idle robot.
     if not joined:
@@ -683,6 +689,8 @@ def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint):
                 raise RuntimeError("SDK thread did not exit")
             if error:
                 emit("stop_sdk_error", error=str(error))
+                if joint:
+                    raise RuntimeError("joint stop SDK error") from error
     deadline = time.monotonic() + STOP_WAIT_S
     last = None
     count = 0
@@ -691,6 +699,10 @@ def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint):
         sample = reader.read_state()
         check_sample_timing(sample, last, limits)
         last = sample
+        if joint:
+            if verify_joint is None:
+                raise RuntimeError("joint stop verifier missing")
+            verify_joint(sample)
         if sample.robot_mode == "Idle" and not stationary_issue(sample.joint_velocities_rad_s):
             count += 1
             if count == 2 and time.monotonic() < deadline:

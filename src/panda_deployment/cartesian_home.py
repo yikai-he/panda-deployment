@@ -8,7 +8,7 @@ from .lab_tasks import TASKS, start_xyzw
 from .task_wrist import WristTransfer
 from .control_protocol import finite_vector
 from .franky_motion import (
-    LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, commanded_pose,
+    LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, reference_pose,
     confirm_home_stop, orientation_error, planner_at_rest, stationary_issue,
 )
 from .franky_readonly import FrankyReadOnlyBackend
@@ -67,11 +67,11 @@ def home_motion(sdk, limits):
         relative_dynamics_factor=sdk.RelativeDynamicsFactor(*factors(limits)), return_when_finished=True)
 
 
-def check_pose(sample, raw, limits, pose_limits: HomePoseLimits):
+def check_pose(sample, raw, limits, pose_limits: HomePoseLimits, *, joint=False):
     frame = finite_vector(raw.F_T_EE, 16, "F_T_EE")
     if any(abs(a - b) > 1e-5 for a, b in zip(frame, MA_F_T_EE)):
         raise RuntimeError("F_T_EE differs from old MA tool frame")
-    command, orientation = commanded_pose(raw)
+    command, orientation = reference_pose(raw, joint=joint)
     if not limits.contains(command):
         raise RuntimeError("commanded EE outside Cartesian Home workspace")
     if math.dist(sample.ee_position_base_m, command) > limits.tracking_error_limit_m:
@@ -96,15 +96,17 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
 
     reader = FrankyReadOnlyBackend(read)
 
-    def snapshot(previous=None, active=False):
+    def snapshot(previous=None, active=False, transfer=None):
         if monitor is not None:
             monitor()
         sample = reader.read_state()
         check_sample_timing(sample, previous, limits)
-        check_motion_safety(sample, raw, limits, active=active)
+        if transfer is not None:
+            transfer.check_axes(sample, raw, route)
+        check_motion_safety(sample, raw, limits, active=active, joint=transfer is not None)
         if warnings is not None:
             warnings.speed(sample, limits.measured_ee_speed_warning_m_s)
-        command, orientation = check_pose(sample, raw, limits, route)
+        command, orientation = check_pose(sample, raw, limits, route, joint=transfer is not None)
         if not active and not planner_at_rest(raw, sample):
             raise RuntimeError("Cartesian planner is not at rest")
         return sample, command, orientation
@@ -188,7 +190,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
         robot.move(motion, asynchronous=True)
         while settled < 2:
             time.sleep(POLL_S)
-            sample, command, orientation = snapshot(previous, active=True)
+            sample, command, orientation = snapshot(previous, active=True, transfer=wrist)
             previous = sample
             if wrist:
                 wrist.check(sample, raw, command, orientation, route)
@@ -207,6 +209,11 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
                 settled = 0
                 continue
             if wrist:
+                # A completed joint trajectory must hand off a valid Cartesian reference.
+                c, r = check_pose(sample, raw, limits, route)
+                limits.check_tcp(c, r, "handoff")
+                if not route.at_home(sample, c, r, expected_xyzw=target):
+                    raise RuntimeError("Cartesian handoff disagrees with wrist endpoint")
                 wrist.check(sample, raw, command, orientation, route, resting=True)
                 if max(abs(x-y) for x,y in zip(raw.q_d, wrist.end)) > route.home_tolerance_rad:
                     raise RuntimeError("wrist endpoint mismatch")
@@ -220,7 +227,13 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             settled += 1
     except BaseException as exc:
         try:
-            confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=wrist is not None)
+            def verify_joint(sample):
+                check_motion_safety(sample, raw, limits, active=True, joint=True)
+                pos, ori = check_pose(sample, raw, limits, route, joint=True)
+                wrist.check(sample, raw, pos, ori, route, resting=True)
+
+            confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=wrist is not None,
+                              verify_joint=verify_joint if wrist else None)
         except BaseException as stop_error:
             raise RuntimeError(f"STOP UNCONFIRMED: follow site stop procedure ({stop_error}); "
                                f"original error: {exc!r}") from stop_error

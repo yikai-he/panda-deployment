@@ -33,6 +33,7 @@ def test_no_joint_stop_trajectory():
 def wrist_frame(i, yaw, j7=.699, dx=0):
     q = [-.07, .003, -.017, -2.61, 0., 2.61, j7-yaw]
     r = frame(i, yaw, dx, q=q, q_d=q[:], dq_d=[0.]*7)
+    r.O_T_EE_d = r.O_T_EE.copy()
     r.time.to_msec = lambda: 70*i
     return r
 
@@ -115,7 +116,7 @@ def test_guard_latches_feedback_loss(monkeypatch):
     sub.unregister.assert_called_once()
 
 
-@pytest.mark.parametrize("field", ["O_T_EE_c", "O_T_EE"])
+@pytest.mark.parametrize("field", ["O_T_EE_d", "O_T_EE"])
 def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
     from panda_deployment.franky_readonly import FrankyStateReadError
     # Only the test double can pass the quarantined wrist constructor.
@@ -124,11 +125,10 @@ def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
     rows = [wrist_frame(i, 0.) for i in range(9)]
     setattr(rows[6], field, [0.] * 16)
     rig.robot.poll_motion.side_effect = [True, True, False]
-    error = ValueError if field == "O_T_EE_c" else FrankyStateReadError
+    error = ValueError if field == "O_T_EE_d" else FrankyStateReadError
     with pytest.raises(error) as caught:
         run(rig, "button", rows, lambda _: True)
-    reason = caught.value if field == "O_T_EE_c" else caught.value.__cause__
-    assert f"{field} bottom row=" in str(reason)
+    assert f"{field} bottom row=" in str(caught.value)
     rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
     rig.sdk.JointPositionStopMotion.assert_not_called()
     rig.robot.stop.assert_called_once()
@@ -154,11 +154,120 @@ def test_unconfirmed_joint_stop_preserves_original_error(rig, monkeypatch):
     sentinel = object()
     monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
     rows = [wrist_frame(i, 0.) for i in range(7)]
-    rows[6].O_T_EE_c = [0.] * 16
+    rows[6].O_T_EE_d = [0.] * 16
     rig.robot.poll_motion.side_effect = [True, True, False]
     rig.robot.join_motion.return_value = False
-    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED.*O_T_EE_c"):
+    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED.*O_T_EE_d"):
         run(rig, "button", rows, lambda _: True)
     rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
     rig.sdk.JointPositionStopMotion.assert_not_called()
+    assert "stop_confirmed" not in rig.events
+
+
+def mock_wrist_move(rig, monkeypatch, rows, task="button", polls=None):
+    sentinel = object()
+    monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
+    rig.robot.poll_motion.side_effect = polls or [True, True, False]
+    try:
+        run(rig, task, rows, lambda _: True)
+    finally:
+        rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
+        rig.sdk.JointPositionStopMotion.assert_not_called()
+        rig.sdk.CartesianPoseStopMotion.assert_not_called()
+
+
+@pytest.mark.parametrize("joint", range(6))
+@pytest.mark.parametrize("field", ["dq", "dq_d", "q", "q_d"])
+def test_isolated_axis_violation(rig, monkeypatch, field, joint):
+    rows = [wrist_frame(i, 0.) for i in range(9)]
+    getattr(rows[6], field)[joint] += .006
+    with pytest.raises(RuntimeError, match=f"J{joint+1} "):
+        mock_wrist_move(rig, monkeypatch, rows)
+    rig.robot.stop.assert_called_once()
+    assert "stop_confirmed" in rig.events
+
+
+@pytest.mark.parametrize("fault", ["drift", "reflex", "collision", "contact", "sdk", "error", "repeated"])
+def test_invalid_stop_feedback(rig, monkeypatch, fault):
+    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows[6].O_T_EE_d = [0.] * 16
+    if fault == "drift":
+        rows[8].q[5] -= .1
+    elif fault == "reflex":
+        rows[8].robot_mode.name = "Reflex"
+    elif fault == "collision":
+        rows[8].cartesian_collision[2] = 2
+    elif fault == "contact":
+        rows[8].joint_contact[0] = 1
+    elif fault == "sdk":
+        rig.robot.stop.side_effect = RuntimeError("stop failed")
+    elif fault == "error":
+        rows[8].current_errors = ["cartesian_reflex"]
+    else:
+        rows[8].time = rows[7].time
+    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED.*O_T_EE_d"):
+        mock_wrist_move(rig, monkeypatch, rows)
+    assert "stop_confirmed" not in rig.events
+
+
+@pytest.mark.parametrize("source", ["reach", *DYNAMIC_TASKS])
+@pytest.mark.parametrize("target", ["reach", *DYNAMIC_TASKS])
+def test_task_pairs_offline(source, target):
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    yaw = 2 * math.atan2(*start_xyzw(source)[2:])
+    raw = wrist_frame(0, yaw)
+    sample = FrankyReadOnlyBackend(lambda: raw).read_state()
+    dest = start_xyzw(target)
+    if start_xyzw(source) == dest:
+        assert home.LAB_TASK_START.at_home(sample, home.HOME, dest, expected_xyzw=dest)
+        return
+    plan = home.WristTransfer.plan(sample, raw, home.HOME, start_xyzw(source), dest, home.LAB_TASK_START)
+    assert plan.end[:6] == plan.start[:6]
+    assert plan.end[6] == pytest.approx(.699 - 2*math.atan2(*dest[2:]))
+    with pytest.raises(RuntimeError, match="quarantined"):
+        plan.motion(Mock())
+
+
+@pytest.mark.parametrize("source,target", [("reach","button"), ("button","hammer"), ("hammer","reach")])
+def test_full_synthetic_handoff(rig, monkeypatch, source, target):
+    start = 2 * math.atan2(*start_xyzw(source)[2:])
+    end = 2 * math.atan2(*start_xyzw(target)[2:])
+    n = math.ceil(abs(end-start)*math.pi / (2*.014*.07))
+    def rows():
+        for i in range(6):
+            yield wrist_frame(i, start)
+        for i in range(1, n+1):
+            u = math.pi*i/n
+            r = wrist_frame(5+i, start+(end-start)*(1-math.cos(u))/2)
+            r.robot_mode.name = "Move"
+            r.dq[6] = r.dq_d[6] = -(end-start)*math.sin(u)*math.pi/(2*n*.07)
+            r.O_T_EE_c = [0.]*16  # unused only during the simulated joint phase
+            yield r
+        for i in range(2):
+            yield wrist_frame(6+n+i, end)
+    mock_wrist_move(rig, monkeypatch, rows(), target, [True,True]+[False]*(n-1)+[True])
+    assert rig.events[-1] == "completed"
+    rig.robot.stop.assert_not_called()
+
+
+def test_cartesian_handoff_requires_valid_command(rig, monkeypatch):
+    rows = [wrist_frame(i, 0.) for i in range(10)]
+    rows[7].O_T_EE_c = [0.]*16
+    with pytest.raises(ValueError, match="O_T_EE_c"):
+        mock_wrist_move(rig, monkeypatch, rows, polls=[True,True,True])
+    assert "completed" not in rig.events
+    rig.robot.stop.assert_not_called()  # worker already joined
+
+
+def test_incident_joint_positions_rejected_even_with_zero_rates(rig, monkeypatch):
+    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows[6].q = [-.000047995, -.024515256, .000043619, -1.141375824,
+                 -.002531663, .606956721, .000484794]
+    rows[6].q_d = [-.000090434, -.025795760, .000054476, -1.139460763,
+                   -.001917892, .606630526, .000447255]
+    rows[7].robot_mode.name = "Reflex"
+    rows[7].cartesian_collision[2] = 2
+    with pytest.raises(RuntimeError, match="STOP UNCONFIRMED.*J1"):
+        mock_wrist_move(rig, monkeypatch, rows)
+    rig.robot.stop.assert_called_once()
     assert "stop_confirmed" not in rig.events

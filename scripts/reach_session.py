@@ -15,7 +15,7 @@ from scripts import ros_state_reader as reader
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC
 from panda_deployment.experiment_log import log_execution, print_summary
 from panda_deployment.robot_state import STATE_FILE
-from panda_deployment.lab_tasks import CONTROL, DYNAMIC_TASKS, LAB_POLICY_IDS, session_grip
+from panda_deployment.lab_tasks import CONTROL, HOME_TASKS, LAB_POLICY_IDS, session_grip
 
 
 def ready_topic(task):
@@ -218,7 +218,7 @@ if __name__ == "__main__":
     from std_msgs.msg import String
     mode, *tasks = sys.argv[1:]
     task = tasks[0] if tasks else "reach"
-    if len(tasks) > 1 or task not in ("reach", *DYNAMIC_TASKS):
+    if len(tasks) > 1 or task not in HOME_TASKS:
         raise SystemExit("Unknown expert task")
     rospy.init_node(task + "_" + mode, anonymous=True, disable_rostime=True, disable_signals=True)
     try:

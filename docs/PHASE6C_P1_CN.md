@@ -52,4 +52,4 @@ python3 -B "$D/joint_sweep.py" "$T/probe" "$TASK_LIMITS" > "$T/p1.csv"
 python3 -B "$D/stop_trace.py" "$EPISODE_JSON" "$TRACE_JSONL"
 ```
 
-静态库与同版本源码复编结果逐字节一致，原 133 行数据保持一致。[新增测试](../tests/test_phase6c_p1.py)使用模拟控制器和合成轨迹，不构成现场验收。
+静态库与同版本源码复编结果逐字节一致，原 133 行数据保持一致。[新增测试](../tests/test_stop_feedback.py)使用模拟控制器和合成轨迹，不构成现场验收。

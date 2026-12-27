@@ -7,6 +7,7 @@ usage() {
     echo 'TASK: reach | push_cuboid | button | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
     echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings | run --reviewed-home'
+    echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy | review (window_close only, metaworld)'
 }
 case "$1" in
@@ -18,40 +19,33 @@ esac
 if [[ $# == 1 && $1 == stop ]]; then
     exec /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --stop
 fi
-if [[ $# == 2 && $1 == controller && $2 == --state-only ]]; then
-    exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
-        --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS first}"
-fi
+source scripts/lab_startup_common.sh
 mode=$1
-if [[ $mode == controller || $mode == run ]] &&
-   [[ "$*" != "controller --reviewed-home --confirm-fci-and-collision-settings" && "$*" != "run --reviewed-home" ]]; then
-    echo "Motion quarantined after unexpected joint motion. Do not retry." >&2
-    exit 2
-fi
-if [[ $mode == controller || $mode == run || $mode == gripper ]]; then
-    if [[ -f configs/local/opti.env ]]; then
-        source configs/local/opti.env
-    fi
-    export ROS_MASTER_URI="${ROS_MASTER_URI:?Set ROS_MASTER_URI on Opti}"
-    export ROS_IP="${ROS_IP:?Set ROS_IP on Opti}"
-    source /opt/ros/noetic/setup.bash
-    unset ROS_HOSTNAME ROS_IPV6
-fi
 case "$*" in
-  'controller --reviewed-home --confirm-fci-and-collision-settings'|gripper)
-    source "$HOME/yxt/catkin_ws/devel/setup.bash"
-    export ROS_PACKAGE_PATH="$PROJECT:$ROS_PACKAGE_PATH"
-    if [[ $mode == gripper ]]; then
-        exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task"
-    fi
-    : "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti first}"
-    export PANDA_ROBOT_ADDRESS
-    exec ./scripts/panda_controller --task "$task" --start --reviewed-home --confirm-fci-and-collision-settings ;;
+  'controller --state-only')
+    [[ $# == 2 ]] || exit 2
+    load_opti_config
+    exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
+        --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS in configs/local/opti.env}" ;;
+  'controller --reviewed-home --confirm-fci-and-collision-settings')
+    [[ $# == 3 ]] || exit 2
+    load_opti_ros hardware
+    export PANDA_ROBOT_ADDRESS="${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti}"
+    exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start --reviewed-home --confirm-fci-and-collision-settings ;;
+  gripper)
+    load_opti_ros hardware
+    exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task" ;;
+  'run --reviewed-home')
+    [[ $# == 2 ]] || exit 2
+    load_opti_ros session
+    exec /usr/bin/python3 -B scripts/reach_session.py run "$task" ;;
+  controller*|run*)
+    echo "Motion quarantined outside reviewed Lab startup." >&2
+    exit 2 ;;
   check)
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;
   policy|review)
     [[ $mode == policy || $task == window_close ]] || exit 2
-    source scripts/lab_startup_common.sh
     load_lab_config
     [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
     prepare_state_directory create
@@ -62,8 +56,6 @@ case "$*" in
       setup_file=$1; task=$2; mode=$3; set --; source "$setup_file"
       exec /usr/bin/python3 -B scripts/reach_session.py "$mode" "$task"
     ' lab "$ROS_SETUP" "$task" "$mode" ;;
-  'run --reviewed-home')
-    exec /usr/bin/python3 -B scripts/reach_session.py run "$task" ;;
   --help|-h) usage ;;
   *) usage >&2; exit 2 ;;
 esac

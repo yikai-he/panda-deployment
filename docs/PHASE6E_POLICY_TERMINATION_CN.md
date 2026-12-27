@@ -4,7 +4,7 @@
 
 ## 1. 末步时序
 
-[离线调度](../offline_experiments/phase6e/episode.py) 使用现有 TaskProgress，末次接纳后等待一个 125 ms 周期。测试调用实际 Action Adapter、Controller.submit、supervise 和 stop，设备、时钟、夹爪回调及动作输入由[测试](../tests/test_phase6e.py)提供。未启动 ROS 主循环。
+[离线调度](../offline_experiments/phase6e/episode.py) 使用现有 TaskProgress，末次接纳后等待一个 125 ms 周期。测试调用实际 Action Adapter、Controller.submit、supervise 和 stop，设备、时钟、夹爪回调及动作输入由[测试](../tests/test_policy_finalization.py)提供。未启动 ROS 主循环。
 
 1. 由最新测量 TCP 加上每轴 20 mm 乘动作生成目标，最后一次仍用流式提交。保留相同目标去重，每个接纳动作计一步。步数耗尽后禁止继续提交。
 2. 每次轮询先读状态并执行监督。故障优先于人工停止，人工停止优先于周期结束。末步不能延长整段运动的截止时间。
@@ -58,7 +58,7 @@ T=$(mktemp -d)
 g++ -std=c++17 -O2 -I"$R/include" "$D/window.cpp" "$R/libruckig.a" -o "$T/window"
 "$T/window" > "$T/window.csv"
 diff -u "$D/window.csv" "$T/window.csv"
-PYTHONPATH=src:. python -B -m pytest -q -p no:cacheprovider tests/test_phase6e.py tests/test_phase6d.py tests/test_controller_replay.py tests/test_reach_supervision.py tests/test_phase6c*.py
+PYTHONPATH=src:. python -B -m pytest -q -p no:cacheprovider tests/test_policy_finalization.py tests/test_reach_lifecycle.py tests/test_controller_replay.py tests/test_reach_supervision.py tests/test_phase6c*.py
 ```
 
 本次针对性回归 165 项通过，含 14 项 Phase 6E 测试和 65 条既有控制器轨迹。既有回放参数生成器触发一条 pytest 弃用警告。27 行规划结果复跑一致。

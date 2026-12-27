@@ -30,4 +30,4 @@ python3 -m pytest -q tests/test_controller_replay.py tests/test_hardware_executi
 | 6E | [末步决策与时序](test_policy_finalization.py) |
 | 6F | [硬件控制循环与授权](test_hardware_execution.py) |
 
-测试模块只从生产代码和 [helpers](helpers/) 导入公共对象。模拟设备与时钟在 [hardware.py](helpers/hardware.py)，回放和日志捕获在 [replay.py](helpers/replay.py)，输入构造在 [perception.py](helpers/perception.py)，现场限位样例在 [limits.py](helpers/limits.py)。[conftest.py](conftest.py) 注册 [Cartesian Home 夹具](helpers/cartesian.py)，关节复位使用独立的本地夹具。
+测试模块只从生产代码和 [helpers](helpers/) 导入公共对象。模拟设备与时钟在 [hardware.py](helpers/hardware.py)，回放和日志捕获在 [replay.py](helpers/replay.py)，输入构造在 [perception.py](helpers/perception.py)，现场限位样例在 [limits.py](helpers/limits.py)。[conftest.py](conftest.py) 注册 [Cartesian Home 夹具](helpers/cartesian.py)，Button 双向转腕和停车回归位于 [test_task_home.py](test_task_home.py)。

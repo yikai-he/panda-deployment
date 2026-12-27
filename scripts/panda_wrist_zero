@@ -2,22 +2,19 @@
 # Standalone open-gripper Button return. Never launches the policy or controller.
 set -eo pipefail
 cd -P -- "$(dirname "$(realpath "$0")")/.."
+PROJECT=$PWD
 home=(/usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --wrist-zero)
 case "$*" in
   ''|--dry-run|--check-sdk)
     exec "${home[@]}" "$@" ;;
   '--reviewed-home --confirm-fci-and-collision-settings')
     "${home[@]}" --check-sdk
-    if [[ -f configs/local/opti.env ]]; then source configs/local/opti.env; fi
+    source scripts/lab_startup_common.sh
+    load_opti_ros hardware
     export PANDA_ROBOT_ADDRESS="${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti}"
-    export ROS_MASTER_URI="${ROS_MASTER_URI:?Set ROS_MASTER_URI on Opti}"
-    export ROS_IP="${ROS_IP:?Set ROS_IP on Opti}"
-    source /opt/ros/noetic/setup.bash
-    unset ROS_HOSTNAME ROS_IPV6
-    source "$HOME/yxt/catkin_ws/devel/setup.bash"
-    export ROS_PACKAGE_PATH="$PWD:$ROS_PACKAGE_PATH"
     exec "${home[@]}" --prepare-controller "$@" ;;
   *)
     echo 'Usage: ./scripts/panda_wrist_zero [--dry-run | --check-sdk | --reviewed-home --confirm-fci-and-collision-settings]' >&2
+    [[ $# == 1 && ( $1 == --help || $1 == -h ) ]] && exit 0
     exit 2 ;;
 esac

@@ -1,27 +1,25 @@
-> **Opti 启动流程变更**　仅[五任务启动入口](docs/LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)支持经现场复核的运动。此前发生过非预期多关节运动。旧启动命令、独立关节复位和直接 Cartesian Home 仍被禁用。必须核对项目内修补版 SDK、停止能力、工具与负载、路径及现场授权。首次现场验证前请先做只读检查。离线测试不验证实机制动或路径净空。
-
 # Panda 实机部署 · Lab-v3
 
-[每日启动](docs/DAILY_STARTUP.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [七任务运行手册](docs/LAB_V3_TASKS_CN.md)
+[每日启动](docs/DAILY_STARTUP.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [任务手册](docs/LAB_V3_TASKS_CN.md)
 
-七任务共用 L515 RGB-D、目标分割、位姿估计、39 维观测和 8 Hz 决策。4090 运行感知与推理，OptiPlex 负责硬件监督与本地授权。SAC Expert 和从 fm-state-replay 导出的确定性 BC GeneralPolicy 共用同一入口，实验室无需安装训练项目。
+4090 负责 L515 感知和 8 Hz 策略推理，Opti 负责本地授权和实机监督。七个任务支持离线检查，其中五个提供实机入口。SAC Expert 与确定性 BC 共用 39 维观测和同一套部署工具。
 
-| 任务 | 观测对象 | 夹爪 |
-|---|---|---|
-| reach、push_cube | 方块 | 固定闭合 |
-| push_cuboid、button | 长方体或按钮帽 | 策略控制 |
-| window_open | 窗把手标记 | 固定闭合 |
-| window_close | 窗把手标记 | 策略控制 |
-| hammer | 整锤用 FoundationPose，钉盘用分割和对齐深度 | 策略控制，按实测开度计算 TCP |
+| 任务 | 主要观测 | 起始夹爪 | 实机入口 |
+|---|---|---|---|
+| reach | 方块 | 闭合 | 支持 |
+| push_cuboid、button | 长方体或按钮帽 | 张开 | 支持 |
+| window_close | 窗把手标记 | 张开 | 支持 |
+| hammer | 整锤与钉盘 | 张开 | 支持 |
+| push_cube、window_open | 方块或窗把手标记 | 闭合 | 仅离线 |
 
-**版本迁移** 以 ManiSkill 默认仿真为准。四个动态任务需要实测开度标定表和独立夹爪限位。Hammer 还要求已对齐的腕部起始姿态。请同步更新两台机器并核对[动态夹爪要求](docs/LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
+**更新前先停稳并退出旧进程。** Button 初始化和独立回零固定使用 0.05，旧环境变量已移除。其他任务的转腕因子仍为 0.003。两端核对同一提交。此前发生过非预期多关节运动，实机仅使用[经过复核的启动流程](docs/LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)及项目修补版 SDK。现场确认、负载、净空与急停检查仍须逐次执行。
 
 ## 随 Git 同步的五个 SAC Expert
 
 两台机器在停机后同步同一提交。4090 激活推理环境，在部署仓库根目录执行以下离线检查。无需连接硬件。
 
 ```bash
-git pull --ff-only origin main
+git pull --ff-only
 conda activate metaworld
 for task in reach push_cuboid window_close button hammer; do
   ./scripts/panda_policy --task "$task" || break
@@ -42,7 +40,7 @@ python3 scripts/check_lab_yolo.py
 python3 scripts/lab_setup.py check --skip-policy
 ```
 
-正常评估运行 **200 个控制器接纳的动作**。成功只更新统计，硬件安全停止、故障和授权上限独立生效。分析时同时核对 [评估完整性](docs/LAB_V3_TASKS_CN.md#七任务固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
+正常评估运行 **200 个控制器接纳的动作**。成功只更新统计，硬件安全停止、故障和授权上限独立生效。分析时同时核对 [评估完整性](docs/LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
 
 正式评估先进行[授权前初始化](docs/LAB_V3_TASKS_CN.md#授权前初始化)，稳定后冻结目标并保存现场图。加 `--visualize` 可[实时查看目标与误差](docs/LAB_V3_TASKS_CN.md#实时目标显示)。核对通过后再启动发送端和授权。评估自动写入[实验日志](docs/LAB_V3_TASKS_CN.md#实验日志)。同一父目录下的 `summary.csv` 按回合汇总感知计分和控制器回执。
 

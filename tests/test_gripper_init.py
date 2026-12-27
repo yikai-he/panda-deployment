@@ -9,7 +9,7 @@ from scripts import panda_gripper_init as init
 def driver(monkeypatch, states, owner=False):
     ros = Mock()
     ros.resolve_name.side_effect = lambda name: name
-    graph = [(init.hc.ROBOTIQ_OUTPUT, ["/other"])] if owner else []
+    graph = [(init.gripper.ROBOTIQ_OUTPUT, ["/other"])] if owner else []
     ros.get_master.return_value.getSystemState.return_value = (1, "", [graph, [], []])
     sub, pub = ros.Subscriber.return_value, ros.Publisher.return_value
     sub.get_num_connections.return_value = pub.get_num_connections.return_value = 1
@@ -109,7 +109,7 @@ ACTIVATED = dict(OPEN, gGTO=0, gOBJ=0)
 @pytest.fixture
 def prepared_site(monkeypatch):
     monkeypatch.setattr("panda_deployment.gripper._closed_gpo", 228)
-    monkeypatch.setattr(init.hc, "load_lab_controller", Mock())
+    monkeypatch.setattr(init, "load_lab_controller", Mock())
     monkeypatch.setattr(init, "session_grip", lambda task: (42, 5))
     monkeypatch.setattr(init.sys.stdin, "isatty", lambda: True)
 
@@ -180,7 +180,7 @@ def test_contact_after_submit_only_requests_stop(monkeypatch, prepared_site):
 
 
 def test_missing_geometry_blocks_before_ros(monkeypatch):
-    monkeypatch.setattr(init.hc, "load_lab_controller", Mock(side_effect=ValueError("geometry")))
+    monkeypatch.setattr(init, "load_lab_controller", Mock(side_effect=ValueError("geometry")))
     ros = Mock()
     with pytest.raises(ValueError, match="geometry"):
         init.prepare(ros, NS, NS, "push_cuboid")
@@ -190,7 +190,7 @@ def test_missing_geometry_blocks_before_ros(monkeypatch):
 def test_prepare_refuses_running_controller(monkeypatch, prepared_site):
     ros = driver(monkeypatch, [])
     ros.get_master.return_value.getSystemState.return_value = (
-        1, "", [[(init.hc.STATE, ["/active"])], [], []])
+        1, "", [[(init.HARDWARE_STATE_TOPIC, ["/active"])], [], []])
     with pytest.raises(RuntimeError, match="旧控制器"):
         init.prepare(ros, NS, NS, "reach")
     ros.Publisher.assert_not_called()

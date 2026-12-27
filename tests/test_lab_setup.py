@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import yaml
 
+from panda_deployment.lab_tasks import SITE_LIMIT_TASKS
 from scripts import lab_calibrate as fit, lab_setup as site
 
 
@@ -77,13 +78,13 @@ def test_site_init_and_checks(tmp_path, monkeypatch):
     assert site.read(old)["live"]["camera"]["serial"] == "1234"
     assert site.initialize(tmp_path, "other") == []
     assert site.read(old)["live"]["camera"]["serial"] == "1234"
-    for task in site.SITE_LIMIT_TASKS:
+    for task in SITE_LIMIT_TASKS:
         assert not (tmp_path / f"{task}.limits.json").exists()
         assert site.read(tmp_path / f"episodes/{task}.yaml")["task"] == task
     monkeypatch.setattr(site, "LOCAL", tmp_path)
     report = site.inspect(role="controller")
     assert report["reach.limits"] == "OK"
-    assert all(report[t + ".limits"] == "OK" for t in site.SITE_LIMIT_TASKS)
+    assert all(report[t + ".limits"] == "OK" for t in SITE_LIMIT_TASKS)
     assert all(report[t + ".gripper"] == "OK" for t in site.DYNAMIC_TASKS)
     with pytest.raises(ValueError):
         site.check_calibration(tmp_path)

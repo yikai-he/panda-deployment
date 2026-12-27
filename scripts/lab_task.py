@@ -12,7 +12,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.lab_tasks import (
-    CLOSED_OFFSET, CONTROL, HOME_TASKS, DYNAMIC_TASKS, DYNAMIC_TOOL, start_xyzw, SITE_LIMIT_TASKS, ROOT, TASKS,
+    CLOSED_OFFSET, CONTROL, HOME_TASKS, DYNAMIC_TOOL, start_xyzw, SITE_LIMIT_TASKS, ROOT, TASKS,
     LAB_EE_SPEED_LIMIT_M_S, LAB_EE_SPEED_WARNING_M_S, task_path, check_training, home_tcp, load_task,
 )
 from panda_deployment.lab_site import check_geometry, episode_settings
@@ -143,7 +143,7 @@ def main(role, argv):
         if args.list:
             for task in TASKS:
                 cfg = load_task(task)
-                print(task, cfg["gripper_mode"], "动态夹爪执行" if task in DYNAMIC_TASKS else "固定闭爪执行")
+                print(task, cfg["gripper_mode"], "Lab 实机入口" if task in HOME_TASKS else "仅离线检查")
             return 0
         cfg = load_task(args.task)
         if checkpoint:
@@ -181,17 +181,16 @@ def main(role, argv):
                 from panda_deployment.controller import load_lab_controller
                 load_lab_controller(args.task, None)
                 options = [f"lab_task:={args.task}"]
-            if args.task in HOME_TASKS:
-                # Reject missing or unpatched SDKs before any gripper preparation.
-                for command in (
-                    ["scripts/panda_cartesian_home.py", "--task", args.task, "--check-sdk"],
-                    ["scripts/panda_gripper_init.py", "--prepare-task", args.task],
-                    ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller", "--reviewed-home",
-                     "--confirm-fci-and-collision-settings"],
-                ):
-                    result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
-                    if result:
-                        return result
+            # Reject missing or unpatched SDKs before any gripper preparation.
+            for command in (
+                ["scripts/panda_cartesian_home.py", "--task", args.task, "--check-sdk"],
+                ["scripts/panda_gripper_init.py", "--prepare-task", args.task],
+                ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller", "--reviewed-home",
+                 "--confirm-fci-and-collision-settings"],
+            ):
+                result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
+                if result:
+                    return result
             return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
                                     "ros_mode:=action-task", f"reviewed_home:={args.task}", *options, f"policy_hz:={CONTROL['control_freq']}",
                                     "confirm_fci_and_collision_settings:=true"], cwd=ROOT)

@@ -3,9 +3,13 @@ from dataclasses import dataclass
 import math
 
 from .control_protocol import finite_vector
-from .joint_home import PANDA_MIN, PANDA_MAX, gap
 from .lab_tasks import TASKS, start_xyzw
 from .franky_motion import STATIONARY_JOINT_RAD_S, stationary_issue
+
+
+# Panda (not FR3), https://frankarobotics.github.io/docs/robot_specifications.html
+PANDA_MIN = (-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973)
+PANDA_MAX = (2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973)
 
 
 @dataclass(frozen=True)
@@ -35,7 +39,7 @@ class WristTransfer:
         for pos in (q, end):
             cls.check_bounds(pos)
         plan = cls(q, end, source, tuple(sample.joint_positions_rad), route.wrist_factor)
-        plan.check(sample, raw, cmd, quat, route, resting=True)
+        plan.check_rest(sample, raw, cmd, quat, route)
         return plan
 
     @staticmethod
@@ -74,12 +78,15 @@ class WristTransfer:
                                        f"delta={q[i]-baseline[i]:.7f} rad velocity={velocity[i]:.7f} rad/s")
             if not min(self.start[6], self.end[6]) - .005 <= q[6] <= max(self.start[6], self.end[6]) + .005:
                 raise RuntimeError(f"outside task wrist joint corridor: {name} J7")
-        if gap(actual, desired) > .005:
+        if max(abs(a - b) for a, b in zip(actual, desired)) > .005:
             raise RuntimeError("task wrist tracking error")
         return desired
 
-    def check(self, sample, raw, cmd, quat, route, *, resting=False):
-        desired = self.check_axes(sample, raw, route, resting=resting)
+    def check_rest(self, sample, raw, cmd, quat, route):
+        desired = self.check_axes(sample, raw, route, resting=True)
+        self.check_path(sample, desired, cmd, quat, route)
+
+    def check_path(self, sample, desired, cmd, quat, route):
         for q, pos, ori in ((sample.joint_positions_rad, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw),
                             (desired, cmd, quat)):
             yaw = math.atan2(self.source_xyzw[2], self.source_xyzw[3]) + (self.start[6] - q[6]) / 2
@@ -89,7 +96,7 @@ class WristTransfer:
 
     @property
     def timeout(self):
-        # A quarter turn cannot finish in 60 s below the Home angular speed cap.
+        # Preserve the reviewed deadline for both wrist profiles.
         return 15 + abs(self.end[6] - self.start[6]) / .006
 
     def motion(self, sdk):

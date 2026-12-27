@@ -37,12 +37,19 @@ class HomePoseLimits:
                 and max(orientation_error(q, expected_xyzw) for q in (sample.ee_quaternion_base_xyzw, orientation))
                 <= self.home_tolerance_rad + 1e-12)  # acos roundoff at the boundary
 
-# Candidate thresholds, not measured hardware capabilities.
+# Pose tolerances used for direct Home and pre-submission drift checks.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
 # Shared by Lab-v3 task admission and independent Cartesian Home.
 LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=.005,
                          measured_j7_limit_rad_s=.0165)
+# Button startup and the reverse zero-yaw return share the tested motion profile.
+BUTTON_START = replace(LAB_TASK_START, wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.,
+                       measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
+
+
+def task_route(task):
+    return BUTTON_START if task == "button" else LAB_TASK_START
 
 
 LAB_REST_SAMPLES = 3
@@ -115,7 +122,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             output(event, **details)
 
     reader = FrankyReadOnlyBackend(read)
-    # Use the trial angular limit only during a live joint transfer.
+    # Apply the wrist limit only during motion, never in the stop or handoff checks.
     wrist_route = replace(route, max_angular_speed_rad_s=route.wrist_angular_limit_rad_s)
 
     def snapshot(previous=None, active=False, transfer=None):
@@ -124,12 +131,14 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
         sample = reader.read_state()
         check_sample_timing(sample, previous, limits)
         if transfer is not None:
-            transfer.check_axes(sample, raw, route)
+            desired = transfer.check_axes(sample, raw, route)
         check_motion_safety(sample, raw, limits, active=active, joint=transfer is not None)
         if warnings is not None:
             warnings.speed(sample, limits.measured_ee_speed_warning_m_s)
         pose_route = wrist_route if transfer is not None and active else route
         command, orientation = check_pose(sample, raw, limits, pose_route, joint=transfer is not None)
+        if transfer is not None:
+            transfer.check_path(sample, desired, command, orientation, route)
         if not active and not planner_at_rest(raw, sample):
             raise RuntimeError("Cartesian planner is not at rest")
         return sample, command, orientation
@@ -184,7 +193,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
     # Allow roundoff from matrix-to-quaternion conversion at exactly 5 degrees.
     if wrist:
         # Validate the confirmed path without rebuilding it from noisy feedback.
-        wrist.check(before, raw, current, rotation, route, resting=True)
+        wrist.check_rest(before, raw, current, rotation, route)
         if max(abs(x-y) for x,y in zip(raw.q_d, wrist.start)) > 1e-5:
             raise RuntimeError("joint command changed during confirmation")
     elif needs_wrist(before, rotation, target):
@@ -221,7 +230,6 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             sample, command, orientation = snapshot(previous, active=True, transfer=wrist)
             previous = sample
             if wrist:
-                wrist.check(sample, raw, command, orientation, route)
                 moved = abs(sample.joint_positions_rad[6] - wrist.start[6])
                 if moved > progress + .001:
                     progress, progress_time = moved, time.monotonic()
@@ -242,7 +250,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
                 limits.check_tcp(c, r, "handoff")
                 if not route.at_home(sample, c, r, expected_xyzw=target):
                     raise RuntimeError("Cartesian handoff disagrees with wrist endpoint")
-                wrist.check(sample, raw, command, orientation, route, resting=True)
+                wrist.check_rest(sample, raw, command, orientation, route)
                 if max(abs(x-y) for x,y in zip(raw.q_d, wrist.end)) > route.home_tolerance_rad:
                     raise RuntimeError("wrist endpoint mismatch")
             if not route.at_home(sample, command, orientation, expected_xyzw=target):
@@ -262,7 +270,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             def verify_joint(sample):
                 check_motion_safety(sample, raw, limits, active=True, joint=True)
                 pos, ori = check_pose(sample, raw, limits, route, joint=True)
-                wrist.check(sample, raw, pos, ori, route, resting=True)
+                wrist.check_rest(sample, raw, pos, ori, route)
 
             confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=wrist is not None,
                               verify_joint=verify_joint if wrist else None)

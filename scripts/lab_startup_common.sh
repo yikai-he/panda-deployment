@@ -1,4 +1,22 @@
-# Sourced by the two lab launchers.
+# Opti and GPU startup. Sourcing this file alone has no side effects.
+load_opti_config() {
+    if [[ -f "$PROJECT/configs/local/opti.env" ]]; then
+        source "$PROJECT/configs/local/opti.env"
+    fi
+}
+
+load_opti_ros() {
+    load_opti_config
+    export ROS_MASTER_URI="${ROS_MASTER_URI:?Set ROS_MASTER_URI on Opti}"
+    export ROS_IP="${ROS_IP:?Set ROS_IP on Opti}"
+    source /opt/ros/noetic/setup.bash
+    unset ROS_HOSTNAME ROS_IPV6
+    if [[ $1 == hardware ]]; then
+        source "$HOME/yxt/catkin_ws/devel/setup.bash"
+        export ROS_PACKAGE_PATH="$PROJECT:$ROS_PACKAGE_PATH"
+    fi
+}
+
 lab_error() {
     printf '%s: %s\n' "${LAB_LAUNCHER:-${0##*/}}" "$*" >&2
     exit 1

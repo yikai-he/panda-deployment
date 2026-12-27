@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, SITE_LIMIT_TASKS, load_task, task_path, session_grip
+from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, load_task, task_path, session_grip
 from panda_deployment.lab_site import site_environment, read, check_geometry, validate_camera
 
 CONFIG = ROOT / "configs"

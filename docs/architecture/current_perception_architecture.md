@@ -53,7 +53,7 @@ state. [Pipeline overview](README.md) · [ROS1 state and IPC diagram](../ROS_STA
 L515 publishes the `l515_color_optical_frame` ID. The RGB, depth, detector mask,
 pose input and visualization sizes follow the shared color grid. L515 policy
 diagnostics use their own explicit uncalibrated extrinsic.
-[L515 deployment](../DAILY_STARTUP.md#l515-私人配置)
+[L515 deployment](../LAB_SETUP_CN.md)
 
 ## Position estimation
 
@@ -120,4 +120,4 @@ distance. Perception rejections keep the original failure reason. The first
 row captures effective settings. The offline comparison keeps the recorded
 raw measurement separate from noise and dropout injection. Shadow timing and
 I/O add work to each processed frame, so check throughput and camera drops
-when running on the lab host. [Evaluation and commands](../../README.md#evaluate-position-estimation)
+when running on the lab host. [Evaluation and commands](../LAB_PERCEPTION_CN.md)

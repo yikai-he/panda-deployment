@@ -184,7 +184,7 @@ def test_home_quarantine_before_connection(monkeypatch, flag, capsys):
     monkeypatch.setattr(cli, "open_robot", backend)
     with pytest.raises(SystemExit):
         cli.main([flag, "--task", "button", "--confirm-fci-and-collision-settings"])
-    assert "quarantined" in capsys.readouterr().err
+    assert ("quarantined" if flag == "--prepare-controller" else "unrecognized arguments") in capsys.readouterr().err
     backend.assert_not_called()
 
 
@@ -238,46 +238,17 @@ def test_button_home_only_local_return(rig, angle):
     rig.sdk.Affine.assert_called_once_with(translation=home.HOME, quaternion=(0, 0, 2**-.5, 2**-.5))
 
 
-def test_button_trial_is_scoped(monkeypatch, capsys):
-    monkeypatch.setenv("PANDA_BUTTON_J7_TRIAL", "1")
-    assert cli.main(["--task", "button"]) == 0
-    preview = json.loads(capsys.readouterr().out)
-    assert preview["execution_disabled"]
-    assert preview["route"]["measured_j7_limit_rad_s"] == .5
-    assert preview["route"]["max_angular_speed_rad_s"] == .016
-    with pytest.raises(SystemExit):
-        cli.main(["--task", "hammer"])
-    monkeypatch.delenv("PANDA_BUTTON_J7_TRIAL")
-    assert cli.main(["--task", "button"]) == 0
-    assert json.loads(capsys.readouterr().out)["route"]["measured_j7_limit_rad_s"] == .0165
-
-
-def test_button_all_joint_trial_is_separate(monkeypatch, capsys):
-    for switch, expected in (("PANDA_BUTTON_J7_TRIAL", .005), ("PANDA_BUTTON_ALL_JOINTS_TRIAL", .5)):
-        monkeypatch.setenv(switch, "1")
-        assert cli.main(["--task", "button"]) == 0
-        route = json.loads(capsys.readouterr().out)["route"]
-        assert route["measured_j1_j6_limit_rad_s"] == expected
-        assert route["measured_j7_limit_rad_s"] == .5
-        assert route["max_angular_speed_rad_s"] == .016
-        with pytest.raises(SystemExit):
-            cli.main(["--task", "hammer"])
-        monkeypatch.delenv(switch)
-
-
-def test_button_j7_two_trial(monkeypatch, capsys):
-    monkeypatch.setenv("PANDA_BUTTON_ALL_JOINTS_TRIAL", "j7-2")
-    assert cli.main(["--task", "button"]) == 0
+@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_close", "hammer"])
+def test_other_home_routes_unchanged(task, capsys):
+    assert cli.main(["--task", task]) == 0
     route = json.loads(capsys.readouterr().out)["route"]
-    assert route["measured_j1_j6_limit_rad_s"] == .5
-    assert route["measured_j7_limit_rad_s"] == 2.
-    assert route["max_angular_speed_rad_s"] == .016
-    with pytest.raises(SystemExit):
-        cli.main(["--task", "reach"])
+    assert route["wrist_factor"] == .003
+    assert route["measured_j1_j6_limit_rad_s"] == .005
+    assert route["measured_j7_limit_rad_s"] == .0165
+    assert route["wrist_angular_limit_rad_s"] == .016
 
 
-def test_zero_wrapper_lab_profile(monkeypatch, capsys):
-    monkeypatch.setenv("PANDA_BUTTON_ALL_JOINTS_TRIAL", "lab")
+def test_zero_wrapper_lab_profile(capsys):
     cmd = [str(ROOT / "scripts/panda_wrist_zero")]
     info = json.loads(subprocess.check_output(cmd))
     assert info["wrist_zero"] and info["target_xyzw"] == [0, 0, 0, 1]
@@ -291,6 +262,6 @@ def test_zero_wrapper_lab_profile(monkeypatch, capsys):
     forward = json.loads(capsys.readouterr().out)
     assert forward["route"] == route and not forward["wrist_zero"]
     with pytest.raises(SystemExit):
-        cli.main(["--task", "hammer"])
+        cli.main(["--task", "hammer", "--wrist-zero"])
     with pytest.raises(SystemExit):
         cli.main(["--task", "button", "--wrist-zero", "--prepare-controller"])

@@ -1,18 +1,6 @@
 # Reach 现场配置与复位预检
 
-当前 lab-v3 使用[独立 Cartesian Home](CARTESIAN_HOME_CN.md)。以下为历史路线与其他复位方式的预检，不是 MA20 的启动前置步骤。
-
-不带参数的 `panda_reset` 仍使用旧版 EE 笛卡尔路线（fixed 或 dynamic）。固定七关节 Home 使用 `panda_reset --joint-home`，详见[关节复位指南](JOINT_HOME_CN.md)。
-
-## 两台电脑
-
-在各自的部署仓库根目录确认分支为 main，再更新。保留现有私有配置，有冲突时不要强制覆盖。
-
-```bash
-git status -sb
-git pull --ff-only origin main
-git log -1 --oneline
-```
+当前实机使用[任务 Home 与 Button 回零](CARTESIAN_HOME_CN.md)。本页保留旧回放与模拟验证资料。旧版七关节 Home 已移除。
 
 ## RTX 4090
 
@@ -45,4 +33,4 @@ print(adapter.policy_task, "dynamic" if plan.dynamic else "fixed", "Cartesian EE
 PY
 ```
 
-[现有固定路线离线预览](PANDA_HARDWARE_ROS.md#fixed-route-setup-and-manual-fallback) 需要传入实际 EE 起点。动态路线还需要现场验证器。交互命令 `./scripts/panda_reset` 依赖本机已加载 reset_config 的 action-xyz 或 action-task 控制器及夹爪反馈。它会先停止策略，确认后能移动机械臂并恢复夹爪。不要用它进行纯离线预检。
+[现有固定路线离线预览](CARTESIAN_HOME_CN.md) 需要传入实际 EE 起点。动态路线还需要现场验证器。交互命令 `./scripts/panda_reset` 依赖本机已加载 reset_config 的 action-xyz 或 action-task 控制器及夹爪反馈。它会先停止策略，确认后能移动机械臂并恢复夹爪。不要用它进行纯离线预检。

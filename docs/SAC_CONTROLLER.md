@@ -1,5 +1,7 @@
 # Panda SAC 离线控制层
 
+> 本页记录早期测试协议。当前实机使用[五任务入口](LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)。旧启动和授权命令不适用于当前版本。
+
 离线回放读取日志并生成候选数据。日常感知和 Policy 入口继续输出
 `inference_only`。真机的本机 ROS 单次验收使用
 [独立 Franky Controller](PANDA_HARDWARE_ROS.md)。
@@ -12,21 +14,21 @@
 两指垫中点。第四维是连续输入 `[-1, 1]`，仿真 driver 得到 `0.41 × (1 + action[3])`。
 Robotiq 候选目标使用 `round(255 × (clip(action[3], -1, 1) + 1) / 2)`，即张开 0、
 中间 128、闭合 255。离线回放将该字节记为 `candidate_robotiq_rpr` 并保持
-`execution_disabled: true`。候选映射仍待实机验证。 [人工夹爪验收](PANDA_HARDWARE_ROS.md#人工夹爪单次验收)
+`execution_disabled: true`。候选映射仍待实机验证。 [人工夹爪验收](REAL_DEPLOYMENT_CN.md#2-optiplex-环境与夹爪)
 [已有 Policy 契约](POLICY_INFERENCE.md)
 
 4090 可从运行中的推理日志选取下一条有效 4D Action，发给控制电脑的 `state-only` 节点
 预览。OptiPlex 使用同一 Action Adapter 和现场已有的变换配置，返回候选 TCP、EE 及 `rPR`。
-[双机预览命令](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)
+[双机预览命令](LAB_V3_TASKS_CN.md#七任务控制器只读预览)
 
 显式启用 `action-xyz` 后，控制电脑用本地授权接纳一条新 Action。执行累计目标在
 首次授权执行时从实测 TCP 起算，并在确认运动完成后更新。第四维仍仅作为候选值。
-[单步 XYZ 执行](PANDA_HARDWARE_ROS.md#单步-policy-xyz-执行)
+[单步 XYZ 执行](PANDA_HARDWARE_ROS.md#启动与授权)
 
 `action-task` 接纳一次本地授权的有限 4D 序列。控制端默认以 8 Hz 为上限选取最新有效
 Action，按 Franky 规划速度约束 XYZ 增量，异步更新累计绝对 TCP 目标。夹爪独立以最高
 8 Hz 更新。步数耗尽后执行受控停止，回执分别记录目标提交和实际跟踪误差。
-[4D SAC 任务](PANDA_HARDWARE_ROS.md#有步数上限的-4d-sac-任务)
+[4D SAC 任务](PANDA_HARDWARE_ROS.md#启动与授权)
 
 Adapter 先预览目标，接纳该步后才更新累计值。回放用该连续段的首个观测 TCP 或
 明确标记的 EE proxy 初始化目标，后续动作积到上一目标。记录的 `T_policy_world_base`

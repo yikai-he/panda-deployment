@@ -86,7 +86,7 @@ def assert_reach_diagnostics(case, trace, row):
         assert_feedback(case, row)
 
 
-@pytest.mark.parametrize("task,bias,case", scenarios())
+@pytest.mark.parametrize("task,bias,case", list(scenarios()))
 def test_controller_trace(tmp_path, monkeypatch, task, bias, case):
     rows = summaries(monkeypatch)
     trace = replay(tmp_path, monkeypatch, task, bias, case)

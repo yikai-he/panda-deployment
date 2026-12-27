@@ -19,7 +19,7 @@
 **启动前**　此前发生过非预期多关节运动。确认使用经实验室复核的修补版 Franky 及相同的工具、负载、碰撞设置和现场停止方案。项目只接受通过指纹校验的 `.runtime/franky-091-review1`。不回退到系统安装。以下以 Button 为例，先在 Opti 检查环境和状态。
 
 - `/usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 离线验证版本、构造器及合成绝对关节目标，设备保持断开。
-- `./scripts/lab button gripper` 只读检查夹爪。确认独占 FCI、已导出 PANDA_ROBOT_ADDRESS 并准备好[只读采集程序](../offline_experiments/franky_091/state_review/README.md)后，使用 `./scripts/lab button controller --state-only` 查看末端姿态。`home_action` 为 none、home 或 wrist，只表示当前采样对应的动作，不检查路径或夹爪。
+- `./scripts/lab button gripper` 只读检查夹爪。确认独占 FCI、已在 configs/local/opti.env 或当前环境中设置 PANDA_ROBOT_ADDRESS 并准备好[只读采集程序](../offline_experiments/franky_091/state_review/README.md)后，使用 `./scripts/lab button controller --state-only` 查看末端姿态。`home_action` 为 none、home 或 wrist，只表示当前采样对应的动作，不检查路径或夹爪。
 - `--reviewed-home` 表示现场已复核本次配置与停止措施。旧命令不会启动运动。准备阶段 ROS 控制器尚未运行，`lab TASK stop` 无法停止准备动作。启动终端 Ctrl+C 请求软件中止，遇险按实验室物理急停流程处置。发生异常或无法确认停车时，保留日志并停止测试。
 
 现场条件和参数均核实后，用同一任务名完成三步。以下以 Button 为例。
@@ -41,32 +41,30 @@
 所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Button +90°、Hammer −45°、Reach / Push Cuboid / Window 0°，以当前部署任务定义为准。Window 沿用默认姿态，尚未根据新训练模型重新标定。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
 
 - 实测及指令均在目标 3 mm 和 0.005 rad 内时跳过运动。任务接纳时仍会复查。
-- 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立的 `--execute-direct` 保持禁用。
+- 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立直线执行入口已移除。
 - 超过 5° 时，允许从任意偏航角起转。实测与指令位置均须在 Home XYZ 的 3 mm 内，二者相对指令偏航对应的竖直姿态偏差均须在 0.005 rad 内。预览显示当前关节、目标关节、J7 转角和独立时限。确认现场已经核验全程净空、线缆、空载夹爪和关节轨迹后输入 `wrist`。程序保持前六个关节目标不变，仅改变 J7，确认后重新采样。只规划最短转角，超出关节范围时拒绝运动。读回 SDK 绝对目标与预览不一致时中止。J1–J6 的位置及速度、J7 跟踪和姿态继续受监督。异常时不提交替代关节轨迹。
-- 转腕使用单独的低速关节规划。运动监督时 J7 实测速度上限默认为 0.0165 rad/s，J7 期望速度和末端角速度上限仍为 0.016 rad/s。静止及停车确认条件不变。90° 转腕可能持续数分钟。阶段超时为 15 秒加上转角弧度除以 0.006，连续 3 秒没有足够进展即中止。策略运动时限不变。
-- 准备阶段 ROS 控制器尚未运行，`lab TASK stop` 尚不可用。可在启动终端按 Ctrl+C 请求受控停止，紧急情况遵循现场急停流程。启动脚本无法验证外部障碍物或线缆，首次实机验证前不要确认运动。
+- 规划超时为 15 秒加上转角弧度除以 0.006，连续 3 秒没有足够进展即中止。超时值不代表预计耗时。
 
-本次 Button 单次试验经现场负责人批准的 J7 实测速度上限为 0.5 rad/s。仅在该次命令前加 `PANDA_BUTTON_J7_TRIAL=1`，不要 export 或写入配置文件。先用 `PANDA_BUTTON_J7_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 离线核对。此值仅用于 J7 实测速度保护，不改变规划速度。原先触发停车的 0.01765 rad/s 将不再触发这一项保护。末端角速度、J7 期望速度、静止与停车检查保持原值。
+### Button 固定转腕与独立回零
 
-本次 Button 全关节试验单独使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1`，无需同时设置 J7 开关。只在单次命令前指定，勿导出。用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 核对两个实测上限均为 0.5 rad/s。转腕期间 J1–J6 的实测速度保护阈值为默认值的 100 倍，原 J3 速度事件将不再触发该项保护。J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度限制 0.005 rad/s。启动、停车、其他任务及策略执行不变。此配置已完成一次 Button 转腕。
+初始化目标为 +90°，独立回零目标为 0°，均相对于 MA Home 的 Base Z。回零不会把 J7 的关节角设为 0。两个方向共用 `src/panda_deployment/cartesian_home.py` 中的 `BUTTON_START`。升级前移除旧转腕试验变量，旧的低速试验命令也将使用固定配置。
 
-新版 Button 试验使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=j7-2`。相对上述全关节试验，仅把运动中 J7 实测保护阈值从 0.5 提高到 2.0 rad/s，J1–J6 仍为 0.5 rad/s，J7 期望速度上限仍为 0.016 rad/s。旧值 `1` 保持原行为。新版尚未实机验证。
+| 转腕参数 | Button 双向 | 其他实机任务 |
+|---|---:|---:|
+| 速度、加速度、加加速度因子 | 0.05 | 0.003 |
+| J7 实测速度上限 (rad/s) | 2 | 0.0165 |
+| J7 期望速度及运动中末端角速度上限 (rad/s) | 2 | 0.016 |
+| J1–J6 实测速度上限 (rad/s) | 0.5 | 0.005 |
 
-### Button 转腕提速与独立回零
+J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度上限 0.005 rad/s。常规 Home 和停稳复核的末端角速度检查仍为 0.016 rad/s。Button 规划峰值约 0.1305 rad/s，90° 离线轨迹约 12.47 秒。2 rad/s 是软件监督上限。版本 `ea4caec` 在该配置下完成一次往返，不能据此推断其他工具、策略或路径的安全性。
 
-本次试验仅在命令前指定 `PANDA_BUTTON_ALL_JOINTS_TRIAL=lab`，不要 export。旧开关继续使用 0.003。新模式的速度、加速度和加加速度因子均取 Lab-v3 的 0.05。J7 规划速度上限约 0.1305 rad/s，90° 离线轨迹约 12.47 秒，未计入确认及启动时间。运动中 J7 实测、期望和末端角速度检查上限均为 2 rad/s，J1–J6 实测仍为 0.5 rad/s。预览中的 `wrist_angular_limit_rad_s` 用于转腕，`max_angular_speed_rad_s` 仍为 0.016，用于常规 Home 和静止复核。2 rad/s 是软件监督阈值，不能作为实际速度目标。新模式与回零均待现场验收。
-
-离线预览不连接设备，核对两个方向的目标四元数、因子和上限。
+**回零前** 先确认停稳并退出控制器和发送端，独占 FCI，保留 ROS Master 与夹爪驱动。夹爪应空载张开，工具竖直且位于 Home XYZ。先运行 `./scripts/panda_wrist_zero --check-sdk` 离线预览。现场复核后，独立执行以下命令。
 
 ```bash
-PANDA_BUTTON_ALL_JOINTS_TRIAL=lab ./scripts/panda_wrist_zero --check-sdk
-PANDA_BUTTON_ALL_JOINTS_TRIAL=lab /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk
+./scripts/panda_wrist_zero --reviewed-home --confirm-fci-and-collision-settings
 ```
 
-独立回零仅适用于 Button 空载张开夹爪、末端竖直且已在 Home XYZ 的情况。先按现场流程停稳并退出原控制器，确认独占 FCI、工具配置、碰撞设置、整条路径及急停条件。回零目标为相对 MA Home 绕 Base Z 的 0°，不把 J7 关节值置零。回零不发送夹爪指令，不做 XYZ 移动，不启动策略或控制器。已到位时直接退出。下列两条是独立的实机验收阶段，勿连续执行。
-
-1. 现场确认后使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=lab ./scripts/panda_wrist_zero --reviewed-home --confirm-fci-and-collision-settings`。核对转腕预览。从 Button +90° 回零时 J7 预计约 +90°。若与现场不符，取消确认。检查 `completed` 或 `already_home`。有转腕时记录在 `outputs/wrist_button_zero_*.jsonl`。
-2. 回零验收后，独立复核再用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=lab ./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`。J7 预计约 −90°。回到 Button 姿态后启动 ROS 控制器。异常中止后保留日志，先检查原因。
+核对 J7 方向、行程、线缆和工装净空。从 +90° 回零时 J7 预计约 +90°。无需复位时输出 `already_home`。运动完成后输出 `completed` 并退出。该脚本不发送夹爪指令，不做 XYZ 直线回位，不启动控制器或策略。回零后 `./scripts/lab button controller --state-only` 对照 +90° 目标，应看到 `task_home=false` 和 `home_action=wrist`。下一次启动 Button 时再按上文流程复核反向转腕。
 
 ### 转腕日志
 
@@ -84,7 +82,7 @@ Button Jaw90 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm �
 
 **两台主机必须同时更新并重启相应进程。** Button 的策略标识增加 `-jaw90`，旧版与新版不能混用。部署采用实机 MA Home 时两指连线沿 Base X 的现场描述，选取绕 Base Z 正转 90° 的解。仿真初始安装有 45° 偏角，权重内 EE 的 +45° 仅用于校验仿真模型。两者的开合轴均沿 Base Y。TCP 偏移仍由开度决定，沿 EE 的 Z 轴，动作坐标转换不变。
 
-在 Opti 用 `./scripts/panda_reset --cartesian-home --task button` 离线核对目标，EE XYZ 为 (435, −38, 149) mm，XYZW 为 (0, 0, 0.707107, 0.707107)。该复位只允许从目标姿态附近 5° 内返回。启动时的专用转腕流程见上文。不得从仿真成绩推断实机接触安全性。
+在 Opti 用 `./scripts/panda_reset --cartesian-home --task button` 离线核对目标，EE XYZ 为 (435, −38, 149) mm，XYZW 为 (0, 0, 0.707107, 0.707107)。该命令仅预览。启动时的专用转腕流程见上文。不得从仿真成绩推断实机接触安全性。
 
 按钮释放后，将按钮帽中心放在 Base X 610 mm、Y −38 mm 附近，边缘与基座坐标轴对齐。训练范围为 X 590 至 630 mm、Y −158 至 82 mm、偏航 ±8°。稳定采样后，终端和 setup.json 的 placement 给出实际位置、校正后的偏航角、回到训练中心的有符号偏移量及目标在 TCP 范围内的各轴余量。
 
@@ -253,7 +251,7 @@ Reach 内置 `goal_world_m: auto`。每轮开始前手动摆放方块，目标�
 
 正式运行前检查 `setup.png` 中的本轮目标和实际场景。用 `python3 scripts/lab_setup.py check --role gpu --task reach` 检查推理环境。
 
-控制机继续使用 `./scripts/panda_controller --task reach --start --confirm-fci-and-collision-settings`。该命令连接硬件，按[实机部署流程](REAL_DEPLOYMENT_CN.md)完成现场检查后才可启动。发送端使用下方统一的 --execute-task-log 命令，路径替换为本次 Reach 的 frames.jsonl。一次授权对应一次评估，下一回合重新启动推理进程。
+Reach 实机使用[五任务启动入口](#五个-expert-共用的启动入口)。
 
 ## 两个固定闭爪物体任务
 
@@ -272,29 +270,7 @@ Reach 内置 `goal_world_m: auto`。每轮开始前手动摆放方块，目标�
 
 ### 已完成现场验收后的入口
 
-先按[控制器部署流程](PANDA_HARDWARE_ROS.md#启动与授权)完成现场检查并退出只读节点。以下示例中，第一条命令会连接硬件，启动本身不授权。第二条在装有感知依赖的推理机运行，需要已验证外参、处于工作状态的 ROS Reader 和相机配置。输出目录须为新目录。
-
-```bash
-./scripts/panda_controller --task push_cube \
-  --start --confirm-fci-and-collision-settings
-
-./scripts/panda_policy --task push_cube --checkpoint /models/push_cube/best.pt \
-  --inference-only \
-  --output outputs/push_cube_run01
-```
-
-SAC 与确定性 BC 只需替换 checkpoint。推理端在[授权前初始化](#授权前初始化)时冻结目标。等到 SETUP READY 并核对 setup.png 后，推理机在已加载 ROS 环境的单独终端启动唯一发送端。只使用该回合实时生成的 frames.jsonl。
-
-```bash
-/usr/bin/python3 -B scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" \
-  --execute-task-log outputs/push_cube_run01/frames.jsonl
-```
-
-等待发送端提示后，在控制机按现有 xyz-access 流程独立授权，步数范围为 1 至 200。一次授权对应一次回合。切换任务时重启对应控制器和推理会话。启动推理和授权分离，Mock、回放、同步诊断以及普通预览均不产生可执行记录。
-
-- 发送端检查会话、序号和观测时间。超过 200 ms 的观测不能发送。跟踪丢失不会重复发布旧动作，持续缺少新动作会触发原有控制器看门狗。
-- 达标后继续推理，直到授权步数耗尽或独立停止条件触发。成功统计与控制器停止原因分别保存。
-- 关节与笛卡尔接触、碰撞、超速、跟踪误差和夹爪反馈异常仍按现有联锁处理。感知达标不会覆盖控制器故障。接触类任务若触发硬件接触标志会中断，需现场验证。
+当前实机入口只接受 `HOME_TASKS` 中的五个任务。Push Cube 和 Window Open 保留模型和动作离线检查，不能通过旧的 `--start` 命令接入实机。其他任务见[五任务启动入口](#五个-expert-共用的启动入口)。
 
 ## Hammer 动态夹爪
 
@@ -383,42 +359,7 @@ python3 scripts/lab_setup.py check --role controller --task hammer
 
 ## 七任务控制器只读预览
 
-用于核对部署策略产生的 4D 动作在当前实测姿态下对应的 TCP、EE 和 Robotiq 目标。此模式连接硬件读取状态，不创建运动授权接口，也不发布夹爪命令。七个任务各有独立的协议标识。两台电脑需使用同一份回合几何参数。
-
-1. 现场确认 FCI、碰撞设置和工作空间，退出旧控制器后再启动预览。Reach 在 OptiPlex 使用以下命令。
-
-```bash
-./scripts/panda_controller --task reach --preview-only \
-  --confirm-fci-and-collision-settings
-```
-
-核对启动摘要中的 `execution_mode=preview` 和 `configuration_path=builtin://lab-v3/reach`。默认采用与执行一致的闭爪 TCP 模型偏移。可选的 `--episode` 用于核对偏移，不会为 4090 补全目标或完成标定。此模式与 `--state-only` 互斥，均不提供运动授权通道。若仅需对照历史现场配置，Reach 也保留同时显式指定 `--episode` 与 `--limits` 的文件预览路径，该路径不代表正式执行限位。
-
-其余任务也默认使用内置参数。下例需要先补齐动态工具实测信息。
-
-```bash
-./scripts/panda_controller --task hammer --preview-only \
-  --confirm-fci-and-collision-settings
-```
-
-2. 推理机运行 ROS Reader，订阅 /panda_hardware/state。按[七任务感知说明](LAB_PERCEPTION_CN.md)完成相机和任务标定后，在感知环境中运行异步实时推理。替换任务和权重即可使用 SAC 或 BC。
-
-```bash
-python3 scripts/lab_perception.py --task hammer --live configs/local/camera.yaml \
-  --episode configs/local/episodes/hammer.yaml --checkpoint /models/policy.pt \
-  --output outputs/hammer_preview01
-```
-
-3. 在推理机已加载 ROS 环境的独立终端中，使用与 Reader 相同的 ROS_STATE_DIR。命令等候下一条新鲜记录，发送一次预览请求后退出。
-
-```bash
-python3 scripts/ros_state_reader.py --state-dir "$ROS_STATE_DIR" \
-  --preview-log outputs/hammer_preview01/frames.jsonl
-```
-
-核对 preview_accepted、execution_disabled、actual_tcp_base_m、candidate_ee_target_base_m、candidate_robotiq_rpr。反馈来自控制器当前测量，可能与相机采集时刻有差异。动态任务根据当前实测开度插值计算同一决策的 TCP 和 EE 偏移，缺失或超出标定范围会拒绝预览。固定闭爪任务要求反馈开度为零，动作第四维为 +1。
-
-只有两侧对齐状态均为 disarmed、跟踪有效且观测未过期的真实策略决策会写入 controller_preview。Mock、同步诊断、回放、终止帧和跟踪失败帧均不提供此字段。该字段只供 --preview-log 使用。预览通过不能证明接触任务可安全执行。预览配置不能用于运动授权。
+用 `./scripts/panda_controller --task button --action 0.5 0 -0.5 -1` 离线检查动作映射，按需替换任务名。实机五任务用 `./scripts/lab button controller --state-only` 做一次只读采样。该命令会保存 JSONL 后退出，不发布 ROS 状态。旧 ROS `--preview-only` 和常驻 `--state-only` 启动方式不满足当前 FCI 连接条件。
 
 ## 运行中 FoundationPose 重新注册
 

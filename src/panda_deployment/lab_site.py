@@ -1,15 +1,34 @@
 """Site inputs shared by preflight, inference and controller checks."""
+import ipaddress
+import os
 from pathlib import Path
+from urllib.parse import urlparse
 import shlex
 from string import Template
-
-import yaml
 
 from .control_protocol import HARDWARE_STATE_TOPIC, finite_vector
 from .lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, load_task, task_path
 
 
+def check_ros_transport(environ=None, *, networked=False):
+    environ = os.environ if environ is None else environ
+    master = urlparse(environ.get("ROS_MASTER_URI", ""))
+    ros_ip = environ.get("ROS_IP", "")
+    ipv4 = not environ.get("ROS_HOSTNAME") and environ.get("ROS_IPV6") != "on"
+    if networked:
+        if not (ipv4 and master.scheme == "http" and master.port and not master.username
+                and master.path in ("", "/") and not master.query and not master.fragment):
+            raise ValueError("networked ROS mode needs an HTTP IPv4 ROS Master and ROS_HOSTNAME unset")
+        for value in (master.hostname, ros_ip):
+            address = ipaddress.IPv4Address(value)
+            if address.is_unspecified or address.is_multicast or address.is_reserved:
+                raise ValueError("ROS Master and ROS_IP must be unicast IPv4 addresses")
+    elif not (ipv4 and master.scheme == "http" and master.hostname == ros_ip == "127.0.0.1" and master.port):
+        raise ValueError("use an isolated IPv4 loopback ROS master and ROS_IP=127.0.0.1 with ROS_HOSTNAME unset")
+
+
 def read(path):
+    import yaml
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 

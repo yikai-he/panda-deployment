@@ -107,11 +107,11 @@ Use `ROS_STATE_TOPIC=/panda_hardware/state` in the local lab environment and sel
 with `bash scripts/start_live_policy.sh --mode ros --policy-config "$REACH_POLICY_YAML"`.
 For state-only action preview, load the same Reach YAML on the controller. A Reach request carries
 the task label, and the adapter uses the measured TCP with a 0.1 m per-axis scale before the existing
-hardware increment and motion checks. [State-only preview](PANDA_HARDWARE_ROS.md#双机单步-sac-action-预览)
+hardware increment and motion checks. [State-only preview](LAB_V3_TASKS_CN.md#七任务控制器只读预览)
 
 ## 同步到实验室
 
 GitHub 同步部署代码。继续使用现场已有的推理 artifact，目录下应有
 `manifest.json`、`model.npz` 和 `parity.npz`。保留个人手动 Policy YAML 中的
 `artifact` 路径及相对路径基准。需要从其他机器补齐 artifact 时，走已获授权的实验室文件传输渠道。
-[GitHub 迁移与实验室本地资产](GITHUB_SYNC.md#实验室首次迁移)
+[GitHub 迁移与实验室本地资产](GITHUB_SYNC.md)

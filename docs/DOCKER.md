@@ -2,7 +2,7 @@
 
 The initial GitHub snapshot covers the native lab deployment. The optional
 container recipe and its patches are kept with the original checkout pending
-the distribution review. [GitHub sync scope](GITHUB_SYNC.md#个人电脑开发)
+the distribution review. [GitHub sync scope](GITHUB_SYNC.md)
 
 This image packages the existing recorded RGB-D replay pipeline. It does not add
 ROS, live camera acquisition, robot control, policy inference, a network service,

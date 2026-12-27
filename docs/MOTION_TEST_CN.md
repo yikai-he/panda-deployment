@@ -1,5 +1,7 @@
 # OptiPlex 独立运动测试
 
+> 本页记录早期测试协议。当前实机使用[五任务入口](LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)。旧启动和授权命令不适用于当前版本。
+
 **闭合前提**　先核对[闭合夹爪反馈和指垫净空](REAL_DEPLOYMENT_CN.md)。仅在独立确认空载闭合且反馈为 `ready_closed` 后授权。测试与正式 Reach 共用第四维 +1，控制器不自动夹紧。历史张开日志只供对照。
 
 只适用于 Phase 6F 的 lab-v3 Reach。无需 4090、SAC 权重、相机、FoundationPose 或 ROS Reader。正式执行仍需本机 ROS Master、已就绪的 Robotiq、Hardware Controller、现场授权及批准的参数。不要同时运行其他控制器、复位或动作发送端。

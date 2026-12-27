@@ -8,7 +8,7 @@ git rev-parse HEAD
 git remote -v
 ```
 
-先在开发机运行 `git ls-tree -r --name-only HEAD -- configs/lab_cad configs/lab_yolo_registry.json`，确认待部署提交包含六个 OBJ、manifest.json 和登记表。只同步已审核的提交。确认远端和分支、备份现场改动、工作区干净后，在跟踪 main 的目标机运行 `git pull --ff-only origin main`。再次比对提交和工作区。未提交或未推送的改动不会随 pull 到达目标机。
+先在开发机运行 `git ls-tree -r --name-only HEAD -- configs/lab_cad configs/lab_yolo_registry.json`，确认待部署提交包含六个 OBJ、manifest.json 和登记表。只同步已审核的提交。确认远端和分支、备份现场改动、工作区干净后，在跟踪同一部署分支的目标机运行 `git pull --ff-only`。再次比对提交和工作区。未提交或未推送的改动不会随 pull 到达目标机。
 
 | 内容 | 同步方式 |
 |---|---|

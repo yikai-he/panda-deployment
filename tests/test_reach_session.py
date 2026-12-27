@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from panda_deployment.lab_tasks import HOME_TASKS, DYNAMIC_TASKS
 from scripts import reach_session as session
 
 SENDER = "/reach_policy_123"
@@ -65,7 +66,7 @@ def test_refuse_start(reason):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-@pytest.mark.parametrize("task", ["reach", *session.DYNAMIC_TASKS])
+@pytest.mark.parametrize("task", HOME_TASKS)
 def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
     configure_grip(monkeypatch)
     monkeypatch.setattr(session, "ROOT", tmp_path)
@@ -159,7 +160,7 @@ def configure_grip(monkeypatch):
         robotiq_speed=20, robotiq_force=5, robotiq_max_speed=30, robotiq_max_force=10))
 
 
-@pytest.mark.parametrize("task", session.DYNAMIC_TASKS)
+@pytest.mark.parametrize("task", DYNAMIC_TASKS)
 def test_dynamic_run_requires_same_task_and_open_feedback(task, monkeypatch):
     configure_grip(monkeypatch)
     topic = session.ready_topic(task)
@@ -171,7 +172,7 @@ def test_dynamic_run_requires_same_task_and_open_feedback(task, monkeypatch):
     monkeypatch.setattr(session.subprocess, "run", call)
     s = state()
     s["measurement"]["gripper_width_m"] = .08
-    for other in (None, *session.DYNAMIC_TASKS):
+    for other in (None, *DYNAMIC_TASKS):
         if other != task:
             s["start_policy"] = session.LAB_POLICY_IDS.get(other)
             with pytest.raises(RuntimeError):

@@ -7,7 +7,7 @@
 首次获取代码时保留现有实验室项目和资产，核验后切换到私有 GitHub 工作副本。
 [首次迁移与日常更新](docs/GITHUB_SYNC.md)
 
-日常 D456 与 ROS 启动见 [日常启动](docs/DAILY_STARTUP.md)。下列环境命令用于
+Lab-v3 日常启动见 [日常启动](docs/DAILY_STARTUP.md)。下列环境命令用于
 在实验室主机上手动运行离线验收。先按日常启动文档建立或复用个人配置，再从项目根目录执行。
 
 ```bash
@@ -47,7 +47,7 @@ python scripts/validate_lab_perception.py --config "$LIVE_CFG" --input "$EPISODE
 用日常启动脚本的 `--mode perception --max-frames 200` 做 D456 感知验收。
 使用 `--mode manual --max-frames 200` 验收从 D456 到手动状态策略的完整链路。
 在 `Results:` 所指目录核对有效位姿数、有效动作、录像和日志。
-[启动参数和输出位置](docs/DAILY_STARTUP.md#双终端启动)
+[启动参数和输出位置](docs/DAILY_STARTUP.md)
 
 ## Policy inference
 
@@ -132,7 +132,7 @@ PYLOG
 
 ## 在线 ROS1 机器人状态
 
-[双终端启动与 200 帧验收](docs/DAILY_STARTUP.md#双终端启动) ·
+[双终端启动与 200 帧验收](docs/DAILY_STARTUP.md) ·
 [状态接口与诊断字段](docs/ROS_STATE_ACQUISITION.md#数据流)
 
 ## 位置估计 Shadow Mode
@@ -154,4 +154,4 @@ bash scripts/start_live_policy.sh --max-frames 200 --state-estimation-config "$K
 终端 `Results:` 指向的目录中的 `state_estimation.jsonl`。
 仅比较已有结果时，直接把上述日志传给 `scripts/evaluate_state_estimation.py`
 的 `--input`，使用新的 `--output`。可用带真值的合成实验先核验模型及门控。
-[时间戳、配置与实验说明](README.md#evaluate-position-estimation)
+[时间戳、配置与实验说明](docs/LAB_PERCEPTION_CN.md)

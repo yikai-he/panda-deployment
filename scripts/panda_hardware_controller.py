@@ -4,7 +4,6 @@
 import argparse
 import errno
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -19,7 +18,6 @@ from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -29,6 +27,7 @@ from panda_deployment.control_protocol import (
     ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
     finite_vector, unit_quaternion,
 )
+from panda_deployment.lab_site import check_ros_transport
 from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
 from panda_deployment.cartesian_home import HOME
 from panda_deployment.reach_warnings import EventLog
@@ -67,23 +66,6 @@ MOTION_TEST_RFR = 5
 XYZ_SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock"
 TASK_HZ = 8.0
 GRIPPER_PERIOD_NS = 125_000_000
-
-
-def check_ros_transport(environ=None, *, networked=False):
-    environ = os.environ if environ is None else environ
-    master = urlparse(environ.get("ROS_MASTER_URI", ""))
-    ros_ip = environ.get("ROS_IP", "")
-    ipv4 = not environ.get("ROS_HOSTNAME") and environ.get("ROS_IPV6") != "on"
-    if networked:
-        if not (ipv4 and master.scheme == "http" and master.port and not master.username
-                and master.path in ("", "/") and not master.query and not master.fragment):
-            raise ValueError("networked ROS mode needs an HTTP IPv4 ROS Master and ROS_HOSTNAME unset")
-        for value in (master.hostname, ros_ip):
-            address = ipaddress.IPv4Address(value)
-            if address.is_unspecified or address.is_multicast or address.is_reserved:
-                raise ValueError("ROS Master and ROS_IP must be unicast IPv4 addresses")
-    elif not (ipv4 and master.scheme == "http" and master.hostname == ros_ip == "127.0.0.1" and master.port):
-        raise ValueError("use an isolated IPv4 loopback ROS master and ROS_IP=127.0.0.1 with ROS_HOSTNAME unset")
 
 
 def check_names(ros):

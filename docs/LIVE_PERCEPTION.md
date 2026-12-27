@@ -85,7 +85,7 @@ The loader checks the exact distribution version, native extension ABI and
 loaded origin in the main inference process before opening a camera. Each
 process uses one SDK for its full lifetime. The SDK path is read from the YAML
 after the launcher clears the inherited `PYTHONPATH`.
-[Camera selection and private setup](DAILY_STARTUP.md#l515-私人配置)
+[Camera selection and private setup](LAB_SETUP_CN.md)
 
 RealSense startup requires 10 consecutive valid RGB-D pairs by default. Each
 attempt has a 5-second frame deadline after opening the SDK pipeline. A timeout
@@ -122,7 +122,7 @@ by the configured serial after releasing the session. The SDK invalidates the
 old handles when submitting the reset. A fresh query checks for the same serial
 after the settling interval. A new SDK session then validates RGB-D warm-up.
 After startup, a timeout or disconnect ends acquisition and releases the session.
-[Lab setup and startup checks](DAILY_STARTUP.md#realsense-启动验收) · [SDK reset contract](https://github.com/realsenseai/librealsense/blob/v2.56.5/include/librealsense2/h/rs_device.h#L72-L78) · [Similar upstream startup report](https://github.com/realsenseai/librealsense/issues/15424)
+[Lab setup and startup checks](LAB_SETUP_CN.md) · [SDK reset contract](https://github.com/realsenseai/librealsense/blob/v2.56.5/include/librealsense2/h/rs_device.h#L72-L78) · [Similar upstream startup report](https://github.com/realsenseai/librealsense/issues/15424)
 
 `live_metrics.json` includes `camera_startup` for RealSense. It records the
 attempt count and outcomes, reset enablement, reset request count, whether each
@@ -136,7 +136,7 @@ depth coverage, actual timestamp domains, and skew for comparable timestamps.
 `pairs_within_threshold` counts only accepted pairs with comparable timestamps.
 An exit status of zero indicates successful capture. Check
 `capture.sync_validation` separately. Logs go to stderr.
-[Lab comparison commands](DAILY_STARTUP.md#realsense-启动验收)
+[Lab comparison commands](LAB_SETUP_CN.md)
 
 ## Diagnostic policy overlay
 

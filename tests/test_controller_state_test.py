@@ -26,6 +26,7 @@ def test_controller_only_reads(yaw):
     out = inspect_states("button", data(yaw))
     assert out["controller_samples"] == 6 and out["controller_status"] == "disarmed"
     assert out["execution_disabled"] and not out["motion_authorized"]
+    assert out["wrist_factor"] == .05
     assert out["task_home"] == bool(yaw)
     assert out["preview_j7_delta_deg"] == (None if yaw else -90.)
 
@@ -156,3 +157,27 @@ def test_capture_uses_repository_reader(monkeypatch, tmp_path, capsys):
     report = json.loads(capsys.readouterr().out.split("\n", 1)[1])
     assert report["execution_disabled"] and not report["motion_authorized"]
     assert report["samples"] == 101 and report["span_ms"] == 100
+
+
+def test_opti_state_only_loads_address_without_ros(tmp_path):
+    import os
+    import shutil
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("lab", "lab_startup_common.sh"):
+        shutil.copy(ROOT / "scripts" / name, scripts)
+    (scripts / "controller_state_test.py").write_text("import sys; print(*sys.argv[1:])")
+    local = tmp_path / "configs/local"
+    local.mkdir(parents=True)
+    (local / "opti.env").write_text("PANDA_ROBOT_ADDRESS=192.0.2.1\n")
+    env = {"PATH": os.environ["PATH"], "PANDA_ROBOT_ADDRESS": "192.0.2.2"}
+    cmd = [scripts / "lab", "button", "controller", "--state-only"]
+    assert subprocess.check_output(cmd, env=env).strip() == b"button --read 192.0.2.1"
+    (local / "opti.env").write_text("exit 99\n")
+    (scripts / "panda_hardware_controller.py").write_text("import sys; print(*sys.argv[1:])")
+    assert subprocess.check_output([scripts / "lab", "button", "stop"], env=env).strip() == b"xyz-access --stop"
+
+
+def test_retired_joint_home_has_no_fallback():
+    result = subprocess.run([ROOT / "scripts/panda_reset", "--joint-home", "--execute"], capture_output=True)
+    assert result.returncode == 2 and b"retired" in result.stderr

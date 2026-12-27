@@ -27,7 +27,7 @@
 
 原 stop_requested / stop_confirmed 继续描述中断处理。正常收尾时 stop_confirmed 为空。超时后即使成功停车，原超时仍然保留。
 
-[离线回放](../tests/test_phase6d.py) 将模拟末步预算缩至 120 ms，复现了已读到 Idle 但还没有满足 145 ms 延迟时，原代码报告 controlled_stop_not_stationary 的情况。新增 idle_observed_before_deadline 说明观测顺序，无法据此证明实物已静止。正式配置未变。
+[离线回放](../tests/test_reach_lifecycle.py) 将模拟末步预算缩至 120 ms，复现了已读到 Idle 但还没有满足 145 ms 延迟时，原代码报告 controlled_stop_not_stationary 的情况。新增 idle_observed_before_deadline 说明观测顺序，无法据此证明实物已静止。正式配置未变。
 
 ## 同一起点的五种收尾
 
@@ -58,7 +58,7 @@ T=$(mktemp -d)
 g++ -std=c++17 -O2 -I"$R/include" offline_experiments/phase6c/probe.cpp "$R/libruckig.a" -o "$T/probe"
 python3 -B offline_experiments/phase6d/termination.py "$T/probe" > "$T/termination.csv"
 diff -u offline_experiments/phase6d/termination.csv "$T/termination.csv"
-PYTHONPATH=src:. python -B -m pytest -q -p no:cacheprovider tests/test_phase6d.py tests/test_controller_replay.py
+PYTHONPATH=src:. python -B -m pytest -q -p no:cacheprovider tests/test_reach_lifecycle.py tests/test_controller_replay.py
 ```
 
 ## 验证结果

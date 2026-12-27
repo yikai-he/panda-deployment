@@ -48,7 +48,25 @@
 
 本次 Button 单次试验经现场负责人批准的 J7 实测速度上限为 0.5 rad/s。仅在该次命令前加 `PANDA_BUTTON_J7_TRIAL=1`，不要 export 或写入配置文件。先用 `PANDA_BUTTON_J7_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 离线核对。此值仅用于 J7 实测速度保护，不改变规划速度。原先触发停车的 0.01765 rad/s 将不再触发这一项保护。末端角速度、J7 期望速度、静止与停车检查保持原值。
 
-本次 Button 全关节试验单独使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1`，无需同时设置 J7 开关。只在单次命令前指定，勿导出。用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 核对两个实测上限均为 0.5 rad/s。转腕期间 J1–J6 的实测速度保护阈值为默认值的 100 倍，原 J3 速度事件将不再触发该项保护。J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度限制 0.005 rad/s。启动、停车、其他任务及策略执行不变。此配置尚未通过实机验收。
+本次 Button 全关节试验单独使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1`，无需同时设置 J7 开关。只在单次命令前指定，勿导出。用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=1 /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 核对两个实测上限均为 0.5 rad/s。转腕期间 J1–J6 的实测速度保护阈值为默认值的 100 倍，原 J3 速度事件将不再触发该项保护。J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度限制 0.005 rad/s。启动、停车、其他任务及策略执行不变。此配置已完成一次 Button 转腕。
+
+新版 Button 试验使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=j7-2`。相对上述全关节试验，仅把运动中 J7 实测保护阈值从 0.5 提高到 2.0 rad/s，J1–J6 仍为 0.5 rad/s，J7 期望速度上限仍为 0.016 rad/s。旧值 `1` 保持原行为。新版尚未实机验证。
+
+### Button 转腕提速与独立回零
+
+本次试验仅在命令前指定 `PANDA_BUTTON_ALL_JOINTS_TRIAL=lab`，不要 export。旧开关继续使用 0.003。新模式的速度、加速度和加加速度因子均取 Lab-v3 的 0.05。J7 规划速度上限约 0.1305 rad/s，90° 离线轨迹约 12.47 秒，未计入确认及启动时间。运动中 J7 实测、期望和末端角速度检查上限均为 2 rad/s，J1–J6 实测仍为 0.5 rad/s。预览中的 `wrist_angular_limit_rad_s` 用于转腕，`max_angular_speed_rad_s` 仍为 0.016，用于常规 Home 和静止复核。2 rad/s 是软件监督阈值，不能作为实际速度目标。新模式与回零均待现场验收。
+
+离线预览不连接设备，核对两个方向的目标四元数、因子和上限。
+
+```bash
+PANDA_BUTTON_ALL_JOINTS_TRIAL=lab ./scripts/panda_wrist_zero --check-sdk
+PANDA_BUTTON_ALL_JOINTS_TRIAL=lab /usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk
+```
+
+独立回零仅适用于 Button 空载张开夹爪、末端竖直且已在 Home XYZ 的情况。先按现场流程停稳并退出原控制器，确认独占 FCI、工具配置、碰撞设置、整条路径及急停条件。回零目标为相对 MA Home 绕 Base Z 的 0°，不把 J7 关节值置零。回零不发送夹爪指令，不做 XYZ 移动，不启动策略或控制器。已到位时直接退出。下列两条是独立的实机验收阶段，勿连续执行。
+
+1. 现场确认后使用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=lab ./scripts/panda_wrist_zero --reviewed-home --confirm-fci-and-collision-settings`。核对转腕预览。从 Button +90° 回零时 J7 预计约 +90°。若与现场不符，取消确认。检查 `completed` 或 `already_home`。有转腕时记录在 `outputs/wrist_button_zero_*.jsonl`。
+2. 回零验收后，独立复核再用 `PANDA_BUTTON_ALL_JOINTS_TRIAL=lab ./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`。J7 预计约 −90°。回到 Button 姿态后启动 ROS 控制器。异常中止后保留日志，先检查原因。
 
 ### 转腕日志
 

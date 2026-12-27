@@ -263,3 +263,34 @@ def test_button_all_joint_trial_is_separate(monkeypatch, capsys):
         with pytest.raises(SystemExit):
             cli.main(["--task", "hammer"])
         monkeypatch.delenv(switch)
+
+
+def test_button_j7_two_trial(monkeypatch, capsys):
+    monkeypatch.setenv("PANDA_BUTTON_ALL_JOINTS_TRIAL", "j7-2")
+    assert cli.main(["--task", "button"]) == 0
+    route = json.loads(capsys.readouterr().out)["route"]
+    assert route["measured_j1_j6_limit_rad_s"] == .5
+    assert route["measured_j7_limit_rad_s"] == 2.
+    assert route["max_angular_speed_rad_s"] == .016
+    with pytest.raises(SystemExit):
+        cli.main(["--task", "reach"])
+
+
+def test_zero_wrapper_lab_profile(monkeypatch, capsys):
+    monkeypatch.setenv("PANDA_BUTTON_ALL_JOINTS_TRIAL", "lab")
+    cmd = [str(ROOT / "scripts/panda_wrist_zero")]
+    info = json.loads(subprocess.check_output(cmd))
+    assert info["wrist_zero"] and info["target_xyzw"] == [0, 0, 0, 1]
+    assert info["execution_disabled"] and not info["controller_startup"] and not info["gripper_commands"]
+    route = info["route"]
+    assert route["wrist_factor"] == home.LAB_REACH_FACTOR == .05
+    assert route["wrist_angular_limit_rad_s"] == route["measured_j7_limit_rad_s"] == 2.
+    assert route["max_angular_speed_rad_s"] == .016 and route["measured_j1_j6_limit_rad_s"] == .5
+    assert subprocess.run(cmd + ["--execute-direct"]).returncode == 2
+    assert cli.main(["--task","button"]) == 0
+    forward = json.loads(capsys.readouterr().out)
+    assert forward["route"] == route and not forward["wrist_zero"]
+    with pytest.raises(SystemExit):
+        cli.main(["--task", "hammer"])
+    with pytest.raises(SystemExit):
+        cli.main(["--task", "button", "--wrist-zero", "--prepare-controller"])

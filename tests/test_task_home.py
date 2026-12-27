@@ -518,3 +518,107 @@ def test_button_all_joints_feedback_only(joint):
     raw.q[joint] += .006
     with pytest.raises(RuntimeError, match="corridor"):
         plan.check_axes(reader.read_state(), raw, route)
+
+
+def test_button_j7_two_motion_boundary():
+    from dataclasses import replace
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    route = replace(home.LAB_TASK_START, measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
+    raw = wrist_frame(0, 0.)
+    reader = FrankyReadOnlyBackend(lambda: raw)
+    plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
+                                   start_xyzw("button"), route)
+    raw.dq[6] = -2.
+    plan.check_axes(reader.read_state(), raw, route)
+    with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+        plan.check_axes(reader.read_state(), raw, route, resting=True)
+    raw.dq[6] = 2.00001
+    with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+        plan.check_axes(reader.read_state(), raw, route)
+    raw.dq[6], raw.dq_d[6] = 0., .01601
+    with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+        plan.check_axes(reader.read_state(), raw, route)
+
+
+@pytest.mark.parametrize("yaw,dx,expected", [
+    (0., 0., "already_home"), (.04, 0., "cancelled"),
+    (math.pi/2, 0., "cancelled"), (math.pi/2, .01, "Home XYZ")])
+def test_zero_no_cartesian_fallback(rig, yaw, dx, expected):
+    from dataclasses import replace
+    route = replace(home.LAB_TASK_START, wrist_factor=.05, wrist_angular_limit_rad_s=2.,
+                    measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
+    states = iter(wrist_frame(i, yaw, dx=dx) for i in range(3))
+    type(rig.robot).state = property(lambda _: next(states))
+    waypoint_mock(rig.sdk)
+    confirm = Mock(return_value=False)
+    def start():
+        home.run_home(rig.sdk, rig.robot, Limits.lab_task("button"), route,
+                      lambda e, **kw: rig.events.append(e), startup_confirm=confirm,
+                      monitor=lambda: None, wrist_zero=True)
+    if expected == "already_home":
+        start()
+        assert rig.events[-1] == expected
+        confirm.assert_not_called()
+    else:
+        with pytest.raises(RuntimeError, match=expected):
+            start()
+    if expected == "cancelled":
+        confirm.assert_called_once_with("wrist")
+        rig.sdk.RelativeDynamicsFactor.assert_called_once_with(.05, .05, .05)
+        assert rig.sdk.JointState.call_args.args[0][-1, 0] == pytest.approx(.699)
+    rig.sdk.CartesianMotion.assert_not_called()
+    rig.robot.move.assert_not_called()
+
+
+@pytest.mark.parametrize("zero", [False, True])
+def test_lab_wrist_both_directions(rig, zero):
+    from dataclasses import replace
+    route = replace(home.LAB_TASK_START, wrist_factor=.05, wrist_angular_limit_rad_s=2.,
+                    measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
+    start, end = (math.pi/2, 0.) if zero else (0., math.pi/2)
+    n = 280
+    def rows():
+        for i in range(6):
+            yield wrist_frame(i, start)
+        for i in range(1, n+1):
+            u = math.pi*i/n
+            r = wrist_frame(5+i, start+(end-start)*(1-math.cos(u))/2)
+            r.robot_mode.name = "Move"
+            r.dq[6] = r.dq_d[6] = -(end-start)*math.sin(u)*math.pi/(2*n*.07)
+            yield r
+        for i in range(6, 11):
+            yield wrist_frame(n+i, end)
+    stream = rows()
+    type(rig.robot).state = property(lambda _: next(stream))
+    waypoint_mock(rig.sdk)
+    rig.robot.poll_motion.side_effect = [True,True]+[False]*(n-1)+[True]
+    home.run_home(rig.sdk, rig.robot, Limits.lab_task("button"), route,
+                  lambda e, **kw: rig.events.append(e), startup_confirm=lambda kind: kind == "wrist",
+                  monitor=lambda: None, wrist_zero=zero)
+    rig.sdk.RelativeDynamicsFactor.assert_called_with(.05, .05, .05)
+    assert rig.events[-1] == "completed"
+    rig.robot.stop.assert_not_called()
+
+
+def test_lab_wrist_guards_and_rest():
+    from dataclasses import replace
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    route = replace(home.LAB_TASK_START, wrist_factor=.05, wrist_angular_limit_rad_s=2.,
+                    measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
+    raw = wrist_frame(0, 0.)
+    reader = FrankyReadOnlyBackend(lambda: raw)
+    plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
+                                   start_xyzw("button"), route)
+    raw.dq_d[6] = .1305
+    plan.check_axes(reader.read_state(), raw, route)
+    with pytest.raises(RuntimeError, match="planner still moving"):
+        plan.check_axes(reader.read_state(), raw, route, resting=True)
+    raw.dq_d[6] = -2.00001
+    with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+        plan.check_axes(reader.read_state(), raw, route)
+    raw.dq_d[6], raw.dq[6] = 0., .13
+    with pytest.raises(RuntimeError, match="wrist velocity exceeded"):
+        plan.check_axes(reader.read_state(), raw, route, resting=True)
+    raw.dq[2] = .50001
+    with pytest.raises(RuntimeError, match="measured J3"):
+        plan.check_axes(reader.read_state(), raw, route)

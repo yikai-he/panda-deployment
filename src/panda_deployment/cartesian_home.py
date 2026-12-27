@@ -27,6 +27,8 @@ class HomePoseLimits:
     max_angular_speed_rad_s: float
     home_tolerance_m: float
     home_tolerance_rad: float
+    wrist_factor: float = .003
+    wrist_angular_limit_rad_s: float = .016
     measured_j7_limit_rad_s: float = .016
     measured_j1_j6_limit_rad_s: float = STATIONARY_JOINT_RAD_S
 
@@ -92,7 +94,8 @@ def needs_wrist(sample, command_xyzw, target):
     return max(orientation_error(q, target) for q in poses) > math.radians(DIRECT_HOME_START_LIMIT_DEG) + 1e-12
 
 
-def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=None, monitor=None, trace=None):
+def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=None, monitor=None, trace=None,
+             wrist_zero=False):
     if not limits.contains(HOME) or route.home_tolerance_m > limits.tracking_error_limit_m:
         raise ValueError("Home must fit inside the workspace and tracking limit")
     raw = None
@@ -112,6 +115,8 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             output(event, **details)
 
     reader = FrankyReadOnlyBackend(read)
+    # Use the trial angular limit only during a live joint transfer.
+    wrist_route = replace(route, max_angular_speed_rad_s=route.wrist_angular_limit_rad_s)
 
     def snapshot(previous=None, active=False, transfer=None):
         if monitor is not None:
@@ -123,7 +128,8 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
         check_motion_safety(sample, raw, limits, active=active, joint=transfer is not None)
         if warnings is not None:
             warnings.speed(sample, limits.measured_ee_speed_warning_m_s)
-        command, orientation = check_pose(sample, raw, limits, route, joint=transfer is not None)
+        pose_route = wrist_route if transfer is not None and active else route
+        command, orientation = check_pose(sample, raw, limits, pose_route, joint=transfer is not None)
         if not active and not planner_at_rest(raw, sample):
             raise RuntimeError("Cartesian planner is not at rest")
         return sample, command, orientation
@@ -146,8 +152,10 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
                 return sample, command, orientation
             previous = sample
 
-    target = home_orientation(limits)
-    motion = home_motion(sdk, limits)
+    if wrist_zero and (startup_confirm is None or monitor is None):
+        raise RuntimeError("wrist zero requires supervised startup")
+    target = XYZW if wrist_zero else home_orientation(limits)
+    motion = None if wrist_zero else home_motion(sdk, limits)
     if not robot.poll_motion():
         raise RuntimeError("another motion is active")
     start, cmd, quat = await_rest()
@@ -162,10 +170,11 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
     if startup_confirm is not None:
         if monitor is None:
             raise RuntimeError("task startup requires gripper monitoring")
-        if needs_wrist(start, quat, target):
+        if wrist_zero or needs_wrist(start, quat, target):
             wrist = WristTransfer.plan(start, raw, cmd, quat, target, route)
             motion = wrist.motion(sdk)
             emit("wrist_preview", start_q_rad=wrist.start, target_q_rad=wrist.end,
+                 wrist_factor=wrist.factor, wrist_angular_limit_rad_s=route.wrist_angular_limit_rad_s,
                  delta_j7_deg=math.degrees(wrist.end[6] - wrist.start[6]), timeout_s=wrist.timeout)
         if not startup_confirm("wrist" if wrist else "home"):
             raise RuntimeError("task Home cancelled")

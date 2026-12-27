@@ -14,9 +14,9 @@ from dataclasses import asdict, replace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.cartesian_home import (
-    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, home_orientation, factors, home_motion, run_home,
+    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, XYZW, home_orientation, factors, home_motion, run_home,
 )
-from panda_deployment.franky_motion import Limits, open_robot
+from panda_deployment.franky_motion import LAB_REACH_FACTOR, Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.home_trace import HomeTrace
 from panda_deployment.lab_tasks import DYNAMIC_TASKS
@@ -81,6 +81,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
     parser.add_argument("--task", choices=("reach", *DYNAMIC_TASKS))
     parser.add_argument("--reviewed-home", action="store_true")
+    parser.add_argument("--wrist-zero", action="store_true", help="return open Button tool to MA zero yaw using J7 only")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
@@ -99,17 +100,26 @@ def main(argv=None):
     if args.execute and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
     args.task = args.task or "reach"
+    if args.wrist_zero and args.task != "button":
+        parser.error("--wrist-zero requires --task button")
     route = LAB_TASK_START
     # The reviewed exception is specific to one Button invocation.
-    all_joints = os.environ.get("PANDA_BUTTON_ALL_JOINTS_TRIAL") == "1"
+    trial = os.environ.get("PANDA_BUTTON_ALL_JOINTS_TRIAL", "0")
+    if trial not in ("0", "1", "j7-2", "lab"):
+        parser.error("PANDA_BUTTON_ALL_JOINTS_TRIAL must be 0, 1, j7-2 or lab")
+    all_joints = trial != "0"
     if all_joints or os.environ.get("PANDA_BUTTON_J7_TRIAL") == "1":
         if args.task != "button":
             parser.error("Wrist trial applies only to Button")
-        route = replace(route, measured_j7_limit_rad_s=.5)
+        route = replace(route, measured_j7_limit_rad_s=2.0 if trial in ("j7-2", "lab") else .5)
         if all_joints:
             route = replace(route, measured_j1_j6_limit_rad_s=.5)
+        if trial == "lab":
+            route = replace(route, wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.)
     limits = Limits.lab_task(args.task)
-    preview = dict(task=args.task, controller_startup=args.prepare_controller, home_id="ma-cartesian", target_ee_base_m=HOME, target_xyzw=home_orientation(limits),
+    preview = dict(task=args.task, controller_startup=args.prepare_controller and not args.wrist_zero,
+                   wrist_zero=args.wrist_zero, home_id="ma-cartesian", target_ee_base_m=HOME,
+                   target_xyzw=XYZW if args.wrist_zero else home_orientation(limits),
                    reference="Absolute", execution_disabled=not args.execute,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
                    tcp_workspace_min_base_m=limits.tcp_workspace[0],
@@ -135,7 +145,7 @@ def main(argv=None):
         # Exercise the actual binding and read back a synthetic absolute pose.
         # This object is discarded in this SDK-only process.
         q = (0., 0., 0., -2., 0., 2., .7)
-        WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q).motion(franky)
+        WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q, route.wrist_factor).motion(franky)
         preview["sdk_constructors_checked"] = True
     print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
     if not args.execute:
@@ -153,7 +163,7 @@ def main(argv=None):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
-    trace = HomeTrace(args.task, route)
+    trace = HomeTrace("button_zero" if args.wrist_zero else args.task, route)
     events = EventLog(logging.getLogger("panda.cartesian_home"))
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
@@ -161,7 +171,8 @@ def main(argv=None):
         with gripper_guard(args.task) if args.prepare_controller else nullcontext() as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task)
             run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
-                     startup_confirm=confirm_startup if args.prepare_controller else None, monitor=monitor)
+                     startup_confirm=confirm_startup if args.prepare_controller else None, monitor=monitor,
+                     wrist_zero=args.wrist_zero)
     finally:
         error = sys.exc_info()[1]
         if error is not None and trace.preview is not None:

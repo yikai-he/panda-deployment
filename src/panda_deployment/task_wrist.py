@@ -14,6 +14,7 @@ class WristTransfer:
     end: tuple
     source_xyzw: tuple
     measured_start: tuple
+    factor: float = .003
 
     @classmethod
     def plan(cls, sample, raw, cmd, quat, target, route):
@@ -33,7 +34,7 @@ class WristTransfer:
         end = (*q[:6], q[6] + delta)
         for pos in (q, end):
             cls.check_bounds(pos)
-        plan = cls(q, end, source, tuple(sample.joint_positions_rad))
+        plan = cls(q, end, source, tuple(sample.joint_positions_rad), route.wrist_factor)
         plan.check(sample, raw, cmd, quat, route, resting=True)
         return plan
 
@@ -50,7 +51,7 @@ class WristTransfer:
         if resting and stationary_issue(dq):
             raise RuntimeError("wrist planner still moving")
         measured_j7 = sample.joint_velocities_rad_s[6]
-        limit = route.max_angular_speed_rad_s
+        limit = route.max_angular_speed_rad_s if resting else route.wrist_angular_limit_rad_s
         measured_limit = limit if resting else route.measured_j7_limit_rad_s
         if abs(dq[6]) > limit or abs(measured_j7) > measured_limit:
             # Preserve the triggering sample. The caller handles stopping before logging.
@@ -104,4 +105,4 @@ class WristTransfer:
                 or not np.array_equal(point.target.velocity, np.zeros(7))):
             raise RuntimeError("SDK wrist waypoint disagrees with preview")
         return sdk.JointWaypointMotion([point], relative_dynamics_factor=sdk.RelativeDynamicsFactor(
-            .003, .003, .003), return_when_finished=True)
+            self.factor, self.factor, self.factor), return_when_finished=True)

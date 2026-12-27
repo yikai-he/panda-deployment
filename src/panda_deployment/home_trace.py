@@ -11,7 +11,8 @@ class HomeTrace:
         self.task = task
         self.limit = route.measured_j7_limit_rad_s
         self.j1_j6_limit = route.measured_j1_j6_limit_rad_s
-        self.desired_limit = route.max_angular_speed_rad_s
+        self.desired_limit = route.wrist_angular_limit_rad_s
+        self.wrist_factor = route.wrist_factor
         self.rows = deque(maxlen=capacity)
         self.dropped = 0
         self.phase = "precheck"
@@ -53,7 +54,7 @@ class HomeTrace:
         moving = [r for r in self.rows if r["event"] == "sample" and r["phase"] == "motion"]
         summary = dict(task=self.task, path=str(path), dropped=self.dropped,
                        unavailable=sum(r["event"] == "sample_unavailable" for r in self.rows),
-                       measured_j1_j6_limit_rad_s=self.j1_j6_limit,
+                       wrist_factor=self.wrist_factor, measured_j1_j6_limit_rad_s=self.j1_j6_limit,
                        motion_samples=len(moving), limit_rad_s=self.limit, desired_limit_rad_s=self.desired_limit,
                        stop_confirmed=any(r["event"] == "stop_confirmed" for r in self.rows),
                        completed=any(r["event"] == "completed" for r in self.rows),

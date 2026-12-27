@@ -154,3 +154,6 @@ Makefile
 /configs/*.limits.json
 /configs/*.bak
 /configs/*.orig
+
+# Local quarantined SDK files
+/.runtime/

@@ -233,15 +233,15 @@ def test_sdk_check_introspects_robot_without_constructing_reading_or_opening_soc
 
     state_type = type("RobotState", (), {
         field: property(forbidden)
-        for field in ("O_T_EE", "q", "dq", "O_dP_EE_c", "time", "robot_mode",
+        for field in ("O_T_EE", "O_T_EE_d", "O_T_EE_c", "q", "q_d", "dq", "dq_d", "O_dP_EE_c", "time", "robot_mode",
                       "current_errors", "last_motion_errors")
     })
     duration_type = type("Duration", (), {"to_msec": forbidden})
     monkeypatch.setitem(sys.modules, "franky", SimpleNamespace(
-        Robot=Robot, RobotState=state_type, Duration=duration_type,
+        Robot=Robot, RobotState=state_type, Duration=duration_type, __file__="mock",
     ))
     monkeypatch.setattr(socket, "socket", forbidden)
-    monkeypatch.setattr(franky_sdk.importlib.metadata, "version", lambda _: "0.9.1")
+    monkeypatch.setattr(franky_sdk, "load_project_sdk", lambda: sys.modules["franky"])
     monkeypatch.setattr(franky_sdk, "_loaded_libfranka_versions", lambda _: ["0.9.2"])
 
     assert cli.main(["--check-sdk"]) == (0 if sys.version_info[:2] == (3, 8) else 1)

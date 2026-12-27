@@ -23,3 +23,9 @@ PYTHONPATH=src:. python3 -m pytest -q tests/test_task_home.py
 - 仅在测试替身中模拟切换。覆盖五任务 25 种起终点组合，其中三条不同方向的完整模拟轨迹串联 Reach、Button、Hammer 和 Reach。相同 Home 无须转腕。另用事故终点关节数据与模拟反馈混合注入故障。没有完整实机轨迹或碰撞模型，不能据此认定路径、工具、线缆和制动净空合格。
 
 恢复前仍需现场负责人复核原始事件、安装工具与负载、完整 SDK 构建和停止行为，以及各条路径的实际净空。禁止将此补丁作为恢复实机的依据。
+
+## 项目内离线 SDK 检查
+
+在 Opti 的部署仓库根目录执行 `/usr/bin/python3 -I -B ~/Downloads/franky-review.pyz`。首次运行从归档读取修补版扩展，从当前用户已有的 franky_panda.libs 复制四个指纹匹配的依赖，只写入项目的 .runtime/franky-091-review1。再次运行只校验。需要系统 Python 3.8 能在隔离模式下导入 NumPy。工具不创建 Robot 或 Gripper，不运行控制器。仅运行可信来源且校验过的归档。
+
+检查包内和磁盘文件、已加载模块与动态库来源，拒绝旧版已加载、额外文件、符号链接重定向或指纹不匹配。使用本机文件指纹检测误用，不能防御已被控制的主机。matches_target_python_abi_and_versions 为 true 仅代表导入与接口检查通过，execution_disabled 始终为 true。共用 FCI 连接仍禁止，不能将检查结果用作运动许可。

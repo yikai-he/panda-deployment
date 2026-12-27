@@ -1,6 +1,6 @@
 """Offline version inspection for the supported Franky ABI."""
 
-import importlib.metadata
+from .project_franky import load_project_sdk
 import inspect
 import re
 import sys
@@ -21,11 +21,11 @@ def _loaded_libfranka_versions(mappings):
 
 
 def check_sdk():
-    import franky
+    franky = load_project_sdk()
 
     required = {
         "Robot": ("state",),
-        "RobotState": ("O_T_EE", "q", "dq", "O_dP_EE_c", "time", "robot_mode",
+        "RobotState": ("O_T_EE", "O_T_EE_d", "O_T_EE_c", "q", "q_d", "dq", "dq_d", "O_dP_EE_c", "time", "robot_mode",
                        "current_errors", "last_motion_errors"),
         "Duration": ("to_msec",),
     }
@@ -37,8 +37,10 @@ def check_sdk():
         if inspect.getattr_static(getattr(franky, type_name, None), member, absent) is absent
     ]
     versions = _loaded_libfranka_versions(Path("/proc/self/maps").read_text())
-    version = importlib.metadata.version("franky-panda")
+    version = "0.9.1"  # Identified by pinned files, independent of user site metadata.
     return {
+        "runtime": "franky-091-review1",
+        "module": str(franky.__file__),
         "python": sys.version.split()[0],
         "franky_panda_version": version,
         "loaded_libfranka_versions": versions,

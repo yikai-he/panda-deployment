@@ -2,13 +2,15 @@
 
 独立进程使用 libfranka 0.9.2 的 Robot::read 读取 101 个样本。避免构造 franky.Robot 时写碰撞阈值。不会发布 ROS 状态或动作，不会解除项目隔离。需要独占已有 FCI 连接条件，不能与运行中的控制器并用。没有现场设备测试。
 
-在已配置项目私有运行库的 Opti 仓库根目录，使用 Python 3.8 和 -I -B 运行 panda-state-review.pyz。--read 后接现场 FCI 的 IPv4 地址，--replay 后接已经保存的原始 JSONL。两者互斥。真实采集只在 outputs 写入新的原始记录。静态采样结果不能证明运动和制动安全。
+在已配置项目私有运行库的 Opti 仓库根目录，使用 Python 3.8 和 -I -B 运行 `scripts/panda-state-review.pyz`。--read 后接现场 FCI 的 IPv4 地址，--replay 后接已经保存的原始 JSONL。两者互斥。真实采集只在 outputs 写入新的原始记录。静态采样结果不能证明运动和制动安全。
 
 read.cpp 是采集程序，synthetic.cpp 仅输出模拟帧。使用 Franky 离线复核的 Ubuntu 20.04 用户空间、旧 libstdc++ ABI 和隔离 libfranka 构建。build.py 在打包前检查已审核的二进制指纹和 Robot 符号。模拟数据最后一帧注入 Reflex、Z 碰撞标志及损坏的指令矩阵。测试包括完整 101 帧回放和拒绝截断数据。
 
+采集回调只将 101 个完整的 RobotState 逐帧复制到预分配的缓冲区。结束读取并释放连接后再格式化输出。保留原始时间戳，不补帧、不重试。这样减少了回调内的工作量，但不能保证不发生设备时间缺口。仅凭缺口无法判断网络是否丢包。
+
 ## Opti 控制器只读测试
 
-确认没有其他进程使用 FCI 后，在 Opti 仓库根目录执行以下命令。需要已经安装的项目私有 Franky 运行库和现有的 ~/Downloads/panda-state-review.pyz。只提取并校验归档中的 state_read 二进制。
+确认没有其他进程使用 FCI 后，在 Opti 仓库根目录执行以下命令。需要已安装的项目私有 Franky 运行库。只读采集包随 Git 更新，路径为 `scripts/panda-state-review.pyz`。不再读取 Downloads 中的旧包。只提取并校验归档中的 state_read 二进制。
 
 ```bash
 PANDA_ROBOT_ADDRESS=192.168.178.12 ./scripts/lab button controller --state-only

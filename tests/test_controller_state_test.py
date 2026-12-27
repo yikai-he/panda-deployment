@@ -123,3 +123,36 @@ def test_diagnostic_refuses_invalid_rotation():
     invalid = [0.] * 15 + [1.]
     with pytest.raises(ValueError, match="sample 17: O_T_EE_d"):
         diagnose_recording("button", data(change={"O_T_EE_d": invalid}))
+
+
+def test_packaged_reader_matches_pinned_binary_and_source():
+    import hashlib
+    import zipfile
+    from panda_deployment.state_review import HASH
+
+    source = ROOT / "offline_experiments/franky_091/state_review"
+    package = ROOT / "src/panda_deployment"
+    with zipfile.ZipFile(ROOT / "scripts/panda-state-review.pyz") as archive:
+        assert hashlib.sha256(archive.read("state_read")).hexdigest() == HASH
+        for name in ("read.cpp", "buffer.hpp"):
+            assert archive.read(name) == (source / name).read_bytes()
+        assert archive.read("__main__.py") == (package / "state_review.py").read_bytes()
+        assert archive.read("project_franky.py") == (package / "project_franky.py").read_bytes()
+
+
+def test_capture_uses_repository_reader(monkeypatch, tmp_path, capsys):
+    from scripts import controller_state_test as cli
+
+    def fake_capture(address, archive):
+        assert address == "192.0.2.1"
+        assert archive == tmp_path / "scripts/panda-state-review.pyz"
+        return data()
+
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
+    monkeypatch.setattr(cli, "capture", fake_capture)
+    monkeypatch.setattr(sys, "argv", ["test", "button", "--read", "192.0.2.1"])
+    cli.main()
+    report = json.loads(capsys.readouterr().out.split("\n", 1)[1])
+    assert report["execution_disabled"] and not report["motion_authorized"]
+    assert report["samples"] == 101 and report["span_ms"] == 100

@@ -19,4 +19,5 @@ with zipfile.ZipFile(sys.argv[2],"x",zipfile.ZIP_DEFLATED) as z:
     z.write(exe,"state_read")
     z.write(review,"__main__.py")
     z.write(here/"read.cpp","read.cpp")
+    z.write(here/"buffer.hpp","buffer.hpp")
     z.write(here.parents[2]/"src/panda_deployment/project_franky.py","project_franky.py")

@@ -16,7 +16,7 @@ if __package__:
 else:
     from project_franky import FILES, RUNTIME
 
-HASH = "f2a276fca28d77cca18a593c42d2c04fd1116ea5571bcc002a1845982ba5d898"
+HASH = "6a86ce1c07827946a98dc29c8e89f4c0c86e56320580ffe59e1c47864fc0c93b"
 
 
 def capture(address, archive=None):

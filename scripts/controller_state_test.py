@@ -121,7 +121,7 @@ def main():
         load_lab_controller(args.task, None)
         if not check_sdk()["matches_target_python_abi_and_versions"]:
             raise RuntimeError("project SDK mismatch")
-        data = capture(args.read, Path.home() / "Downloads/panda-state-review.pyz")
+        data = capture(args.read, ROOT / "scripts/panda-state-review.pyz")
         path = ROOT / "outputs" / f"controller_state_{time.time_ns()}.jsonl"
         path.parent.mkdir(exist_ok=True)
         with path.open("xb") as stream:

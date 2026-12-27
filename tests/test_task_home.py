@@ -122,7 +122,7 @@ def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
     # Only the test double can pass the quarantined wrist constructor.
     sentinel = object()
     monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
-    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows = [wrist_frame(i, 0.) for i in range(10)]
     setattr(rows[6], field, [0.] * 16)
     rig.robot.poll_motion.side_effect = [True, True, False]
     error = ValueError if field == "O_T_EE_d" else FrankyStateReadError
@@ -243,10 +243,16 @@ def test_full_synthetic_handoff(rig, monkeypatch, source, target):
             r.dq[6] = r.dq_d[6] = -(end-start)*math.sin(u)*math.pi/(2*n*.07)
             r.O_T_EE_c = [0.]*16  # unused only during the simulated joint phase
             yield r
-        for i in range(2):
-            yield wrist_frame(6+n+i, end)
+        # Idle and zero joint speeds alone must not end the handoff.
+        yield wrist_frame(6+n, end, dx=.00014)
+        yield wrist_frame(7+n, end)
+        yield wrist_frame(8+n, end)
+        settled.append(True)
+        yield wrist_frame(9+n, end)
+    settled = []
     mock_wrist_move(rig, monkeypatch, rows(), target, [True,True]+[False]*(n-1)+[True])
     assert rig.events[-1] == "completed"
+    assert settled
     rig.robot.stop.assert_not_called()
 
 
@@ -271,3 +277,23 @@ def test_incident_joint_positions_rejected_even_with_zero_rates(rig, monkeypatch
         mock_wrist_move(rig, monkeypatch, rows)
     rig.robot.stop.assert_called_once()
     assert "stop_confirmed" not in rig.events
+
+
+@pytest.mark.parametrize("dx,yaw", [(0.00014, 0.), (0., 0.0007)])
+def test_wrist_needs_two_quiet_twists(rig, monkeypatch, dx, yaw):
+    # Both samples say Idle with zero joint velocities. Measured EE still
+    # moves on the second interval, well inside the Home pose tolerance.
+    rows = [wrist_frame(i, 0.) for i in range(12)]
+    rows[8] = wrist_frame(8, yaw, dx=dx)
+    rows[6].O_T_EE_d = [0.] * 16
+    consumed = []
+
+    def readings():
+        for i, row in enumerate(rows):
+            consumed.append(i)
+            yield row
+
+    with pytest.raises(ValueError, match="O_T_EE_d"):
+        mock_wrist_move(rig, monkeypatch, readings())
+    assert "stop_confirmed" in rig.events
+    assert consumed[-1] == 11

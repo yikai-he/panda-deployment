@@ -43,6 +43,9 @@ POLL_S = 0.020
 MAX_SAMPLE_AGE_NS = 100_000_000
 STOP_WAIT_S = 2.0
 STATIONARY_JOINT_RAD_S = 0.005
+# Offline wrist settlement criteria, independent of in-motion speed limits.
+WRIST_REST_LINEAR_M_S = 0.001
+WRIST_REST_ANGULAR_RAD_S = 0.005
 ORIENTATION_TOLERANCE_RAD = math.radians(1)
 
 
@@ -668,6 +671,15 @@ def landing_tolerance_m(distance):
     return max(0.001, 0.05 * distance)
 
 
+def wrist_twist_quiet(sample):
+    """Only count measured pose differences over a fresh, advancing interval."""
+    twist = sample.estimated_cartesian_velocity_base
+    return (twist is not None and sample.velocity_dt_ms is not None
+            and 0 < sample.velocity_dt_ms <= MAX_SAMPLE_AGE_NS / 1e6
+            and math.hypot(*twist.linear_m_s) <= WRIST_REST_LINEAR_M_S
+            and math.hypot(*twist.angular_rad_s) <= WRIST_REST_ANGULAR_RAD_S)
+
+
 def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint, verify_joint=None):
     # A rejected submission or a failed poll may already have joined the worker.
     # Do not start a fresh stop trajectory on an idle robot.
@@ -703,7 +715,8 @@ def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint, verify
             if verify_joint is None:
                 raise RuntimeError("joint stop verifier missing")
             verify_joint(sample)
-        if sample.robot_mode == "Idle" and not stationary_issue(sample.joint_velocities_rad_s):
+        if (sample.robot_mode == "Idle" and not stationary_issue(sample.joint_velocities_rad_s)
+                and (not joint or wrist_twist_quiet(sample))):
             count += 1
             if count == 2 and time.monotonic() < deadline:
                 emit("stop_confirmed")

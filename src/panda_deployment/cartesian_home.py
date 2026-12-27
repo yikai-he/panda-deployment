@@ -9,7 +9,7 @@ from .task_wrist import WristTransfer
 from .control_protocol import finite_vector
 from .franky_motion import (
     LAB_HOME_EE, LAB_REACH_FACTOR, ORIENTATION_TOLERANCE_RAD, POLL_S, check_sample_timing, check_motion_safety, reference_pose,
-    confirm_home_stop, orientation_error, planner_at_rest, stationary_issue,
+    confirm_home_stop, orientation_error, planner_at_rest, stationary_issue, wrist_twist_quiet,
 )
 from .franky_readonly import FrankyReadOnlyBackend
 
@@ -205,7 +205,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
                 joined = robot.poll_motion()
                 continue
             if (sample.robot_mode != "Idle" or stationary_issue(sample.joint_velocities_rad_s)
-                    or not planner_at_rest(raw, sample)):
+                    or (wrist and not wrist_twist_quiet(sample)) or not planner_at_rest(raw, sample)):
                 settled = 0
                 continue
             if wrist:

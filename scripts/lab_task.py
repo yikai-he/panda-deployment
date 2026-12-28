@@ -102,11 +102,14 @@ def main(role, argv):
         readonly.add_argument("--preview-only", action="store_true", help="只读预览，默认使用内置限位")
         parser.add_argument("--episode", type=Path)
         parser.add_argument("--limits", type=Path)
+        parser.add_argument("--when-ready", action="store_true", help="自动初始化后等待新策略并启动一轮")
         parser.add_argument("--auto-init", action="store_true", help="自动准备夹爪和任务 Home，可能立即运动")
         parser.add_argument("--reviewed-home", action="store_true")
-        parser.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，不授权策略")
+        parser.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，默认不授权策略")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
+    if role == "controller" and args.when_ready and not args.auto_init:
+        parser.error("--when-ready requires --auto-init")
     if role == "controller" and (args.start or args.reviewed_home or args.auto_init):
         if not (args.start and args.reviewed_home and args.task in HOME_TASKS and sys.stdin.isatty()):
             parser.error("Reviewed Lab startup requires an explicit task and a local terminal")
@@ -187,6 +190,11 @@ def main(role, argv):
             if auto:
                 if os.tcgetpgrp(0) != os.getpgrp() or not os.environ.get("PANDA_ROBOT_ADDRESS"):
                     parser.error("Automatic initialization needs a foreground Opti terminal and PANDA_ROBOT_ADDRESS")
+                if args.when_ready:
+                    from panda_deployment.robot_state import XYZ_SOCKET
+                    if XYZ_SOCKET.exists():
+                        parser.error("Existing controller socket. Check the previous controller before startup.")
+                    print("LIVE: initialization followed by one automatic policy start on READY.", flush=True)
                 result = subprocess.call([sys.executable, "-I", "-B", "scripts/controller_state_test.py",
                                           args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]], cwd=ROOT)
                 if result:
@@ -202,9 +210,16 @@ def main(role, argv):
                 result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
                 if result:
                     return result
-            return subprocess.call(["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
-                                    "ros_mode:=action-task", f"reviewed_home:={args.task}", *options, f"policy_hz:={CONTROL['control_freq']}",
-                                    "confirm_fci_and_collision_settings:=true"], cwd=ROOT)
+            launch = ["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
+                      "ros_mode:=action-task", f"reviewed_home:={args.task}", *options,
+                      f"policy_hz:={CONTROL['control_freq']}", "confirm_fci_and_collision_settings:=true"]
+            if args.when_ready:
+                if __package__:
+                    from .reach_session import launch_when_ready
+                else:
+                    from reach_session import launch_when_ready
+                return launch_when_ready(launch, args.task)
+            return subprocess.call(launch, cwd=ROOT)
         if not single_file and not (args.task == "reach" and (Path(cfg["artifact"]) / "manifest.json").is_file()):
             raise ValueError("需要 --checkpoint 或已配置的策略文件")
         local = ROOT / "configs/local"

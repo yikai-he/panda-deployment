@@ -722,3 +722,34 @@ def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind):
     owner.side_effect = RuntimeError("owner lost")
     with pytest.raises(RuntimeError, match="owner lost"):
         panda_cartesian_home.confirm_startup(kind, automatic=True)
+
+
+@pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
+def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task):
+    from scripts import reach_session
+    from panda_deployment import robot_state
+    spawn = Mock(return_value=0)
+    launch = Mock(return_value=0)
+    monkeypatch.setattr(reach_session, "launch_when_ready", spawn)
+    monkeypatch.setattr(robot_state, "XYZ_SOCKET", tmp_path / "fake.sock")
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp())
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
+    args = ["--task", task, "--start", "--reviewed-home", "--confirm-fci-and-collision-settings", "--when-ready"]
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", args)
+    launch.assert_not_called()
+    args.append("--auto-init")
+    launch.side_effect = [0, 0, 0, 9]
+    assert lab_task.main("controller", args) == 9
+    spawn.assert_not_called()
+    launch.side_effect = None
+    assert lab_task.main("controller", args) == 0
+    spawn.assert_called_once()
+    cmd, selected = spawn.call_args.args
+    assert selected == task and cmd[0] == "roslaunch" and "reviewed_home:=" + task in cmd
+    robot_state.XYZ_SOCKET.touch()
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", args)
+    assert launch.call_count == 8

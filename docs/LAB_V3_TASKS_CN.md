@@ -44,13 +44,14 @@
 
 ## 自动初始化与单轮预授权
 
-六个实机任务均支持这两个独立选项。默认保留手动流程。以 Window Open 为例，切换任务时三个命令须使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前先用原手动初始化和只读预演。
+六个实机任务都可以只用两个终端。以 Window Open 为例，切换任务时两机使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前先用原手动初始化和只读预演。
 
-1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings --auto-init`。启动命令即允许初始化运动。只读状态检查和 SDK 检查通过后，按任务自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。不再等待键盘输入。任一步失败即退出。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。准备完成后控制器保持 disarmed。
-2. 确认控制器 Idle、disarmed 后，在 Opti 第二个前台终端运行 `./scripts/lab window_open run --reviewed-home --when-ready`，提前授权下一轮。看到 Waiting 提示后再启动新策略。只读预演时将这条命令替换为 `./scripts/lab window_open run --preview-ready`，预演不会发送授权，完成后退出该策略。
-3. 在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。不要同时运行手动 run。不得把窗口任务的 review 当作 policy。
+1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings --auto-init --when-ready`。这条命令同时允许初始化运动和下一轮策略运动。只读状态和 SDK 检查通过后，程序自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
+2. 等 Opti 显示 `Waiting up to 60 s` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
-等待限时 60 秒，Ctrl+C 可取消。超时、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消，不自动重试。授权发出后，等待进程退出，控制器继续运行。此后软件停止使用 `./scripts/lab window_open stop`。下一轮需重新预授权并启动新策略。
+等待限时 60 秒。Ctrl+C、超时、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消等待，合并模式会请求关闭本次启动的控制器，不自动重试。授权发出后，Opti 终端继续运行控制器，不再自动授权。此后软件停止使用 `./scripts/lab window_open stop`。再次使用两终端流程前，确认已停稳并退出旧控制器、旧策略。
+
+仅使用 `--auto-init` 时仍只做初始化。只读预演需在未启用自动启动的控制器上，先运行 `./scripts/lab window_open run --preview-ready` 再启动新策略，预演不会发送授权。窗口任务的 `review` 也不触发自动启动。保留独立的 `run --reviewed-home --when-ready` 供已在运行的未授权控制器使用。
 
 自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。Button 和 Push Cuboid 还须在训练摆放范围内，Button 目标须在工作区，开关窗须通过摆放检查。独立腕部回零、手动复位和只读检查保留原有行为。下文的键盘输入说明仅适用于手动初始化。
 

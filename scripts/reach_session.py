@@ -1,4 +1,4 @@
-"""One Lab-v3 expert session. Only an explicit local run command can arm the controller."""
+"""One Lab-v3 session with manual or single-use local authorization."""
 from collections import deque
 import fcntl
 from itertools import chain
@@ -76,18 +76,21 @@ def run(ros, string, task="reach"):
                     "xyz-access", "--authorize-task", str(STEPS), str(speed), str(force)], check=True)
 
 
-def wait_ready(ros, string, task, *, grant=None):
+def wait_ready(ros, string, task, *, grant=None, controller=None):
     """Pin one controller and one new policy. Never reuse a recovered READY."""
     deadline = time.monotonic() + 60
     states, signals = deque(maxlen=32), deque(maxlen=1)
     session = sender = None
+    waiting = False
     latest = first = previous = None
     state_sub = ros.Subscriber(HARDWARE_STATE_TOPIC, string, states.append, queue_size=8)
     signal_sub = ros.Subscriber(ready_topic(task) + "_once", string, lambda m: signals.append((time.monotonic(), m)),
                                 queue_size=1)
     try:
-        startup = time.monotonic() + 2
+        startup = time.monotonic() + (15 if controller is not None else 2)
         while not ros.is_shutdown() and time.monotonic() < deadline:
+            if controller is not None and controller.poll() is not None:
+                raise RuntimeError("Controller exited before READY")
             if not states and latest is None:
                 if time.monotonic() >= startup:
                     raise RuntimeError(f"No {task} controller state")
@@ -98,21 +101,35 @@ def wait_ready(ros, string, task, *, grant=None):
             owners = pubs.get(ready_topic(task) + "_once", [])
             if pubs.get(HARDWARE_STATE_TOPIC) != [CONTROLLER]:
                 raise RuntimeError("Controller disconnected or duplicated")
-            if session is None:
+            if not waiting:
                 if owners or pubs.get(ACTION_PREVIEW_TOPIC) or pubs.get(ready_topic(task)):
                     raise RuntimeError(f"Start this waiter before a new {task} policy")
-                print(f"Waiting up to 60 s for a new {task} policy. Ctrl+C cancels.", flush=True)
             while states:
                 wire = states.popleft()
                 latest = json.loads(wire.data)["payload"]
                 if session is None:
                     session = latest["session_id"]
                 if (wire._connection_header.get("callerid") != CONTROLLER
-                        or latest["session_id"] != session or not idle(latest, task)):
+                        or not session or latest["session_id"] != session):
+                    raise RuntimeError("Controller session changed")
+                # The controller advertises start_policy only after initial gripper feedback.
+                if (controller is not None and not waiting and not latest.get("start_policy")
+                        and latest["controller_status"] == "disarmed" and latest["valid"]
+                        and not latest["fault_reason"] and latest["measurement"]["robot_mode"] == "Idle"
+                        and time.monotonic() < startup):
+                    latest = None
+                    continue
+                if not idle(latest, task):
                     raise RuntimeError(f"{task} controller changed or no longer ready")
+            if latest is None:
+                continue
             age = (time.time_ns() - latest["timestamp_ns"]) / 1e9
             if not 0 <= age <= .1:
                 raise RuntimeError(f"Stale {task} controller")
+            if not waiting:
+                waiting = True
+                deadline = time.monotonic() + 60
+                print(f"Waiting up to 60 s for a new {task} policy. Ctrl+C cancels.", flush=True)
             if sender is None and owners:
                 sender = owners[0]
             if sender and (owners != [sender] or not sender.startswith(f"/{task}_policy_")):
@@ -147,7 +164,7 @@ def wait_ready(ros, string, task, *, grant=None):
         state_sub.unregister()
 
 
-def run_once(ros, string, task, *, preview):
+def run_once(ros, string, task, *, preview, controller=None):
     speed, force = session_grip(task)
     private_directory(XYZ_SOCKET.parent)
     with (XYZ_SOCKET.parent / "panda-task-once.lock").open("a") as lock:
@@ -161,16 +178,46 @@ def run_once(ros, string, task, *, preview):
         # A connected datagram cannot deliver this grant to a replacement controller.
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
             channel.setblocking(False)
+            if controller is not None:
+                deadline = time.monotonic() + 15
+                while not XYZ_SOCKET.exists():
+                    if controller.poll() is not None or ros.is_shutdown() or time.monotonic() >= deadline:
+                        raise RuntimeError("Controller socket unavailable")
+                    time.sleep(.05)
             channel.connect(str(XYZ_SOCKET))
             print(f"LIVE: first {task} READY will start one episode automatically.", flush=True)
 
             def grant():
+                if controller is not None and controller.poll() is not None:
+                    raise RuntimeError("Controller exited before grant")
                 if ros.is_shutdown() or os.tcgetpgrp(0) != os.getpgrp():
                     raise RuntimeError("Lost foreground terminal or ROS")
                 channel.send(f"{time.monotonic_ns()} {STEPS} {speed} {force}".encode("ascii"))
                 print(f"One {task} authorization sent. Software stop: ./scripts/lab {task} stop", flush=True)
 
-            wait_ready(ros, string, task, grant=grant)
+            wait_ready(ros, string, task, grant=grant, controller=controller)
+
+
+def launch_when_ready(launch, task):
+    """Own roslaunch in the foreground. Never leave a detached waiter or re-arm."""
+    import rospy
+    from std_msgs.msg import String
+
+    rospy.init_node(task + "_controller_once", anonymous=True, disable_rostime=True, disable_signals=True)
+    controller = None
+    try:
+        pubs = dict(graph(rospy)[0])
+        if XYZ_SOCKET.exists() or any(pubs.get(topic) for topic in (
+                HARDWARE_STATE_TOPIC, ACTION_PREVIEW_TOPIC, ready_topic(task), ready_topic(task) + "_once")):
+            raise RuntimeError("Exit the previous controller and policy before automatic startup")
+        controller = subprocess.Popen(launch, cwd=ROOT)
+        run_once(rospy, String, task, preview=False, controller=controller)
+        return controller.wait()
+    finally:
+        if controller is not None and controller.poll() is None:
+            controller.send_signal(signal.SIGINT)
+            controller.wait()
+        rospy.signal_shutdown("Controller session ended")
 
 
 def stop_child(proc):

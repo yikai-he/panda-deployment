@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from scripts import evaluate_state_estimation as evaluation
+from tools import evaluate_state_estimation as evaluation
 
 
 def test_synthetic_experiment_compares_same_faults_without_overwriting(tmp_path):

@@ -3,7 +3,7 @@
 import csv
 import json
 import numpy as np
-from panda_deployment.policy import CubePolicy
+from panda_deployment.legacy.artifacts import CubePolicy
 from offline_experiments.policy_supervision.common import artifact, check, digest
 from analyze import A, HERE, OUT, norm
 

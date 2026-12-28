@@ -14,11 +14,12 @@ from panda_deployment.perception.kalman import KalmanSettings
 from panda_deployment.perception.segmenter import Segmentation
 from panda_deployment.perception.state_estimation import LOG_NAME, ShadowPositionEstimator, open_shadow_log
 from panda_deployment.robot_state import LatestStateWriter
-from scripts import evaluate_state_estimation, live_perception, replay_perception, validate_lab_perception
+from tools import evaluate_state_estimation, validate_lab_perception
+from legacy import live_perception, replay_perception
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SHADOW = ROOT / "configs" / "state_estimation_shadow.yaml"
+SHADOW = ROOT / "configs" / "legacy" / "state_estimation_shadow.yaml"
 CAMERA_FRAME = "camera_color_optical_frame"
 STAGING = (
     (TrackingStatus.REGISTERED, 0.02), (TrackingStatus.TRACKED, 0.30),
@@ -138,7 +139,7 @@ def test_replay_shadow_and_explicit_disabled_match_raw_cpu_policy(tmp_path, mock
     outputs = []
     for name, config in [("omitted", None), ("disabled", disabled_config), ("shadow", SHADOW)]:
         output = tmp_path / name
-        args = ["--config", str(ROOT / "configs/perception.yaml"), "--input", str(episode),
+        args = ["--config", str(ROOT / "configs/legacy/perception.yaml"), "--input", str(episode),
                 "--output", str(output), "--policy-config", str(policy_path)]
         if config is not None:
             args.extend(("--state-estimation-config", str(config)))
@@ -191,7 +192,7 @@ def test_live_shadow_preserves_ros_policy_values_failures_and_history(tmp_path, 
 
     monkeypatch.setattr(live_perception, "LiveFrameSource", ScriptedSource)
     for name in ("old", "shadow"):
-        args = ["--config", str(ROOT / "configs/perception.yaml"), "--backend", "mock:camera",
+        args = ["--config", str(ROOT / "configs/legacy/perception.yaml"), "--backend", "mock:camera",
                 "--output", str(tmp_path / name), "--policy-config", str(policy_path)]
         if name == "shadow":
             args.extend(("--state-estimation-config", str(SHADOW)))
@@ -228,7 +229,7 @@ def test_shadow_log_and_replay_outputs_cannot_be_overwritten(tmp_path):
 
 
 def test_lab_validator_forwards_the_optional_config_to_replay(tmp_path, monkeypatch):
-    config = yaml.safe_load((ROOT / "configs/perception_lab_4090.yaml").read_text())
+    config = yaml.safe_load((ROOT / "configs/legacy/perception_lab_4090.yaml").read_text())
     for path in ("estimater.py", "cube.obj", "yolo.pt"):
         (tmp_path / path).write_text("mock asset")
     config["models"].update(foundationpose_repository=str(tmp_path), mesh=str(tmp_path / "cube.obj"),

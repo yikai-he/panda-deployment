@@ -9,7 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from panda_deployment.lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, TASKS, load_task, task_path, session_grip
-from panda_deployment.lab_site import site_environment, read, check_geometry, validate_camera
+from panda_deployment.lab_site import episode_defaults, site_environment, read, check_geometry, validate_camera
 
 CONFIG = ROOT / "configs"
 LOCAL = CONFIG / "local"
@@ -22,7 +22,7 @@ def initialize(local, serial=None, ipc=None, sdk=None):
     for key in ("calibration", "nail_axis", "lab_measurements", "foundationpose"):
         files[key + ".yaml"] = read(CONFIG / (key + ".example.yaml"))
     for task in TASKS:
-        episode = dict(task=task, success_frames=1 if task == "button" else 3)
+        episode = episode_defaults(task)
         if ipc:
             episode["ipc_directory"] = ipc
         files[f"episodes/{task}.yaml"] = episode
@@ -30,9 +30,6 @@ def initialize(local, serial=None, ipc=None, sdk=None):
             continue
         template = "lab_hammer_limits" if task in DYNAMIC_TASKS else "lab_object_limits"
         limits = read(CONFIG / (template + ".example.json"))
-        episode.update(goal_world_m="auto", T_cad_task_object={})
-        if task in ("window_open", "window_close"):
-            episode.update(goal_mode="auto", window_handle_offset_z_m=-.040)
         if task in DYNAMIC_TASKS:
             episode["pad_offsets_by_width_m"] = limits["pad_offsets_by_width_m"]
         else:
@@ -43,10 +40,7 @@ def initialize(local, serial=None, ipc=None, sdk=None):
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             with path.open("x", encoding="utf-8") as out:
-                if path.suffix == ".json":
-                    out.write(json.dumps(value, indent=2) + "\n")
-                else:
-                    yaml.safe_dump(value, out, sort_keys=False)
+                yaml.safe_dump(value, out, sort_keys=False)
         except FileExistsError:
             continue
         created.append(name)
@@ -67,16 +61,17 @@ def check_episode(local, task):
               None, task_stream=True)
 
 
-def check_controller(local, task, compare):
+def check_controller(task, compare):
     from panda_deployment.controller import load_lab_controller
     adapter, limits = load_lab_controller(task, None)
     if compare:
         check_geometry(task, task_path(task), adapter, limits)
 
 
-def check_policy(task, cfg, checkpoint):
+def check_policy(task, checkpoint):
     from panda_deployment.lab_policy import check_checkpoint
-    return check_checkpoint(task, checkpoint or Path(cfg["artifact"]))
+    cfg = load_task(task, checkpoint=checkpoint)
+    return check_checkpoint(task, Path(cfg["artifact"]))
 
 
 def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
@@ -106,11 +101,11 @@ def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
             check(task + ".gripper", session_grip, task)
         if role != "controller":
             check(task + ".assets", assets, task)
-            check(task + ".episode", lambda: check_episode(LOCAL, task))
+            check(task + ".episode", check_episode, LOCAL, task)
             if not skip_policy:
-                check(task + ".policy", lambda: check_policy(task, load_task(task), checkpoint))
+                check(task + ".policy", check_policy, task, checkpoint)
         if role != "gpu":
-            check(task + ".limits", check_controller, LOCAL, task, role == "both")
+            check(task + ".limits", check_controller, task, role == "both")
     return report
 
 

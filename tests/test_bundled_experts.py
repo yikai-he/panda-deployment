@@ -29,7 +29,7 @@ def test_bundled_expert(task, tmp_path, monkeypatch, capsys):
     (tmp_path / "configs/tasks").symlink_to(ROOT / "configs/tasks")
     (tmp_path / "experts").symlink_to(ROOT / "experts")
     load = lab_task.load_task
-    monkeypatch.setattr(lab_task, "load_task", lambda name: load(name, tmp_path))
+    monkeypatch.setattr(lab_task, "load_task", lambda name, **kwargs: load(name, tmp_path, **kwargs))
     assert lab_task.main("policy", ["--task", task]) == 0
     report = json.loads(capsys.readouterr().out)
     path = ROOT / "experts" / task / "best.pt"

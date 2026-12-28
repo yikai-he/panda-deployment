@@ -14,7 +14,7 @@ from panda_deployment.experiment_log import print_summary, metadata, update_csv,
 from panda_deployment.lab_async import pose_record, run_live
 from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.lab_tasks import ROOT, TASKS, task_path
+from panda_deployment.lab_tasks import WINDOW_TASKS, ROOT, TASKS, task_path
 from panda_deployment.lab_site import validate_camera
 from panda_deployment.perception.lab_pipeline import LabPipeline, foundationpose_runtime, nail_axis, resources
 from panda_deployment.perception.sources import LiveFrameSource, RecordedSequenceSource
@@ -144,7 +144,7 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         from panda_deployment.perception.realsense import create_camera
         live_config = yaml.safe_load(live.read_text())["live"]
         camera = live_config["camera"]
-        if (task_stream or (setup_only and task in ("window_open", "window_close"))) and camera.get("startup_hardware_reset") is True:
+        if (task_stream or (setup_only and task in WINDOW_TASKS)) and camera.get("startup_hardware_reset") is True:
             camera = dict(camera, reset_before_stream=camera.get("reset_before_stream", True))
         backend = validate_camera(camera) if task_stream or setup_only else create_camera(camera)
         if decisions and camera.get("frame_id") != decisions.builder.camera:

@@ -2,6 +2,28 @@
 
 在部署仓库根目录执行。以下命令不启动相机、ROS、机械臂或夹爪。已有配置保存在 configs/local，初始化只创建缺失文件。换机器时要单独迁移已复核的现场文件。
 
+## 两端环境
+
+**OptiPlex** 直接从仓库运行源码。ROS1 Noetic 与现场 Franky 使用系统 CPython 3.8，仓库的 pip 安装入口要求 Python 3.10+，因此保留现场解释器和 SDK。离线控制配置检查只需 NumPy 和 PyYAML，可在仓库根目录执行以下命令。
+
+```bash
+/usr/bin/python3 -B scripts/lab_setup.py check --role controller
+```
+
+这项检查不验证 ROS 驱动、项目修补版 Franky 和原生制动组件。连接设备前仍须按[日常启动](DAILY_STARTUP.md)核对。
+
+**4090** 上的 ROS Reader 和会话进程继续使用系统 Python。感知与策略进程使用 `metaworld`。仅在全新的 Python 3.10+ 离线环境中按用途选择以下一项。
+
+```bash
+# 只检查 SAC 或 BC
+python3 -m pip install -e '.[policy]'
+
+# 检查感知与策略的 Python 依赖
+python3 -m pip install -e '.[policy,vision,yolo]'
+```
+
+完整感知还需配置匹配的 CUDA、FoundationPose、原生扩展和相机 SDK。L515 使用下文指定的专用包，通用 `realsense` 可选依赖用于其他受支持的设备。已有环境可直接运行 `python3 scripts/check_lab_yolo.py` 核对登记表、CAD 和权重摘要。加 `--csv` 做图像评估时才会加载视觉模型。
+
 ## 1. 初始化
 
 ```bash
@@ -46,4 +68,4 @@ python3 scripts/lab_setup.py check --role gpu --task hammer --checkpoint /models
 /usr/bin/python3 scripts/lab_setup.py check --role controller
 ```
 
-省略 --task 检查七个任务。默认从各任务 artifact 读取策略，可在 tasks/<任务>.yaml 覆盖。任一检查失败退出码为 1，修复后重新运行，某些后续错误会在先决条件满足后显示。分机检查不跨机器比对文件。通过只说明所选静态检查和可选策略试算成功，仍需单独验证 SDK 加载、GPU 推理时延、相机质量、ROS 时序和实机运动条件。
+省略 --task 检查七个任务。六个实机任务默认核对随仓 Expert。独立检查其他权重时，指定 `--task` 和 `--checkpoint`。任一检查失败退出码为 1，修复后重新运行，某些后续错误会在先决条件满足后显示。分机检查不跨机器比对文件。通过只说明所选静态检查和可选策略试算成功，仍需单独验证 SDK 加载、GPU 推理时延、相机质量、ROS 时序和实机运动条件。

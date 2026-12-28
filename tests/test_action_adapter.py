@@ -3,10 +3,11 @@ import json
 import numpy as np
 import pytest
 
-from panda_deployment.action_adapter import ActionAdapter, ControlScheduler, TimedAction, robotiq_rpr
+from panda_deployment.legacy.scheduler import ControlScheduler, TimedAction
+from panda_deployment.action_adapter import ActionAdapter, robotiq_rpr
 from panda_deployment.control_protocol import PERIOD_NS, REACH_TASK, RobotMeasurement
-from panda_deployment.policy import CONTROLLER, FORMAT, NATIVE_CONTRACT, TASK
-from scripts import dry_run_sac_control as dry
+from panda_deployment.legacy.artifacts import CONTROLLER, FORMAT, NATIVE_CONTRACT, TASK
+from legacy import dry_run_sac_control as dry
 
 START = 1_000_000_000
 MS = 1_000_000

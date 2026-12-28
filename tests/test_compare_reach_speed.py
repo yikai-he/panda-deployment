@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from scripts import compare_reach_speed as compare
+from tools import compare_reach_speed as compare
 from scripts.panda_motion_test import PROFILES, SpeedTest
 
 

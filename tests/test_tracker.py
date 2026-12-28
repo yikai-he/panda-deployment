@@ -71,3 +71,26 @@ def test_lost_pipeline_attempts_registration_again():
     detector.fail = False
     recovered = pipeline.process_frame(frame(1))
     assert recovered.status is TrackingStatus.REREGISTERED
+
+
+def test_initial_mask_cannot_replace_missing_detection_during_recovery():
+    detector, estimator = Segmenter(), Estimator()
+    detector.fail = True
+    pipeline = PerceptionPipeline("cube", detector, estimator, initial_mask=np.ones((10, 10), bool))
+    assert pipeline.process_frame(frame(0)).status is TrackingStatus.REGISTERED
+    estimator.tracks.append(pose(1.0))
+    assert not pipeline.process_frame(frame(1)).valid
+    assert pipeline.process_frame(frame(2)).status is TrackingStatus.DETECTION_FAILED
+    assert estimator.register_calls == 1
+    assert pipeline.state is TrackerState.LOST
+
+
+def test_rejected_initial_mask_reports_one_detection_failure():
+    detector, estimator = Segmenter(), Estimator()
+    detector.fail = True
+    pipeline = PerceptionPipeline("cube", detector, estimator, initial_mask=np.zeros((10, 10), bool))
+    result = pipeline.process_frame(frame(0))
+    assert result.status is TrackingStatus.DETECTION_FAILED
+    assert result.failure_reason.startswith("initial fallback mask rejected")
+    assert result.detector_confidence is None
+    assert pipeline.lost_streak == 1 and estimator.register_calls == 0

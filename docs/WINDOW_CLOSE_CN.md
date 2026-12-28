@@ -11,13 +11,14 @@
 
 ## 只读检查与采集
 
-1. 4090 在 metaworld 环境执行 `./scripts/lab window_close check`。确认上轮已停稳、旧控制器和相机程序已退出。在机械臂停止、无动作授权时固定窗框，从全关位置沿 Base −X 打开 80 mm，清空操作区。
-2. Opti 核对 FCI、碰撞设置和现场净空后运行 `./scripts/lab window_close controller --reviewed-home --confirm-fci-and-collision-settings`。此命令可提示准备夹爪，检查空载及全行程净空。保持控制器 disarmed、Idle、夹爪张开。
+1. 任务名使用 `window_close`，按[日常手册](DAILY_STARTUP.md)完成离线和只读检查。停稳且未授权时固定窗框，从全关位置沿 Base −X 打开 80 mm，清空操作区。
+2. 现场复核后按[控制器准备](DAILY_STARTUP.md#3-准备控制器)操作。此步可能实际开爪、回位或转腕。确认 disarmed、Idle 和夹爪张开。
+
 3. 4090 运行 `./scripts/lab window_close review`。它复用状态 Reader，独占相机，不发布动作或 READY。保持窗户静止，程序自动采一组 10 帧，至少 9 帧有效、最后两帧有效且有效样本跨度至少 1 秒。无需移动窗户或按 Enter。不要同时运行 policy 或 run。
 4. 查看 outputs/window_review_*/ 下的 setup.png、setup.json 和 review.json。检查红标、把手中心、推算目标及 TCP 余量。first_delta_along_close_mm 是首步请求在关窗方向上的投影，正值指向关闭端。首步可能仅用于接近把手，不能验证整段轨迹或接触。几何不符时 review 仍可保存诊断，返回非零退出码。
 
 ## 正式实验
 
-确认道具及动作路径适用后，保持 80 mm 初始开度。4090 运行 `PANDA_VIDEO=overlay ./scripts/lab window_close policy`，每轮只在起点重新采集一组 10 帧。确认 WINDOW_CLOSE READY、场景和目标后，Opti 才可使用 `./scripts/lab window_close run --reviewed-home`。软件停止用 `./scripts/lab window_close stop`。紧急情况按实验室急停流程处理。
+完成现场验收后，保持 80 mm 初始开度，按[手动单轮评估](DAILY_STARTUP.md#5-已验收任务的正式评估)操作。策略每轮重新采集起点。确认 WINDOW_CLOSE READY、场景和目标后再授权。
 
 正式流程检查初始把手中心在 Base (525 ±27, −167 ±14, 180 ±15) mm 范围内、红标高度 220 ±15 mm，初态和目标均须保留 4 mm TCP 余量。把手中心距推算目标的三维距离 ≤25 mm 即几何达标。实际开度与 80 mm 的差值会直接影响目标精度，几何达标不能证明窗户已完全关闭。

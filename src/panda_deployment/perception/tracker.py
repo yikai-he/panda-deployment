@@ -391,46 +391,29 @@ class PerceptionPipeline:
         self.last_diagnostics["failure_stage"] = (
             "detection_exception" if detector_error else "detection"
         )
+        fallback = None if recovery else self.initial_mask
+        confidence = None
         if detection is not None:
+            confidence = detection.confidence
             valid, detection_reason = self._validate_detection(frame, detection)
             if valid:
                 self.last_diagnostics["failure_stage"] = None
-                result = self._register_mask(
-                    frame, detection.mask, detection.confidence, recovery
-                )
-                if result.valid or recovery or self.initial_mask is None:
+                result = self._register_mask(frame, detection.mask, confidence, recovery)
+                if result.valid or fallback is None:
                     return result
-            elif recovery or self.initial_mask is None:
-                self._enter_lost()
-                return self._result(
-                    frame,
-                    TrackingStatus.DETECTION_FAILED,
-                    None,
-                    detection.confidence,
-                    detection_reason,
-                )
-        if not recovery and self.initial_mask is not None:
+
+        if fallback is not None:
             self.last_diagnostics["initial_mask_fallback"] = True
-            fallback = np.asarray(self.initial_mask, dtype=bool)
-            valid, reason = validate_mask(frame, fallback, self.config.mask)
-            if not valid:
-                self._enter_lost()
-                return self._result(
-                    frame,
-                    TrackingStatus.DETECTION_FAILED,
-                    None,
-                    reason=f"initial fallback mask rejected: {reason}",
-                )
-            self.last_diagnostics["failure_stage"] = None
-            return self._register_mask(frame, fallback, None, False)
+            mask = np.asarray(fallback, dtype=bool)
+            valid, reason = validate_mask(frame, mask, self.config.mask)
+            if valid:
+                self.last_diagnostics["failure_stage"] = None
+                return self._register_mask(frame, mask, None, False)
+            confidence = None
+            detection_reason = f"initial fallback mask rejected: {reason}"
+
         self._enter_lost()
-        return self._result(
-            frame,
-            TrackingStatus.DETECTION_FAILED,
-            None,
-            None if detection is None else detection.confidence,
-            detection_reason,
-        )
+        return self._result(frame, TrackingStatus.DETECTION_FAILED, None, confidence, detection_reason)
 
     def try_reregister(self, frame: RGBDFrame) -> ObjectPoseEstimate:
         return self._register(frame, recovery=True)

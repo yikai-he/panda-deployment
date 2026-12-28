@@ -19,8 +19,8 @@ import yaml
 from panda_deployment.perception.foundationpose import foundationpose_model_files
 from panda_deployment.perception.regression import run_gpu_preflight, write_json
 from panda_deployment.perception.transforms import validate_transform
-from scripts.compare_perception_runs import compare_runs, load_run, render_markdown
-from scripts.replay_perception import main as replay_main
+from tools.compare_perception_runs import compare_runs, load_run, render_markdown
+from legacy.replay_perception import main as replay_main
 
 
 pytestmark = [

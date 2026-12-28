@@ -10,7 +10,7 @@ from panda_deployment.lab_tasks import DYNAMIC_TASKS, ROOT, TASKS, load_task, ho
 
 from helpers.perception import pair, TEMPLATE
 from panda_deployment.control_protocol import LAB_REACH_TASK
-from panda_deployment.inference import PolicySession
+from panda_deployment.legacy.inference import PolicySession
 
 
 def native(task):
@@ -294,6 +294,8 @@ def test_bc_head_order_and_contract_checks(tmp_path):
                    dict(metadata=dict(data_contract=dict(backend="mjx-jax"))),
                    dict(metadata=dict(data_contract=data, training_datasets={"hammer": "test"})),
                    dict(state_dict={**state, "action_high": torch.zeros(4)}),
+                   dict(state_dict={**state, "shared_network.1.bias": torch.zeros(256, 1)}),
+                   dict(state_dict={**state, "mean_heads.1.weight": torch.zeros(256, 4)}),
                    dict(state_dict={**state, "mean_heads.1.bias": torch.full((4,), float("nan"))})):
         torch.save({**payload, **change}, path)
         with pytest.raises(ValueError):
@@ -449,3 +451,51 @@ def test_button_mount_and_geometry_contract():
     data["layout"]["measured"]["button_gap"] = .07
     with pytest.raises(ValueError):
         validate_contract("button", data)
+
+
+def test_task_rejects_mismatched_bundled_expert(tmp_path):
+    path = tmp_path / "configs/tasks/reach.yaml"
+    path.parent.mkdir(parents=True)
+    cfg = yaml.safe_load((ROOT / "configs/tasks/reach.yaml").read_text())
+    cfg["artifact"] = "experts/button/best.pt"
+    path.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError, match="bundled Expert"):
+        load_task("reach", tmp_path)
+
+
+def test_checkpoint_override_is_explicit_and_file_only(tmp_path):
+    path = tmp_path / "custom.pt"
+    path.touch()
+    assert load_task("reach", checkpoint=path)["artifact"] == str(path)
+    assert load_task("reach")["artifact"] == str(ROOT / "experts/reach/best.pt")
+    with pytest.raises(ValueError, match="--checkpoint"):
+        load_task("reach", checkpoint=tmp_path)
+
+
+@pytest.mark.parametrize("role,flags", [
+    ("controller", ["--list", "--preview-only", "--confirm-fci-and-collision-settings"]),
+    ("controller", ["--task", "reach", "--start", "--reviewed-home", "--state-only",
+                    "--confirm-fci-and-collision-settings"]),
+    ("controller", ["--task", "reach", "--start", "--reviewed-home", "--episode", "custom.yaml",
+                    "--confirm-fci-and-collision-settings"]),
+    ("policy", ["--list", "--inference-only"]),
+    ("policy", ["--task", "reach", "--seed", "0"]),
+    ("unknown", ["--task", "reach", "--start", "--reviewed-home", "--confirm-fci-and-collision-settings"]),
+])
+def test_conflicting_modes_rejected_before_launch(monkeypatch, role, flags):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    launch = Mock()
+    monkeypatch.setattr(cli.subprocess, "call", launch)
+    monkeypatch.setattr("scripts.lab_perception.run_perception", launch)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(role, flags)
+    assert exc.value.code == 2
+    launch.assert_not_called()
+
+
+def test_checkpoint_preflight_rejects_legacy_directory(tmp_path):
+    from panda_deployment.lab_policy import check_checkpoint
+
+    (tmp_path / "manifest.json").write_text("{}")
+    with pytest.raises(ValueError, match="Missing policy for reach"):
+        check_checkpoint("reach", tmp_path)

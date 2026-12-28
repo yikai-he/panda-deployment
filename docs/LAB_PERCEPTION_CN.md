@@ -34,13 +34,13 @@ python3 scripts/check_lab_yolo.py --csv /tmp/lab_yolo_check.csv
 已有 OBJ 可以直接使用。需要重新导出时，用包含 NumPy、SciPy 的环境运行第一条命令。第二条还需要 PyTorch、Trimesh、PyYAML。两个脚本默认查找相邻的 maniskill-parallel-rl，也接受 --training 路径。验证脚本使用合成位姿和训练端 current_frame() 做数值对照。
 
 ```bash
-python3 scripts/export_lab_cad.py
-python3 scripts/verify_lab_perception.py
+python3 tools/export_lab_cad.py
+python3 tools/verify_lab_perception.py
 ```
 
 现场无需重新导出 CAD。按[现场初始化](LAB_SETUP_CN.md)运行 `python3 scripts/lab_setup.py init` 补齐缺失模板。核实 L515 序列号、SDK 和外参。
 
-**L515 近距离深度**　五个任务共用的相机后端在每次启动 L515 数据流后、预热前将传感器的 `min_distance` 设置为 250 mm 并回读，包括硬件重置后的新数据流。选项不支持或回读不符时中止启动。关闭数据流时尝试恢复原值，恢复失败时记录警告。此设置独立于软件深度过滤和 YOLO 掩码的 35% 有效深度要求。
+**L515 近距离深度**　Lab-v3 共用的相机后端在每次启动 L515 数据流后、预热前将传感器的 `min_distance` 设置为 250 mm 并回读，包括硬件重置后的新数据流。选项不支持或回读不符时中止启动。关闭数据流时尝试恢复原值，恢复失败时记录警告。此设置独立于软件深度过滤和 YOLO 掩码的 35% 有效深度要求。
 
 在 4090 上单独运行 `python3 scripts/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60`，核对 `camera_startup.min_distance.actual_mm` 为 250。原值可能为 490 mm，会滤掉距离约 390 mm 的按钮帽。启动检查仅验证相机，Button 仍需核对本轮 `setup.png`、`setup.json` 中的初始位置及向下 15 mm 的目标。
 
@@ -125,7 +125,7 @@ Lab-v3 Reach 默认在生成 39 维观测时处理立方体的 24 种旋转对�
 4090 上可用现场 L515 候选外参做独立只读对照。保持控制器为 `state-only`、Reader 接收状态、夹爪空载闭合，退出其他占用相机的进程。在 metaworld 环境从仓库根目录运行以下命令。
 
 ```bash
-python3 scripts/reach_live_review.py
+python3 tools/reach_live_review.py
 ```
 
 脚本读取 `configs/local/lab.env` 的 ROS_STATE_DIR，也可用 `--state-dir` 指定。使用 `configs/local/L515-table-review-01/color_plane_candidate.yaml`、估算闭爪 TCP、假定布面 Z 为 0，按首个方块 XY 和 150 mm 高度冻结诊断目标。用同一批观测分别维护两条历史，比较 `raw_delta_mm` 与 `upright_delta_mm` 的 Base 请求位移。结果保存在 `outputs/reach_diagnostic_*/review.json`。默认只在本机计算，不发布 ROS 请求。正式流程仍需独立核实外参、桌面高度及 TCP。
@@ -135,7 +135,7 @@ python3 scripts/reach_live_review.py
 OptiPlex 按[控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)启动 Reach，确认启动摘要为 `execution_mode=preview`，仅运行一个控制器。保持 4090 Reader 接收新鲜的 `disarmed` 状态、机械臂 Idle、夹爪空载闭合。4090 在 metaworld 环境运行以下命令。
 
 ```bash
-python3 scripts/reach_live_review.py --controller-preview
+python3 tools/reach_live_review.py --controller-preview
 ```
 
 视觉进程使用当前 Python，子进程从 `configs/local/lab.env` 加载 Noetic 环境，使用系统 Python。仅向预览话题发送姿态修正后的 Reach 动作，不请求授权、执行或夹爪动作。最多读取 300 帧，收集 20 次预览。发送前检查图像和状态接收时间距当前均不超过 100 ms。过期数据、会话变化、超时或拒绝会导致跳帧或中止。不要使用旧日志重发请求。
@@ -143,14 +143,14 @@ python3 scripts/reach_live_review.py --controller-preview
 每次运行创建新的 `outputs/reach_diagnostic_*/`。逐条回执写入 `receipts.jsonl`，正常结束时 `review.json` 汇总 `previews_accepted`、`clipped` 和 `max_round_trip_ms`。往返时间含本机进程通信，未包含视觉推理。预览接受仅说明候选目标通过控制器的预览检查。标定状态仍为未验证，日志只保存在本机。
 
 
-固定闭爪任务实时使用 --episode 时还需运行已有 ROS Reader，填写 IPC 目录和测量的闭爪 TCP 偏移。按 8 Hz 目标频率调度，沿用 0.2 s 状态和图像帧龄上限。三个动态任务的实时观测使用下文的实测指垫偏移表。回放使用逐帧记录的动态 TCP。诊断输出尚未经过硬件验收。
+固定闭爪任务实时使用 --episode 时还需运行已有 ROS Reader，填写 IPC 目录和测量的闭爪 TCP 偏移。按 8 Hz 目标频率调度，沿用 0.2 s 状态和图像帧龄上限。四个动态任务的实时观测使用下文的实测指垫偏移表。回放使用逐帧记录的动态 TCP。诊断输出尚未经过硬件验收。
 
 ## 异步实时诊断与延迟测试
 
 `--live` 搭配 `--episode` 默认启用异步诊断。七任务共用此调度器。只获取位姿和离线回放按帧处理。先在没有相机、GPU 或 ROS 的开发机上注入一次 800 ms 模拟重注册延迟。每次使用新输出目录。
 
 ```bash
-python3 scripts/verify_lab_async.py --delay-ms 800 --output outputs/mock_delay_800
+python3 tools/verify_lab_async.py --delay-ms 800 --output outputs/mock_delay_800
 ```
 
 脚本使用模拟的 30 Hz 相机、15 ms 正常处理延迟和合成机器人状态，主动丢失目标一次。输出反映线程调度和恢复行为，不能代替实验室硬件测速。
@@ -175,7 +175,7 @@ python3 scripts/lab_perception.py --task push_cuboid --live configs/local/camera
 无需相机和权重即可测试七任务。使用上文验证脚本相同的依赖和相邻训练仓库。
 
 ```bash
-python3 scripts/verify_lab_perception.py --mock-policy
+python3 tools/verify_lab_perception.py --mock-policy
 ```
 
 这项检查从合成位姿开始，比较自动目标和训练目标。模拟执行器以 8 Hz 虚拟时钟把预览 TCP 和理想化线性夹爪开度反馈给下一帧。物体轨迹由测试提供，不模拟碰撞、力或真实抓取。要验证真实 RGB-D、分割和跟踪，准备好上文所述的标定与回放数据，对同一段录像分别运行以下命令。将示例路径替换为对应任务的文件。
@@ -191,7 +191,7 @@ python3 scripts/lab_perception.py --task push_cuboid --replay data/episode01 \
 
 原生 Panda Lab-v3 SAC Expert 支持两种均值网络。旧版使用两个 256 维 ReLU 隐藏层。R2 使用四个 256 维隐藏层，首层使用 LayerNorm 和 Tanh，后三层使用 LeakyReLU（负斜率 0.01）。R2 配置中的 `network: sawyer` 表示网络结构，仍须提供 Panda Lab-v3 环境契约。两种网络均对均值执行 tanh，再应用任务动作掩码。Reach 的成功半径必须为 50 mm。
 
-Mock 将目标与实测 TCP 的差值按 20 mm 归一化并逐轴限幅。三个动态任务第四维用 2 × 归一化开度 − 1 测试动态通道，其他任务固定为 +1。此信号只测试接口，不能用来评价任务表现。三种策略均仅在有效决策帧的 frames.jsonl 中写入 preview，包含来源、4D 动作、请求的 Base 位移和裁剪后的 TCP 目标。ROS 发送端不接受该字段。真实策略在异步实时模式还可生成独立的 controller_preview，供[七任务控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)使用。预览不包含硬件授权、碰撞检查或机器人反馈。
+Mock 将目标与实测 TCP 的差值按 20 mm 归一化并逐轴限幅。四个动态任务第四维用 2 × 归一化开度 − 1 测试动态通道，其他任务固定为 +1。此信号只测试接口，不能用来评价任务表现。三种策略均仅在有效决策帧的 frames.jsonl 中写入 preview，包含来源、4D 动作、请求的 Base 位移和裁剪后的 TCP 目标。ROS 发送端不接受该字段。真实策略在异步实时模式还可生成独立的 controller_preview，供[七任务控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)使用。预览不包含硬件授权、碰撞检查或机器人反馈。
 
 ### BC GeneralPolicy 的部署约定
 
@@ -228,7 +228,7 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 | Window | 两项均在起点采一组 10 帧。开窗从全关沿 Base +X 加 130 mm，关窗从 80 mm 开度沿 Base +X 加 80 mm |
 | Hammer | 默认启动采集零位，沿 Base −X 压入 0.034 |
 
-三个动态夹爪任务实时模式需将 tcp_offset_ee_m 留空，在 pad_offsets_by_width_m 中填入至少两行实测 [开度, dx, dy, dz]。后三列是控制器 EE 到双指垫中心的偏移，在 EE 系表达。开度从小到大排序，覆盖使用区间。每帧按开度线性插值，再用当前 EE 姿态转至 Base，超范围拒绝观测。回放不需要这张表。
+四个动态夹爪任务在自定义实时诊断回合中需将 tcp_offset_ee_m 留空，在 pad_offsets_by_width_m 中填入至少两行实测 [开度, dx, dy, dz]。后三列是控制器 EE 到双指垫中心的偏移，在 EE 系表达。开度从小到大排序，覆盖使用区间。每帧按开度线性插值，再用当前 EE 姿态转至 Base，超范围拒绝观测。回放不需要这张表。
 
 ### 基于观测的成功判定
 
@@ -246,7 +246,7 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 
 Hammer 的结果只描述压入深度。若需要核实是否由锤头有效击打，可另行查阅实验录像。旧回放的 axial_contact 和 valid_drive 不参与计分。明确报告 blocked、object_lost 或 invalid_contact 为真时，故障优先终止。视觉暂时丢失只重置连续计数，不等同于确认物体掉落。
 
-固定时域包含初始观测、200 次动作和各动作后的观测，合计 201 次观测。初始观测可用于确定目标和生成首个动作，不计入第 1 至 200 步的成功统计。固定时域模式下达标不缩短轨迹。五个实机任务默认使用[成功确认后的步数上限](LAB_V3_TASKS_CN.md)，首次连续达标后最多再接纳 10 步，总步数不超过 200。
+固定时域包含初始观测、200 次动作和各动作后的观测，合计 201 次观测。初始观测可用于确定目标和生成首个动作，不计入第 1 至 200 步的成功统计。固定时域模式下达标不缩短轨迹。六个实机任务默认使用[成功确认后的步数上限](LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估)，首次连续达标后最多再接纳 10 步，总步数不超过 200。
 
 | 字段 | 含义 |
 |---|---|
@@ -267,7 +267,7 @@ Hammer 的结果只描述压入深度。若需要核实是否由锤头有效击�
 在包含训练依赖的环境中运行以下命令，输出目录须为新目录。
 
 ```bash
-python3 scripts/verify_lab_perception.py --mock-policy --episode-output outputs/mock_episodes_v2
+python3 tools/verify_lab_perception.py --mock-policy --episode-output outputs/mock_episodes_v2
 ```
 
 每个任务生成一个 JSONL 文件，包含 200 次动作预览和一次终态观测。终态不含动作。脚本按训练布局生成测试位姿并与训练端逐帧对照。物体沿预设轨迹移动，输出用于检查计分和回合逻辑，不能用作策略成功率。

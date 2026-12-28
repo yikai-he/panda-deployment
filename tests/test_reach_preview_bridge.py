@@ -9,7 +9,7 @@ from threading import Thread
 import numpy as np
 import pytest
 
-from scripts import reach_preview_bridge as b
+from tools import reach_preview_bridge as b
 from panda_deployment.control_protocol import decode
 
 
@@ -95,7 +95,7 @@ def test_reject_unsafe_snapshot(change):
 @pytest.mark.parametrize("enabled", [False, True])
 def test_review_cli_uses_only_upright_action_when_opted_in(tmp_path, monkeypatch, enabled):
     from contextlib import nullcontext
-    from scripts import reach_live_review as review
+    from tools import reach_live_review as review
     from panda_deployment.perception import lab_pipeline, realsense, sources
 
     local = tmp_path / "configs/local"

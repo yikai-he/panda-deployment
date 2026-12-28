@@ -427,3 +427,41 @@ def test_reach_success_streak_resets_on_loss_and_continues_replay(tmp_path):
     assert summary["frames"] == 7 and summary["previews"] == 6
     assert summary["status"] == "stream_end" and summary["final_success"] is None
     assert "preview" in json.loads(log.getvalue().splitlines()[-1])
+
+
+def test_shared_model_checked_once_per_batch_and_again_on_change(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+    import yaml
+    from panda_deployment.perception.assets import task_resources
+
+    cfg = yaml.safe_load((ROOT / "configs/lab_perception.yaml").read_text())
+    registry = json.loads((ROOT / cfg["registry"]).read_text())
+    model = tmp_path / "cube.pt"
+    model.write_bytes(b"fixture")
+    cfg["objects"]["cube"]["checkpoint"] = str(model)
+    registry["objects"]["cube"]["sha256"] = hashlib.sha256(model.read_bytes()).hexdigest()
+    reg_path = tmp_path / "registry.json"
+    cfg["registry"] = str(reg_path)
+    reg_path.write_text(json.dumps(registry))
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(yaml.safe_dump(cfg))
+
+    reads = []
+    read = Path.read_bytes
+    def counted(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    tasks = ("reach", "push_cube")
+    _, bindings = task_resources(tasks, profile)
+    assert tuple(bindings) == tasks and reads.count(model) == 1
+    model.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        task_resources(tasks, profile)
+    registry["objects"]["cube"]["tasks"] = ["reach"]
+    reg_path.write_text(json.dumps(registry))
+    model.write_bytes(b"fixture")
+    with pytest.raises(ValueError, match="Registry mismatch for push_cube"):
+        task_resources(tasks, profile)

@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import numpy as np
 from offline_experiments.policy_supervision.common import artifact, digest
-from panda_deployment.policy import CubePolicy
+from panda_deployment.legacy.artifacts import CubePolicy
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "results"

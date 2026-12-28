@@ -1,0 +1,48 @@
+"""Run each host's offline entry points in a fresh interpreter."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("entry,excluded", [
+    ("""sys.path.insert(0, "src")
+from panda_deployment.franky_motion import Limits
+from panda_deployment.lab_tasks import CLOSED_OFFSET
+for task in ("reach", "button"):
+    assert Limits.lab_task(task).tcp_offset_ee_m == CLOSED_OFFSET""",
+     ("numpy", "panda_deployment.policy")),
+    ("""from scripts import lab_setup, panda_hardware_controller, panda_gripper_init
+from scripts import controller_state_test, panda_cartesian_home, lab_session
+assert set(lab_setup.inspect(role="controller").values()) == {"OK"}""",
+     ("panda_deployment.perception.tracker", "panda_deployment.perception.segmenter",
+      "panda_deployment.perception.foundationpose")),
+    ("""from scripts import check_lab_yolo as check
+check.task_resources(check.TASKS, check.ROOT / "configs/lab_perception.yaml")""",
+     ("numpy", "panda_deployment.perception.lab_pipeline")),
+    ("""from scripts import lab_task
+assert lab_task.main("policy", ["--list"]) == 0""", ("numpy",)),
+])
+def test_offline_imports(entry, excluded):
+    blocked = (*excluded, "cv2", "torch", "trimesh", "ultralytics", "pyrealsense2", "franky", "rospy")
+    code = f"""import sys
+sys.path.insert(0, ".")
+{entry}
+unexpected = set({blocked!r}).intersection(sys.modules)
+assert not unexpected, unexpected
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", code], cwd=ROOT, check=True)
+
+
+def test_perception_exports():
+    from panda_deployment import perception
+    from panda_deployment.perception import interfaces, tracker
+
+    for name in perception.__all__:
+        module = tracker if name in ("TrackerState", "PerceptionPipeline") else interfaces
+        assert getattr(perception, name) is getattr(module, name)
+    with pytest.raises(AttributeError):
+        getattr(perception, "missing")

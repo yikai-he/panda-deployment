@@ -313,3 +313,30 @@ class RegistrationGrip:
             self.last = stamp
         # An opening obstruction must not trigger automatic motion.
         return self.count >= 3 and self.contact != 1
+
+
+def restore_reset_gripper(ros, sub, pub, controller, output_type, target, interrupted, monitor):
+    """Stop the gripper on failed reset only if submission already began."""
+    submitted = False
+
+    def mark_submitted():
+        nonlocal submitted
+        if interrupted():
+            raise RuntimeError("Robotiq reset submission interrupted")
+        submitted = True
+
+    try:
+        return gripper_move(ros, sub, pub, lambda: controller.gripper_sample,
+                            output_type, *target, monitor=lambda: monitor(submitted),
+                            on_submit=mark_submitted)
+    except BaseException:
+        if submitted:
+            try:
+                check_gripper_owner(ros)
+                if pub.get_num_connections() != 1:
+                    raise RuntimeError("Robotiq stop connection unavailable")
+                stop_robotiq(pub, output_type, *target)
+            except Exception:
+                controller.log.exception("Robotiq reset stop could not be submitted")
+            controller.stop("reset_gripper_unconfirmed")
+        raise

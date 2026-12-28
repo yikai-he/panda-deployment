@@ -8,7 +8,7 @@ from .replay import positions, norm, shadow, L, first, verify_prefix
 
 
 def raw_reach():
-    from panda_deployment.policy import CubePolicy
+    from panda_deployment.legacy.artifacts import CubePolicy
 
     actor = CubePolicy(artifact("reach")[0])
     torch = actor.torch

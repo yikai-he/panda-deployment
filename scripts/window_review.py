@@ -8,12 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.lab_perception import run_perception
 from panda_deployment.experiment_log import write_json
 from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.lab_tasks import ROOT, task_path
+from panda_deployment.lab_tasks import bundled_checkpoint, WINDOW_TASKS, ROOT, task_path
 from panda_deployment.window_fixture import first_prediction
 
 
 def review(output, task="window_close"):
-    model = LabPolicy(task, checkpoint=ROOT / "experts" / task / "best.pt")
+    model = LabPolicy(task, checkpoint=ROOT / bundled_checkpoint(task))
     run_perception(task, episode=task_path(task), output=output, setup_only=True,
                    live=ROOT / "configs/local/camera.yaml", visualize=True)
     setup = json.loads((output / "setup.json").read_text())
@@ -27,6 +27,6 @@ def review(output, task="window_close"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--task", choices=("window_open", "window_close"), default="window_close")
+    parser.add_argument("--task", choices=WINDOW_TASKS, default="window_close")
     args = parser.parse_args()
     sys.exit(review(args.output, args.task))

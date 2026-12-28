@@ -12,7 +12,7 @@ git remote -v
 
 | 内容 | 同步方式 |
 |---|---|
-| 部署代码、[五个 SAC Expert](../experts/manifest.json)、任务模板、[CAD](../configs/lab_cad/manifest.json)、[YOLO 登记表](../configs/lab_yolo_registry.json) | 同一版本的 Git 仓库 |
+| 部署代码、[六个 SAC Expert](../experts/manifest.json)、任务模板、[CAD](../configs/lab_cad/manifest.json)、[YOLO 登记表](../configs/lab_yolo_registry.json) | 同一版本的 Git 仓库 |
 | 4090 | 单独迁移 [六份权重](../models/README.md)、额外的 SAC 或 BC 单文件，单独迁移 `configs/local/foundationpose.yaml`，核实 FoundationPose 仓库、编译目录、两组权重和 SDK |
 | 现场私有配置 | 分机备份 `configs/local/`。核对网络、路径、标定、目标、回合和限位，勿用模板覆盖实测值 |
 | 日志和原始测量 | 现场保留并记录提交号、模型摘要和任务。不要加入 Git |

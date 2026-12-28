@@ -71,7 +71,7 @@ def test_reach_tracks_through_yaw_boundary_and_resets():
 
 def test_reach_live_diagnostic_matches_builder_at_five_positions():
     pytest.importorskip("torch")
-    from scripts.reach_live_review import Episode, LabPolicy, W, compare, root
+    from tools.reach_live_review import Episode, LabPolicy, W, compare, root
 
     model = LabPolicy("reach", checkpoint=root / "experts/reach/best.pt")
     tcp = [.43434483, -.03787401, .07428958]

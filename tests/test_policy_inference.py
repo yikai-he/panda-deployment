@@ -9,13 +9,13 @@ import numpy as np
 import pytest
 import yaml
 
-from panda_deployment import inference
+from panda_deployment.legacy import inference
 from panda_deployment.control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_TASK
-from panda_deployment.inference import PolicyInputs, PolicySession
+from panda_deployment.legacy.inference import PolicyInputs, PolicySession
 from panda_deployment.perception.interfaces import TrackingStatus
 from panda_deployment.perception.transforms import rotation_matrix_xyzw, rotation_xyzw
-from panda_deployment.policy import CubePolicy, PARITY_TOLERANCE, sha256_file
-from scripts import replay_perception
+from panda_deployment.legacy.artifacts import CubePolicy, PARITY_TOLERANCE, sha256_file
+from legacy import replay_perception
 
 from helpers.perception import pair, TEMPLATE
 
@@ -331,7 +331,7 @@ def test_replay_cli_reads_recorded_frames_and_logs_actions(tmp_path, monkeypatch
     monkeypatch.setattr(replay_perception, "build_pipeline", lambda *_, **_kw: pipeline)
     output = tmp_path / "result"
     args = ["--input", str(episode), "--output", str(output), "--policy-config", str(diagnostic_policy.path),
-            "--config", str(ROOT / "configs" / "perception.yaml")]
+            "--config", str(ROOT / "configs" / "legacy" / "perception.yaml")]
     assert replay_perception.main(args) == 0
     records = [json.loads(line) for line in (output / "policy_results.jsonl").read_text().splitlines()]
     assert len(records) == 2 and records[0]["timestamp_ns"] == 100

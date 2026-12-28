@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .action_adapter import lab_action_preview, lab_masked_action
-from .lab_tasks import CONTROL, ROOT, check_training, load_task
+from .lab_tasks import bundled_checkpoint, CONTROL, ROOT, check_training, load_task
 from .policy import LAYERS, checked_action, checked_observation, evaluate_mean
 
 BC_KIND = "general_policy_multi_head_mse_v1"
@@ -20,6 +20,12 @@ def checked_tensor(state, name, shape):
             or value.dtype != torch.float32 or not torch.isfinite(value).all()):
         raise ValueError(f"Invalid actor tensor {name}")
     return value
+
+
+def _checked_layer(state, name, weight_shape):
+    """Linear and LayerNorm biases both match the first weight dimension."""
+    return (checked_tensor(state, name + ".weight", weight_shape),
+            checked_tensor(state, name + ".bias", weight_shape[:1]))
 
 
 class MockPolicy:
@@ -59,12 +65,10 @@ class SACExpert:
         indices = (0, 3, 5, 7) if self.sawyer else (0, 2)
         widths = [39, *config["hidden_sizes"], 4]
         names = [f"backbone.{i}" for i in indices] + ["fc_mean"]
-        self.layers = [(checked_tensor(state, name + ".weight", (out, inp)),
-                        checked_tensor(state, name + ".bias", (out,)))
+        self.layers = [_checked_layer(state, name, (out, inp))
                        for name, inp, out in zip(names, widths, widths[1:])]
         if self.sawyer:
-            self.norm = (checked_tensor(state, "backbone.1.weight", (256,)),
-                         checked_tensor(state, "backbone.1.bias", (256,)))
+            self.norm = _checked_layer(state, "backbone.1", (256,))
 
     def act(self, obs):
         if not self.sawyer:
@@ -109,15 +113,10 @@ class BCPolicy:
             if not torch.all(checked_tensor(state, name, (4,)) == bound):
                 raise ValueError("BC action bounds must be [-1, 1]")
 
-        def layer(prefix, out, inp):
-            return (checked_tensor(state, prefix + ".weight", (out, inp)),
-                    checked_tensor(state, prefix + ".bias", (out,)))
-
-        self.layers = [layer(f"shared_network.{i}", width, 39 if i == 0 else width)
+        self.layers = [_checked_layer(state, f"shared_network.{i}", (width, 39 if i == 0 else width))
                        for i in (0, 3, 5, 7)]
-        self.norm = tuple(checked_tensor(state, "shared_network.1." + part, (width,))
-                          for part in ("weight", "bias"))
-        self.output = layer(f"mean_heads.{self.head}", 4, width)
+        self.norm = _checked_layer(state, "shared_network.1", (width,))
+        self.output = _checked_layer(state, f"mean_heads.{self.head}", (4, width))
         if "parity" in metadata:
             parity = metadata["parity"]
             rows = checked_tensor(parity, "observations", (8, 39))
@@ -143,10 +142,10 @@ def load_actor(cfg, checkpoint):
     import torch
 
     path = Path(checkpoint).resolve()
-    if path.parent.parent == ROOT / "experts" and path.name == "best.pt":
+    if path.parent.parent == (ROOT / "experts").resolve() and path.name == "best.pt":
         manifest = json.loads((ROOT / "experts/manifest.json").read_text())
         record = manifest.get(cfg["task"])
-        if not record or path.parent.name != cfg["task"]:
+        if not record or path != bundled_checkpoint(cfg["task"], ROOT):
             raise ValueError(f"Bundled Expert task mismatch: {path}")
         if hashlib.sha256(path.read_bytes()).hexdigest() != record["checkpoint_sha256"]:
             raise ValueError(f"Bundled Expert checksum mismatch: {path}")
@@ -174,7 +173,8 @@ class LabPolicy:
         self.task = task
         self.closed = cfg["gripper_mode"] == "fixed_closed"
         if not mock and task == "reach" and Path(checkpoint).is_dir():
-            from .policy import CubePolicy, LAB_REACH_TASK
+            from .control_protocol import LAB_REACH_TASK
+            from .legacy.artifacts import CubePolicy
             self.actor = CubePolicy(Path(checkpoint), expected_task=LAB_REACH_TASK)
             self.source = "native_sac"
         else:
@@ -195,15 +195,14 @@ class LabPolicy:
         return self.actor.act(obs)
 
     def predict(self, observation):
-        action = self._raw(observation) if self.source == "mock" else self.act(observation)
-        result = lab_action_preview(self.task, action, observation[:3])
+        result = lab_action_preview(self.task, self._raw(observation), observation[:3])
         if self.source == "bc":
-            result["task_id"] = self.actor.head
+            result["task_id"] = self.task_id
         return dict(task=self.task, source=self.source, execution_disabled=True, **result)
 
 
 def check_checkpoint(task, path):
-    if not path.is_file() and not (task == "reach" and (path / "manifest.json").is_file()):
+    if not path.is_file():
         raise ValueError(f"Missing policy for {task} at {path}")
     model = LabPolicy(task, checkpoint=path)
     model.act(np.zeros(39, dtype=np.float32))

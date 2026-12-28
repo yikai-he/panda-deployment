@@ -45,7 +45,7 @@ from panda_deployment.gripper import (
     RegistrationGrip, TargetEcho, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
-    gripper_move, gripper_problem, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
+    restore_reset_gripper, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
 )
 from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
@@ -306,7 +306,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         if position == grip_sent:
             return True
         try:
-            if dynamic_gripper and (xyz_interrupted() or not grip_health(time.monotonic_ns())):
+            if dynamic_gripper and (xyz_interrupted() or not grip_health(controller.gripper_sample, time.monotonic_ns())):
                 raise RuntimeError("Dynamic gripper feedback or authorization lost")
             output = robotiq_output_type(rACT=1, rGTO=1, rATR=0, rPR=position,
                                          rSP=task_settings[0], rFR=task_settings[1])
@@ -488,22 +488,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             xyz_request, progress.last_message_ns = request, time.monotonic_ns()
         return reply
 
-    def grip_health(now):
-        return (gripper_fresh(controller.gripper_sample, now)
+    def grip_health(sample, now):
+        return (gripper_fresh(sample, now)
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
 
     def record_final_grip(sample, now, phase, issue=None):
-        info = sample if isinstance(sample, dict) else {}
-        entry = dict(phase=phase, rPR=grip_sent, sent_ns=grip_sent_ns,
-                     command=dict(rACT=1, rGTO=1, rATR=0, rPR=grip_sent, rSP=task_settings[0], rFR=task_settings[1]),
-                     feedback_ns=info.get("host_observed_monotonic_ns"),
-                     registers=info.get("registers"), problem=gripper_problem(sample),
-                     elapsed_ms=(now - progress.last_message_ns) / 1e6, issue=issue)
-        previous = controller.diagnostics.final_gripper
-        if not previous or (phase, entry["feedback_ns"], issue) != (
-                previous["phase"], previous["feedback_ns"], previous["issue"]):
-            controller.diagnostics.event("INFO", "robotiq_final", **entry)
-        controller.diagnostics.final_gripper = entry
+        controller.diagnostics.record_final_grip(
+            sample, now, phase, issue, grip_sent, grip_sent_ns, task_settings, progress.last_message_ns,
+        )
 
     def window_check(last_grip):
         nonlocal final_grip_arrived
@@ -515,8 +507,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             issue = "xyz_action_sender_disconnected"
         elif interrupted():
             issue = "stop_requested"
-        elif (not gripper_fresh(sample, now)
-              or gripper_pub.get_num_connections() != 1 or gripper_sub.get_num_connections() != 1):
+        elif not grip_health(sample, now):
             issue = "robotiq_stop_unconfirmed"
         elif dynamic_gripper:
             issue = grip_echo.observe(sample, now, grip_sent_ns + task_period_ns, controller.diagnostics.event)
@@ -579,8 +570,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
 
     def reset_gripper_idle():
         sample = controller.gripper_sample
-        if (not gripper_fresh(sample, time.monotonic_ns())
-                or gripper_pub.get_num_connections() != 1 or gripper_sub.get_num_connections() != 1):
+        if not grip_health(sample, time.monotonic_ns()):
             raise RuntimeError("reset requires fresh Robotiq feedback and one driver")
         registers = sample["registers"]
         return (registers["gGTO"], registers["gOBJ"]) != (1, 0)
@@ -610,31 +600,10 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             result = {"error": str(exc)}
         send_reset_preview(xyz_channel, address, result)
 
-    def restore_reset_gripper(monitor):
-        submitted = False
-
-        def mark_submitted():
-            nonlocal submitted
-            if reset_interrupted():
-                raise RuntimeError("Robotiq reset submission interrupted")
-            submitted = True
-
-        output_type = robotiq_output_type or reset_output_type
-        try:
-            return gripper_move(ros, gripper_sub, gripper_pub, lambda: controller.gripper_sample,
-                                output_type, *reset_plan.gripper, monitor=lambda: monitor(submitted),
-                                on_submit=mark_submitted)
-        except BaseException:
-            if submitted:
-                try:
-                    check_gripper_owner(ros)
-                    if gripper_pub.get_num_connections() != 1:
-                        raise RuntimeError("Robotiq stop connection unavailable")
-                    stop_robotiq(gripper_pub, output_type, *reset_plan.gripper)
-                except Exception:
-                    controller.log.exception("Robotiq reset stop could not be submitted")
-                controller.stop("reset_gripper_unconfirmed")
-            raise
+    def restore_grip(monitor):
+        return restore_reset_gripper(ros, gripper_sub, gripper_pub, controller,
+                                     robotiq_output_type or reset_output_type,
+                                     reset_plan.gripper, reset_interrupted, monitor)
 
     try:
         if execute_xyz:
@@ -778,7 +747,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         check_gripper_owner(ros)
                         outcome, position = execute_episode_reset(
                             controller, reset_plan, reset_interrupted, publish_reset_state,
-                            reset_gripper_idle, restore_reset_gripper, prepared,
+                            reset_gripper_idle, restore_grip, prepared,
                         )
                         controller.log.info("Episode reset complete, Robotiq %s at gPO=%d", outcome, position)
                         reply = {"status": controller.status, "robotiq_status": outcome, "gripper_gpo": position}
@@ -826,7 +795,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             # Handle registration ahead of normal action cadence and contact
             # classification. It can only request a controlled stop, never a move.
             if (windowed and task_settings is not None and controller.status == "moving" and pending
-                    and not interrupted() and grip_health(now)):
+                    and not interrupted() and grip_health(controller.gripper_sample, now)):
                 try:
                     candidate = decode(pending[-1])
                 except (ValueError, RecursionError, OverflowError):
@@ -834,7 +803,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 if isinstance(candidate, RegistrationHold):
                     hold_registration(candidate, now)
             if task_settings is not None and controller.status in ("armed", "moving"):
-                if not grip_health(now):
+                if not grip_health(controller.gripper_sample, now):
                     controller.stop("robotiq_feedback_unavailable")
                 elif fixed and not lab_closed(controller.gripper_sample, now):
                     controller.stop("lab_reach_gripper_not_closed")
@@ -854,7 +823,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         try:
                             check_gripper_owner(ros)
                             sample = controller.gripper_sample
-                            if (not grip_health(time.monotonic_ns())
+                            if (not grip_health(controller.gripper_sample, time.monotonic_ns())
                                     or (sample["registers"]["gGTO"] == 1 and sample["registers"]["gOBJ"] == 0)):
                                 raise RuntimeError("task requires one ready, stationary Robotiq driver")
                         except Exception as exc:

@@ -77,7 +77,8 @@ import mycpp
             export PYTHONPATH=/mock-ros/dist-packages
         }}
     """)
-    (scripts / "live_perception.py").write_text("""
+    (project / "legacy").mkdir()
+    (project / "legacy/live_perception.py").write_text("""
 import argparse
 import json
 import os

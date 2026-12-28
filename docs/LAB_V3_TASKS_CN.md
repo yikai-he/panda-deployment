@@ -19,21 +19,9 @@
 | `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](WINDOW_CLOSE_CN.md)，EE +90° |
 | `hammer` | 张开 | 策略控制 | 钉盘自动采零、MA Home 0°，开合轴沿 Base X |
 
-**首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
+日常操作统一见[启动、预演、手动授权及停止](DAILY_STARTUP.md)。控制器准备阶段可能开合夹爪、回位或转腕，尚不能使用 `lab TASK stop`。每次启动前核对[现场条件与停机措施](REAL_DEPLOYMENT_CN.md)。项目只接受通过指纹校验的 `.runtime/franky-091-review1`，不会回退到系统安装。
 
-**启动前**　此前发生过非预期多关节运动。确认使用经实验室复核的修补版 Franky 及相同的工具、负载、碰撞设置和现场停止方案。项目只接受通过指纹校验的 `.runtime/franky-091-review1`。不回退到系统安装。以下以 Button 为例，先在 Opti 检查环境和状态。
-
-- `/usr/bin/python3 -B scripts/panda_cartesian_home.py --task button --check-sdk` 离线验证版本、构造器及合成绝对关节目标，设备保持断开。
-- `./scripts/lab button gripper` 只读检查夹爪。确认独占 FCI、已在 configs/local/opti.env 或当前环境中设置 PANDA_ROBOT_ADDRESS 并准备好[只读采集程序](../offline_experiments/franky_091/state_review/README.md)后，使用 `./scripts/lab button controller --state-only` 查看末端姿态。`home_action` 为 none、home 或 wrist，只表示当前采样对应的动作，不检查路径或夹爪。
-- `--reviewed-home` 表示现场已复核本次配置与停止措施。旧命令不会启动运动。准备阶段 ROS 控制器尚未运行，`lab TASK stop` 无法停止准备动作。启动终端 Ctrl+C 请求软件中止，遇险按实验室物理急停流程处置。发生异常或无法确认停车时，保留日志并停止测试。
-
-现场条件和参数均核实后，用同一任务名完成三步。以下以 Button 为例。
-
-1. Opti 运行 `./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`。
-2. 4090 运行 `./scripts/lab button policy`，核对本轮 setup.png，等待 BUTTON READY。录像可前置 `PANDA_VIDEO=overlay` 或 `PANDA_VIDEO=raw`。
-3. Opti 另一终端运行 `./scripts/lab button run --reviewed-home`，启动一个最多 200 步的回合。软件停止用 `./scripts/lab button stop`，该命令作用于本机当前控制器。紧急情况按实验室急停流程处理。
-
-统一入口 `./scripts/lab TASK controller --reviewed-home --confirm-fci-and-collision-settings` 依次检查内置参数、修补版 SDK、夹爪端点和任务 Home。只有准备成功才启动 ROS 控制器。单独只读查看用 `./scripts/lab TASK gripper`。
+### 夹爪端点与准备条件
 
 - Reach 和 Button 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Window Open、Window Close 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
 - 连续三帧已到位时直接继续，不发指令。处于另一端点或刚激活张开但缺少指令回显时，核对空载、净空、独占控制和所示参数，按提示输入 `open` 或 `close`。若从复位状态开始，同一次确认还包含激活的全行程开合。确认后重新读取反馈，到位后才启动控制器。
@@ -89,7 +77,7 @@ J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度上限 0
 ./scripts/panda_wrist_zero --reviewed-home --confirm-fci-and-collision-settings
 ```
 
-核对 J7 方向、行程、线缆和工装净空。从 +90° 回零时 J7 预计约 +90°。无需复位时输出 `already_home`。运动完成后输出 `completed` 并退出。该脚本不发送夹爪指令，不做 XYZ 直线回位，不启动控制器或策略。回零后核对 0° 目标。只有位置、姿态和静止状态均符合要求，才能进入后续流程。Window Close 使用其他任务的转腕参数。
+核对 J7 方向、行程、线缆和工装净空。从 +90° 回零时 J7 预计约 +90°。无需复位时输出 `already_home`。运动完成后输出 `completed` 并退出。该脚本不发送夹爪指令，不做 XYZ 直线回位，不启动控制器或策略。回零后核对 0° 目标。只有位置、姿态和静止状态均符合要求，才能进入后续流程。Window Close 也使用上述共用转腕参数。
 
 ### 转腕日志
 
@@ -144,7 +132,7 @@ Button R8 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm 按�
 
 ## 单文件策略部署
 
-Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同步](../README.md)。使用默认 Expert 时可省略下文命令中的 `--checkpoint` 及其路径。先用 `./scripts/panda_policy --task reach` 核对实际文件和推理结果。旧的本地任务配置可能覆盖默认权重。
+Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同步](../README.md)。使用默认 Expert 时可省略下文命令中的 `--checkpoint` 及其路径。先用 `./scripts/panda_policy --task reach` 核对实际文件和推理结果。旧的本地任务配置不会覆盖默认权重。
 
 实验室推理机只需部署仓库、PyTorch 和原有感知与 ROS 运行环境。SAC 使用原生 Lab-v3 best.pt，BC 使用[训练机保存的确定性 GeneralPolicy](LAB_PERCEPTION_CN.md#bc-generalpolicy-的部署约定)。不需要安装 fm-state-replay、ManiSkill 或复制 FM 模型、教师、数据集、优化器。只使用可信来源的权重文件。
 
@@ -153,7 +141,7 @@ Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已
 ./scripts/panda_policy --task reach --checkpoint /models/policy.pt
 ```
 
-以上命令在当前 Python 环境中检查契约、模型和一次合成推理，七个任务通用。也可在本地任务文件的 artifact 中填写单文件路径。命令行优先。旧 NPZ 目录仍执行原有清单和数值校验。
+以上命令在当前 Python 环境中检查契约、模型和一次合成推理，七个任务通用。独立检查其他权重时显式传入 `--checkpoint`。此选项不会切换 `scripts/lab` 正式会话使用的随仓 Expert。旧 NPZ 目录仍执行原有清单和数值校验。
 
 完成下方 Reach 现场配置、外参验证并启动 ROS Reader 后，可运行以下命令。切换 SAC 和 BC 只需替换文件路径。
 
@@ -233,7 +221,7 @@ python3 scripts/lab_perception.py --task push_cube --live configs/local/camera.y
   --output outputs/bc_stage_07/reach_001
 ```
 
-三个标签均可省略，仅写入日志。`--seed` 记录训练种子，不会改变推理。独立发送端仍按[启动与授权流程](#已完成现场验收后的入口)读取本回合的 `outputs/bc_stage_07/reach_001/frames.jsonl`。控制器授权和硬件监督保持独立。
+三个标签均可省略，仅写入日志。`--seed` 记录训练种子，不会改变推理。独立发送端仍按[启动与授权流程](DAILY_STARTUP.md#5-已验收任务的正式评估)读取本回合的 `outputs/bc_stage_07/reach_001/frames.jsonl`。控制器授权和硬件监督保持独立。
 
 | 文件 | 记录内容 |
 |---|---|
@@ -259,7 +247,7 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 |---|---|---|---|
 | [reach](../configs/tasks/reach.yaml) | Cube | 初始方块上方，半径 50 mm | 固定闭合 |
 | [push_cube](../configs/tasks/push_cube.yaml) | Push Cube | Base +Y 110 mm，半径 35 mm | 固定闭合 |
-| [push_cuboid](../configs/tasks/push_cuboid.yaml) | 长方体 | Base +X 200 mm，半径 60 mm | 策略控制 |
+| [push_cuboid](../configs/tasks/push_cuboid.yaml) | 长方体 | Base +X 默认 150 mm，可选 200 mm，半径 60 mm | 策略控制 |
 | [button](../configs/tasks/button.yaml) | 按钮帽 | 激活深度 15 mm | 固定闭合 |
 | [window_open](../configs/tasks/window_open.yaml) | 把手中心 | 从全关开始，目标开度 130 mm，Base +X 有向位移 ≥100 mm 达标 | 策略控制 |
 | [window_close](../configs/tasks/window_close.yaml) | 把手中心 | 初始开度 80 mm，距推算关闭目标 ≤25 mm（总行程 205 mm） | 策略控制 |
@@ -280,24 +268,16 @@ Reach 内置 `goal_world_m: auto`。每轮开始前手动摆放方块，目标�
 
 Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)。
 
-## 两个固定闭爪物体任务
+## Push Cube 离线检查
 
-适用于 push_cube。它和 Reach 共用 action-task 控制器，保持 MA Home、静止检查、固定闭爪反馈、8 Hz 实测 TCP 更新、授权步数上限和停稳确认。控制器不向夹爪发送挤压命令。物体目标和达标由推理机按[可观测状态](LAB_PERCEPTION_CN.md#回合管理与实测反馈)判定，控制器不使用 Reach 的 TCP 目标半径判定这些任务。
-
-### 离线检查
-
-七个任务统一使用 `Limits.lab_task(task)` 的内置 EE 工作区、动力学、跟踪容差、超时与速度监督。实测合速度超过 40 mm/s 告警，超过 80 mm/s 停止。规划因子仍为 0.05。实机启动拒绝外部限位覆盖。每种工具和场景仍需核对净空与停车距离。
+`push_cube` 保留模型和动作检查，未列入 `HOME_TASKS`，没有实机启动入口。以下命令不连接硬件。
 
 ```bash
 ./scripts/panda_controller --task push_cube
 ./scripts/panda_policy --task push_cube --checkpoint /models/push_cube/best.pt
 ```
 
-两条命令分别在控制机和推理机运行，均不连接硬件。测试通过表示文件可读且契约匹配，仍需按下方只读预览检查目标及现场净空。回合文件配置有效的 ipc_directory、固定闭爪 TCP 和目标。Window 使用自动目标时还需关闭位置和开启轴。此流程不执行复位。
-
-### 已完成现场验收后的入口
-
-当前实机入口只接受 `HOME_TASKS` 中的六个任务。Push Cube 保留模型和动作离线检查，不能通过旧的 `--start` 命令接入实机。其他任务见[六任务启动入口](#六个-expert-共用的启动入口)。
+第一条预览内置参数，第二条检查指定模型和推理契约。七任务的实测 EE 合速度告警和停止阈值分别为 40 和 80 mm/s。实机启动使用内置限位，仍需现场核对净空与停车距离。
 
 ## Hammer 动态夹爪
 
@@ -369,7 +349,7 @@ Opti 的 `Panda episode` 摘要新增以下字段。
 1. Hammer 按[钉盘初始化说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)摆好道具。默认 Policy 自动估计本轮盘心零位，目标沿 Base −X 压入 34 mm，无需填写固定钉盘配置。
 2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。开关窗每轮只在起点采一组 10 帧。开窗从全关开始，关窗从 80 mm 开度开始。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
-4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
+4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令仅检查本机控制配置，不连接硬件，也不跨主机比较文件。
 
 ```bash
 python3 scripts/lab_setup.py check --role controller --task hammer
@@ -377,7 +357,7 @@ python3 scripts/lab_setup.py check --role controller --task hammer
 
 ### 运行条件
 
-现场验收后，沿用[物体任务启动与授权流程](#已完成现场验收后的入口)。两机使用同一版本，执行请求逐条验证标定摘要。
+现场验收后，沿用[物体任务启动与授权流程](DAILY_STARTUP.md#5-已验收任务的正式评估)。两机使用同一版本，执行请求逐条验证标定摘要。
 
 - 授权前要求对应任务的起始姿态、静止、夹爪已完全张开并有新鲜反馈。速度或力字节超过现场上限的授权会被拒绝。
 - 机械臂动作通过检查并获接纳后才提交同一决策的夹爪目标。相同目标不重复发送。下个决策周期前需收到目标回读，实际开合可跨越多个周期。张开受阻、失联、目标未确认或夹爪故障会中断执行。

@@ -129,3 +129,17 @@ def test_skip_policy_is_explicit(tmp_path, monkeypatch):
     assert "push_cube.policy" not in report and "push_cube.limits" not in report
     assert report["camera"] != "OK"
     assert report["push_cube.episode"] != "OK"
+
+
+@pytest.mark.parametrize("task", site.TASKS)
+def test_templates_share_evaluation_defaults_only(tmp_path, task):
+    from panda_deployment.lab_site import episode_settings
+    site.initialize(tmp_path)
+    template = site.read(tmp_path / f"episodes/{task}.yaml")
+    builtin = episode_settings(task, site.task_path(task))
+    for key in ("task", "success_frames", "goal_world_m", "goal_mode", "window_handle_offset_z_m"):
+        if key in template or task != "reach":
+            assert template.get(key) == builtin.get(key)
+    if task in site.DYNAMIC_TASKS:
+        assert template["pad_offsets_by_width_m"][0] == [None] * 4
+        assert None not in builtin["pad_offsets_by_width_m"][0]

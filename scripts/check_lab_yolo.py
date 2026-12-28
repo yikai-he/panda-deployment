@@ -4,23 +4,21 @@ import csv
 from pathlib import Path
 import sys
 
-import cv2
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.lab_tasks import ROOT, TASKS
-from panda_deployment.perception.lab_pipeline import InstanceMask, resources
-from panda_deployment.perception.segmenter import MaskValidationConfig
-from panda_deployment.perception.sources import RecordedSequenceSource
+from panda_deployment.perception.assets import task_resources
 
 
 def evaluate(key, name, model, cfg, workspace):
+    import cv2
+    import numpy as np
+    from panda_deployment.perception.lab_pipeline import InstanceMask, LAB_MASK
+    from panda_deployment.perception.sources import RecordedSequenceSource
+
     data = workspace / "thesis-data-pipeline/data"
     conf = cfg["confidence"]
     iou = cfg["objects"][key].get("nms_iou", 0.70)
-    adapter = InstanceMask(model, name, "cpu", conf, MaskValidationConfig(
-        min_pixels=30, max_pixels=1_000_000, max_aspect_ratio=12, min_fill_ratio=0.08,
-        min_valid_depth_fraction=0.35), nms_iou=iou)
+    adapter = InstanceMask(model, name, "cpu", conf, LAB_MASK, nms_iou=iou)
     scores, counts = [], []
     if key == "cube":
         for frame in RecordedSequenceSource(data / "FoundationPose_test/task1_episode000"):
@@ -58,10 +56,10 @@ def main():
     parser.add_argument("--csv", type=Path, help="New CSV for image results. Omit for file checks only.")
     args = parser.parse_args()
     bindings = {}
-    for task in TASKS:
-        cfg, targets = resources(task, args.config)
-        if "registry" not in cfg:
-            raise ValueError("A pinned registry is required")
+    cfg, tasks = task_resources(TASKS, args.config)
+    if "registry" not in cfg:
+        raise ValueError("A pinned registry is required")
+    for task, targets in tasks.items():
         for key, (_, checkpoint, name) in targets.items():
             if not checkpoint.is_file():
                 raise FileNotFoundError(checkpoint)

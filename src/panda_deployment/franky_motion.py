@@ -280,10 +280,12 @@ class Limits:
     @classmethod
     def lab_task(cls, task):
         """Shared Lab-v3 motion envelope. Bind physical tool data before use."""
-        from .lab_tasks import TASKS, DYNAMIC_TASKS, DYNAMIC_TOOL, LAB_EE_SPEED_LIMIT_M_S, LAB_EE_SPEED_WARNING_M_S
+        from .lab_tasks import (
+            CLOSED_OFFSET, DYNAMIC_TASKS, DYNAMIC_TOOL, LAB_EE_SPEED_LIMIT_M_S,
+            LAB_EE_SPEED_WARNING_M_S, TASKS,
+        )
         if task not in TASKS:
             raise ValueError("Unknown Lab-v3 task")
-        from .policy import LAB_TCP_OFFSET_EE_M
 
         def bound(delta):
             return tuple(round(x + d, 9) for x, d in zip(LAB_HOME_EE, delta))
@@ -303,7 +305,7 @@ class Limits:
             if not DYNAMIC_TOOL:
                 raise ValueError("Missing built-in Robotiq pad calibration, TCP workspace and speed/force caps")
             return limits.with_dynamic_tool(DYNAMIC_TOOL)
-        return replace(limits, tcp_offset_ee_m=LAB_TCP_OFFSET_EE_M)
+        return replace(limits, tcp_offset_ee_m=CLOSED_OFFSET)
 
     @classmethod
     def load_offline(cls, path=None):

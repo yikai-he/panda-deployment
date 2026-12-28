@@ -241,6 +241,21 @@ class EpisodeDiagnostics:
         if self.warnings:
             self.event("INFO", "authorized", steps=authorized)
 
+    def record_final_grip(self, sample, now, phase, issue, grip_sent, grip_sent_ns, task_settings, last_message_ns):
+        from .gripper import gripper_problem
+
+        info = sample if isinstance(sample, dict) else {}
+        entry = dict(phase=phase, rPR=grip_sent, sent_ns=grip_sent_ns,
+                     command=dict(rACT=1, rGTO=1, rATR=0, rPR=grip_sent, rSP=task_settings[0], rFR=task_settings[1]),
+                     feedback_ns=info.get("host_observed_monotonic_ns"),
+                     registers=info.get("registers"), problem=gripper_problem(sample),
+                     elapsed_ms=(now - last_message_ns) / 1e6, issue=issue)
+        previous = self.final_gripper
+        if not previous or (phase, entry["feedback_ns"], issue) != (
+                previous["phase"], previous["feedback_ns"], previous["issue"]):
+            self.event("INFO", "robotiq_final", **entry)
+        self.final_gripper = entry
+
     def event(self, level, event, **fields):
         try:
             if event == "robotiq_ack" and self.open:

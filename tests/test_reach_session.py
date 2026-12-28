@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from panda_deployment.lab_tasks import HOME_TASKS, DYNAMIC_TASKS
-from scripts import reach_session as session
+from scripts import lab_session as session
 
 SENDER = "/reach_policy_123"
 
@@ -316,7 +316,7 @@ def test_wait_cli_is_explicit(tmp_path, task):
     scripts.mkdir()
     shutil.copy(session.ROOT / "scripts/lab", scripts)
     (scripts / "lab_startup_common.sh").write_text("load_opti_ros() { true; }\nlab_error() { exit 2; }\n")
-    (scripts / "reach_session.py").write_text("import sys; print(*sys.argv[1:])")
+    (scripts / "lab_session.py").write_text("import sys; print(*sys.argv[1:])")
     cmd = [scripts / "lab", task, "run"]
     assert subprocess.check_output(cmd + ["--preview-ready"]).strip() == f"preview_ready {task}".encode()
     assert subprocess.check_output(cmd + ["--reviewed-home"]).strip() == f"run {task}".encode()

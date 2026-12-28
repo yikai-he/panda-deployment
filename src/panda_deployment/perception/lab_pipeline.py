@@ -1,8 +1,6 @@
 """One independent registration/tracking state machine per Lab-v3 target."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import sys
 import time
@@ -12,10 +10,15 @@ import numpy as np
 import yaml
 
 from ..lab_tasks import ROOT, load_task
+from .assets import resources
 from .foundationpose import FoundationPoseConfig, FoundationPoseEstimator, foundationpose_model_files
 from .nail_axis import NailAxis, NailTracker
 from .segmenter import MaskValidationConfig, Segmentation, keep_largest_component, validate_mask
 from .tracker import PerceptionPipeline, PipelineConfig, PoseValidationConfig, RecoveryConfig
+
+
+LAB_MASK = MaskValidationConfig(min_pixels=30, max_pixels=1_000_000, max_aspect_ratio=12,
+                                min_fill_ratio=0.08, min_valid_depth_fraction=0.35)
 
 
 class InstanceMask:
@@ -64,34 +67,6 @@ class InstanceMask:
         if len(candidates) > 1:
             raise ValueError("Ambiguous target: multiple valid instances")
         return candidates[0] if candidates else None
-
-
-def resources(task, config_path):
-    cfg = yaml.safe_load(Path(config_path).read_text())
-    folder = ROOT / "configs/lab_cad"
-    manifest = json.loads((folder / "manifest.json").read_text())
-    registry = json.loads((ROOT / cfg["registry"]).read_text())["objects"] if "registry" in cfg else None
-    targets = {}
-    for key in load_task(task)["observation_targets"]:
-        spec = cfg["objects"][key]
-        mesh = folder / f"{key}.obj"
-        if hashlib.sha256(mesh.read_bytes()).hexdigest() != manifest["objects"][key]["sha256"]:
-            raise ValueError(f"Unexpected simulation geometry for {key}")
-        if key == "hammer_body" and spec["class"] != "hammer_body":
-            raise ValueError("Whole-hammer CAD requires a whole-hammer mask")
-        checkpoint = ROOT / spec["checkpoint"]
-        if registry is not None:
-            record = registry[key]
-            if (task not in record["tasks"] or record["class_id"] != 0
-                    or record["class_name"] != spec["class"]
-                    or record["cad_sha256"] != manifest["objects"][key]["sha256"]
-                    or ROOT / record["cad"] != mesh):
-                raise ValueError(f"Registry mismatch for {task}/{key}")
-            # Keep offline geometry checks usable on hosts without private weights.
-            if checkpoint.is_file() and hashlib.sha256(checkpoint.read_bytes()).hexdigest() != record["sha256"]:
-                raise ValueError(f"YOLO checksum mismatch for {key}")
-        targets[key] = (mesh, checkpoint, spec["class"])
-    return cfg, targets
 
 
 def foundationpose_runtime(cfg):
@@ -155,11 +130,8 @@ class LabPipeline:
 
         pipelines = {}
         for key, (mesh, checkpoint, name) in targets.items():
-            mask = MaskValidationConfig(min_pixels=30, max_pixels=1_000_000,
-                                        max_aspect_ratio=12, min_fill_ratio=0.08,
-                                        min_valid_depth_fraction=0.35)
             detector = InstanceMask(YOLO(str(checkpoint)), name, cfg["device"], cfg["confidence"],
-                                    mask, nms_iou=cfg["objects"][key].get("nms_iou", 0.70))
+                                    LAB_MASK, nms_iou=cfg["objects"][key].get("nms_iou", 0.70))
             if key == "nail_disk":
                 pipelines[key] = NailTracker(detector, axis)
                 continue
@@ -170,7 +142,7 @@ class LabPipeline:
                                         max_rotation_step_deg=90. if key == "hammer_body" else None,
                                         register_mask_center_max_m=0.15 if key == "hammer_body" else 0.07)
             pipelines[key] = PerceptionPipeline(
-                key, detector, estimator, PipelineConfig(mask=mask, pose=pose,
+                key, detector, estimator, PipelineConfig(mask=LAB_MASK, pose=pose,
                                                          recovery=RecoveryConfig(cooldown_frames=2)))
         pipeline = cls(task, pipelines)
         for key, tracker in pipelines.items():

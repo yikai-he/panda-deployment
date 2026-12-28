@@ -13,7 +13,7 @@ from .perception.interfaces import TrackingStatus
 
 from .lab_tasks import CONTROL, DYNAMIC_TASKS, WINDOW_TASKS, GoalStreak, HorizonMetrics, load_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
-from .policy import LAB_WORLD_FROM_BASE, checked_action, checked_observation
+from .policy import LAB_WORLD_FROM_BASE, checked_observation
 
 
 PUSH_HEIGHT_M = .005
@@ -171,31 +171,6 @@ class Episode:
                     success_confirmed=confirmed, **self.metrics.report(),
                     task_success=self.metrics.first is not None if self.terminal == "horizon" else None,
                     status=self.terminal or "running", execution_disabled=True)
-
-
-class MockExecutor:
-    """Ideal TCP following on a virtual 8 Hz clock. Objects remain externally supplied."""
-
-    def __init__(self, task, tcp_base_m, width_m):
-        self.task = task
-        self.tcp = vector3(tcp_base_m)
-        self.width = width_m
-        self.tick = 0
-
-    @property
-    def time_ns(self):
-        return self.tick * (1_000_000_000 // CONTROL["control_freq"])
-
-    def step(self, preview):
-        if (preview.get("task") != self.task or preview.get("execution_disabled") is not True
-                or self.tick >= CONTROL["horizon"]):
-            raise ValueError("Invalid preview or exhausted horizon")
-        action = checked_action(np.asarray(preview["masked_action"], float))
-        if self.task not in DYNAMIC_TASKS and action[3] != 1:
-            raise ValueError("Fixed gripper required")
-        self.tcp = vector3(preview["target_tcp_base_m"]).copy()
-        self.width = float(.085 * (1 - action[3]) / 2)
-        self.tick += 1
 
 
 class Decisions:

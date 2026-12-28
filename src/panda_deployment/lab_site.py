@@ -7,7 +7,7 @@ import shlex
 from string import Template
 
 from .control_protocol import HARDWARE_STATE_TOPIC, finite_vector
-from .lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, load_task, task_path
+from .lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, WINDOW_TASKS, load_task, task_path
 
 
 def check_ros_transport(environ=None, *, networked=False):
@@ -48,14 +48,20 @@ def site_environment(local):
     return values
 
 
+def episode_defaults(task):
+    """Shared evaluation defaults. Diagnostic templates supply separate calibration."""
+    data = dict(task=task, success_frames=1 if task == "button" else 3)
+    if task != "reach":
+        data.update(goal_world_m="auto", T_cad_task_object={})
+    if task in WINDOW_TASKS:
+        data.update(goal_mode="auto", window_handle_offset_z_m=-.040)
+    return data
+
+
 def episode_settings(task, path, *, task_stream=False):
     if path == task_path(task):
         from .lab_tasks import DYNAMIC_TOOL
-        data = dict(task=task, success_frames=1 if task == "button" else 3)
-        if task != "reach":
-            data.update(goal_world_m="auto", T_cad_task_object={})
-        if task in ("window_open", "window_close"):
-            data.update(goal_mode="auto", window_handle_offset_z_m=-.040)
+        data = episode_defaults(task)
         if task in DYNAMIC_TASKS:
             if not DYNAMIC_TOOL:
                 raise ValueError("Missing built-in Robotiq pad calibration")
@@ -104,6 +110,7 @@ def check_geometry(task, path, adapter, limits):
             raise ValueError("Controller and episode pad tables differ")
     elif finite_vector(data["tcp_offset_ee_m"], 3, "tcp_offset_ee_m") != limits.tcp_offset_ee_m:
         raise ValueError("Controller and episode offsets differ")
+    return data
 
 
 def validate_camera(options):

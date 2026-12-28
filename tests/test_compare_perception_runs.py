@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from scripts.compare_perception_runs import (
+from tools.compare_perception_runs import (
     CUBE_SYMMETRIES, compare_runs, cube_symmetry_rotation_error_deg, load_run, main,
     rotation_geodesic_deg,
 )

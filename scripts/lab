@@ -50,11 +50,11 @@ case "$*" in
         exit 2
     fi
     load_opti_ros session
-    exec /usr/bin/python3 -B scripts/reach_session.py "$session_mode" "$task" ;;
+    exec /usr/bin/python3 -B scripts/lab_session.py "$session_mode" "$task" ;;
   'run --reviewed-home')
     [[ $# == 2 ]] || exit 2
     load_opti_ros session
-    exec /usr/bin/python3 -B scripts/reach_session.py run "$task" ;;
+    exec /usr/bin/python3 -B scripts/lab_session.py run "$task" ;;
   controller*|run*)
     echo "Motion quarantined outside reviewed Lab startup." >&2
     exit 2 ;;
@@ -70,7 +70,7 @@ case "$*" in
     unset ROS_HOSTNAME ROS_IPV6
     exec /usr/bin/env -u PYTHONPATH /bin/bash -ec '
       setup_file=$1; task=$2; mode=$3; set --; source "$setup_file"
-      exec /usr/bin/python3 -B scripts/reach_session.py "$mode" "$task"
+      exec /usr/bin/python3 -B scripts/lab_session.py "$mode" "$task"
     ' lab "$ROS_SETUP" "$task" "$mode" ;;
   --help|-h) usage ;;
   *) usage >&2; exit 2 ;;

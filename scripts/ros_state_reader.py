@@ -142,17 +142,23 @@ def fresh_controller_snapshot(directory, *statuses):
     return None
 
 
+def session_results(results, session):
+    """Drain decoded motion results for this session, leaving sequence checks to the caller."""
+    while results:
+        try:
+            result = decode(results.popleft())
+        except (ValueError, RecursionError, OverflowError):
+            continue
+        if isinstance(result, MotionResult) and result.session_id == session:
+            yield result
+
+
 def wait_for_xyz_result(ros, publisher, subscriber, results, request, wire):
     deadline = time.monotonic() + 65
     next_heartbeat = 0.0
     while time.monotonic() < deadline and not ros.is_shutdown():
-        while results:
-            try:
-                result = decode(results.popleft())
-            except (ValueError, RecursionError, OverflowError):
-                continue
-            if (isinstance(result, MotionResult) and result.session_id == request.session_id
-                    and result.command_sequence == request.state_sequence):
+        for result in session_results(results, request.session_id):
+            if result.command_sequence == request.state_sequence:
                 return asdict(result)
         if publisher.get_num_connections() != 1 or subscriber.get_num_connections() != 1:
             raise RuntimeError("ROS disconnected while waiting for XYZ motion result")
@@ -233,13 +239,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                 if last_reply is None:
                     return {**reply, "episode_outcome": "action_rejected", "task_success": None}
                 draining = True
-        while results:
-            try:
-                result = decode(results.popleft())
-            except (ValueError, RecursionError, OverflowError):
-                continue
-            if (isinstance(result, MotionResult) and result.session_id == session
-                    and result.command_sequence in sent
+        for result in session_results(results, session):
+            if (result.command_sequence in sent
                     and (not last_reply or result.command_sequence >= last_reply["state_sequence"])):
                 receipt = last_reply if last_reply and last_reply["state_sequence"] == result.command_sequence else {}
                 return {**receipt, "motion_result": asdict(result),

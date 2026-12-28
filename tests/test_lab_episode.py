@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from panda_deployment.lab_episode import Episode, MockExecutor, PadCalibration
+from panda_deployment.lab_episode import Episode, PadCalibration
+from tools.mock_executor import MockExecutor
 from panda_deployment.lab_policy import LabPolicy
 from panda_deployment.lab_tasks import TASKS, CONTROL
 

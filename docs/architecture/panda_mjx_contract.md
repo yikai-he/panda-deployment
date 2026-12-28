@@ -2,7 +2,7 @@
 
 The deployment uses a single-task SAC checkpoint for `panda-push-cube-v3`.
 The actor accepts the physical observation vector without a separate task head.
-[Policy format and export](../POLICY_INFERENCE.md)
+[Policy format and export](../legacy/POLICY_INFERENCE.md)
 
 ## Coordinates and observation
 

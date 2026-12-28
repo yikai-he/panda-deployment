@@ -1,24 +1,28 @@
 """lab-v3 deployment contracts. No ROS, SDK or training imports."""
 from pathlib import Path
 
-TASKS = ("reach", "push_cube", "push_cuboid", "button", "window_open", "window_close", "hammer")
+# These IDs are the wire contract between the sender and controller.
+# Change them explicitly when incompatible revisions must reject each other.
+LAB_POLICY_IDS = {
+    "reach": "panda-reach-lab-v3",
+    "push_cube": "panda-push-cube-lab-v3",
+    "push_cuboid": "panda-push-cuboid-lab-v3-sim",
+    "button": "panda-button-lab-v3-r8-closed-x",
+    "window_open": "panda-window-open-lab-v3-sim-push-v3-jaw90",
+    "window_close": "panda-window-close-lab-v3-sim-push-v3-jaw90",
+    "hammer": "panda-hammer-lab-v3-sim-open-x",
+}
+TASKS = tuple(LAB_POLICY_IDS)
 WINDOW_TASKS = ("window_open", "window_close")
 HOME_TASKS = ("reach", "push_cuboid", "button", *WINDOW_TASKS, "hammer")
 DYNAMIC_TASKS = ("push_cuboid", *WINDOW_TASKS, "hammer")
-# Reject mixed controller/sender revisions, especially the previous Hammer Home.
-LAB_POLICY_IDS = {
-    task: "panda-" + task.replace("_", "-") + "-lab-v3" + ("-sim" if task in DYNAMIC_TASKS else "")
-          + {"button": "-r8-closed-x", "hammer": "-open-x", **dict.fromkeys(WINDOW_TASKS, "-push-v3-jaw90")}.get(task, "")
-    for task in TASKS
-}
+OBJECT_TASKS = ("push_cube", "push_cuboid", "button", *WINDOW_TASKS)
+SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")
 TASK_BY_POLICY = {pid: task for task, pid in LAB_POLICY_IDS.items()}
 DYNAMIC_POLICIES = tuple(LAB_POLICY_IDS[t] for t in DYNAMIC_TASKS)
-OBJECT_TASKS = ("push_cube", "push_cuboid", "button", "window_open", "window_close")
-OBJECT_POLICIES = tuple(LAB_POLICY_IDS[t] for t in OBJECT_TASKS)
 FIXED_POLICIES = tuple(LAB_POLICY_IDS[t] for t in TASKS if t not in DYNAMIC_TASKS)
+STREAM_POLICIES = tuple(LAB_POLICY_IDS[t] for t in SITE_LIMIT_TASKS)
 HAMMER_POLICY = LAB_POLICY_IDS["hammer"]
-SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")
-STREAM_POLICIES = (*OBJECT_POLICIES, HAMMER_POLICY)
 CONTROL = dict(sim_freq=200, control_freq=8, scale=.020, horizon=200, reference="measured")
 # Lab-v3 training URDF, symmetric pad midpoint. Hardware width 0..80 mm
 # parametrizes the inner gap from q=0.81 to q=0, linearly in gap (not angle).
@@ -45,6 +49,7 @@ DYNAMIC_TOOL = dict(
 LAB_EE_SPEED_WARNING_M_S = .040
 LAB_EE_SPEED_LIMIT_M_S = .080
 LAB_REACH_RADIUS_M = .05
+# Nominal closed pad midpoint at MA Home. Verify on site before use.
 CLOSED_Z = .07486837
 CLOSED_OFFSET = (0, 0, CLOSED_Z - .149)
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,7 +142,15 @@ def task_path(task, root=ROOT):
     return root / "configs/tasks" / (task + ".yaml")
 
 
-def load_task(task, root=ROOT):
+def bundled_checkpoint(task, root=None):
+    """Reviewed Lab sessions always use the task's bundled Expert."""
+    if task not in HOME_TASKS:
+        raise ValueError(f"No bundled Lab Expert for {task}")
+    experts = Path("experts") if root is None else (root / "experts").resolve()
+    return experts / task / "best.pt"
+
+
+def load_task(task, root=ROOT, *, checkpoint=None):
     """Use the version-controlled task contract on both hosts."""
     import yaml
 
@@ -155,7 +168,14 @@ def load_task(task, root=ROOT):
             or not all(isinstance(s, str) and s.strip() for s in
                        [*targets, cfg["artifact"], cfg["goal"], cfg["success"]])):
         raise ValueError(f"Invalid task fields in {path}")
-    cfg["artifact"] = str((root / cfg["artifact"]).resolve())
+    artifact = (root / cfg["artifact"]).resolve()
+    if task in HOME_TASKS and artifact != bundled_checkpoint(task, root):
+        raise ValueError(f"{path}: expected bundled Expert {bundled_checkpoint(task)}")
+    if checkpoint is not None:
+        artifact = Path(checkpoint).expanduser().resolve(strict=True)
+        if not artifact.is_file():
+            raise ValueError("--checkpoint 需要单个权重文件")
+    cfg["artifact"] = str(artifact)
     return cfg
 
 

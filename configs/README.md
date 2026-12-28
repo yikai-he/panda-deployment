@@ -1,0 +1,16 @@
+# Lab-v3 配置索引
+
+日常操作见[启动手册](../docs/DAILY_STARTUP.md)。首次准备见[现场配置](../docs/LAB_SETUP_CN.md)。从仓库根目录运行命令。
+
+| 用途 | 配置来源 |
+|---|---|
+| 两机共用的任务契约 | [tasks/](tasks/) 下的七个 YAML。实机支持六项，`push_cube` 仅离线。正式会话固定使用[随仓 Expert](../experts/manifest.json) |
+| 内置控制参数和工具几何 | [lab_tasks.py](../src/panda_deployment/lab_tasks.py) 和 [franky_motion.py](../src/panda_deployment/franky_motion.py)。正式控制器拒绝外部限位覆盖 |
+| 视觉模型和几何 | [lab_perception.yaml](lab_perception.yaml)、[lab_yolo_registry.json](lab_yolo_registry.json)、[lab_cad/](lab_cad/)。另行准备[私有权重](../models/README.md) |
+| 4090 现场配置 | 按 [lab.env.example](lab.env.example) 建立 `local/lab.env`。相机、外参和 FoundationPose 使用 `local/` 下的 YAML |
+| Opti 现场配置 | `local/opti.env` 或已核实的当前环境变量。夹爪反馈端点见[现场说明](../docs/REAL_DEPLOYMENT_CN.md#optiplex-夹爪的可选闭合端点) |
+| 回放和独立诊断 | [lab_episode.example.yaml](lab_episode.example.yaml) 和 `local/episodes/`。显式指定 `--episode` 才会使用自定义文件 |
+
+`python3 scripts/lab_setup.py init` 只补齐缺失模板。模板中的空值需现场核实，不能直接作为有效标定。`local/tasks/` 不覆盖仓库任务契约。私有配置留在本机，换机时按[双机同步说明](../docs/GITHUB_SYNC.md)迁移。
+
+[legacy/](legacy/) 收纳旧版感知、L515 单任务和状态估计模板。根目录的 `policy_*_smoke.yaml`、`policy_reach_lab_v3.example.yaml`、`episode_reset*.json`、`panda_cartesian_move.example.json` 保留原路径，供兼容工具与回归测试使用。历史模板不参与日常实机启动。

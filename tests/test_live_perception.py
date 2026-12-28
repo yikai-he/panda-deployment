@@ -9,11 +9,11 @@ import numpy as np
 import pytest
 import yaml
 
-from panda_deployment import inference
+from panda_deployment.legacy import inference
 from panda_deployment.perception import runtime
 from panda_deployment.perception.interfaces import RGBDFrame
 from panda_deployment.perception.segmenter import Segmentation
-from scripts import live_perception
+from legacy import live_perception
 
 
 class MockSegmenter:
@@ -58,7 +58,7 @@ def test_live_cli_writes_first_frame_with_mock_camera_and_models(tmp_path, monke
         pytest.fail("headless perception rendered an image")
 
     monkeypatch.setattr(live_perception, "draw_live_pose_view", unexpected_render)
-    config = Path(__file__).resolve().parents[1] / "configs" / "perception.yaml"
+    config = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
     frame = RGBDFrame(
         np.zeros((10, 10, 3), np.uint8), np.ones((10, 10), np.float32),
         np.array([[100, 0, 5], [0, 100, 5], [0, 0, 1]], np.float32),
@@ -89,7 +89,7 @@ def test_live_cli_serializes_no_frame_timeout_and_stops_source(tmp_path, monkeyp
     monkeypatch.setattr(live_perception, "load_backend", lambda *_args: camera)
     monkeypatch.setattr(runtime, "YoloSegmenter", MockSegmenter)
     monkeypatch.setattr(runtime, "FoundationPoseEstimator", MockEstimator)
-    template = Path(__file__).resolve().parents[1] / "configs" / "perception.yaml"
+    template = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
     config = yaml.safe_load(template.read_text())
     config["live"]["source"]["no_frame_timeout_s"] = 0.05
     config_path = tmp_path / "perception.yaml"
@@ -121,7 +121,7 @@ class PreviewCamera(SilentCamera):
 
 @pytest.fixture
 def preview_cli(tmp_path, monkeypatch):
-    template = Path(__file__).resolve().parents[1] / "configs" / "perception.yaml"
+    template = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
     config = yaml.safe_load(template.read_text())
     config["live"]["source"]["no_frame_timeout_s"] = 0.5
     config_path = tmp_path / "perception.yaml"
@@ -232,7 +232,7 @@ def test_preview_reports_headless_opencv_before_opening_camera(tmp_path, monkeyp
     monkeypatch.setattr(live_perception, "load_backend", lambda *_: camera)
     monkeypatch.setattr(cv2, "getBuildInformation", lambda: "  GUI: NONE\n")
     monkeypatch.setitem(sys.modules, "trimesh", SimpleNamespace())
-    config = Path(__file__).resolve().parents[1] / "configs" / "perception.yaml"
+    config = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
     assert live_perception.main([
         "--config", str(config), "--backend", "mock:camera", "--output", str(tmp_path), "--show",
     ]) == 1

@@ -204,3 +204,18 @@ class Subscriber:
             with (ipc / "reader.lock").open("r+b") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 assert read_snapshot(ipc)["reader_status"] == "exited"
+
+
+def test_xyz_result_ignores_malformed_foreign_and_wrong_sequence():
+    from collections import deque
+    from panda_deployment.control_protocol import MotionResult, encode
+
+    session = "a" * 32
+    request = SimpleNamespace(session_id=session, state_sequence=5)
+    results = deque(["{", encode(MotionResult("b" * 32, 5, 1, "completed")),
+                     encode(MotionResult(session, 4, 2, "completed")),
+                     encode(MotionResult(session, 5, 3, "stopped", "local_stop")), "next"])
+    result = ros_state_reader.wait_for_xyz_result(
+        SimpleNamespace(is_shutdown=lambda: False), None, None, results, request, None)
+    assert result["reason"] == "local_stop"
+    assert list(results) == ["next"]

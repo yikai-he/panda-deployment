@@ -10,7 +10,7 @@ OptiPlex 7040 负责 Panda 和 Robotiq 2F-85，4090 负责 L515 感知和推理�
 |---|---|---|
 | OptiPlex | `configs/local/opti.env` | ROS_MASTER_URI、ROS_IP、PANDA_ROBOT_ADDRESS。六个实机任务统一使用内置参数 |
 | 4090 | [lab.env 模板](../configs/lab.env.example) → `configs/local/lab.env` | Reader 的 ROS 网络、状态话题和私有 IPC 目录 |
-| 4090 | `configs/local/` 下的 camera.yaml、calibration.yaml、foundationpose.yaml、episodes/ 和 tasks/ | [L515、外参、模型路径、TCP 与目标](LAB_SETUP_CN.md) |
+| 4090 | `configs/local/` 下的 camera.yaml、calibration.yaml 和 foundationpose.yaml。独立诊断可另指定 episodes/ 文件 | [L515、外参、模型路径、TCP 与目标](LAB_SETUP_CN.md) |
 
 ## lab-v3 固定工作区
 
@@ -82,7 +82,7 @@ mkdir -p configs/local
     /usr/bin/python3 -B scripts/panda_gripper_init.py
 ```
 
-启动时读取配置，未知配置会报错。启用后全闭请求仍发送 255，只接受 gPO 精确等于 228 且满足上述状态条件的反馈。固定夹爪模式仅在确认全闭后报告 0 m。动态夹爪模式按实测位置估算开度，反馈有效且 gPO 为 228 或 229 时估算为 0 m。零开度不代表指令到位或空载闭合。固定闭爪模式仍只接受 228，动态模式下 gPO ≥ 230 不提供开度，中间开度保留原换算。按第 3 节重新启动 state-only，核对 4090 的新状态。要恢复默认判据，停掉控制器，将配置移出原路径再重启。4090 无需配置端点。
+启动时读取配置，未知配置会报错。启用后全闭请求仍发送 255，只接受 gPO 精确等于 228 且满足上述状态条件的反馈。固定夹爪模式仅在确认全闭后报告 0 m。动态夹爪模式按实测位置估算开度，反馈有效且 gPO 为 228 或 229 时估算为 0 m。零开度不代表指令到位或空载闭合。固定闭爪模式仍只接受 228，动态模式下 gPO ≥ 230 不提供开度，中间开度保留原换算。按第 3 节重新做一次性状态检查。任务控制器启动后再核对 4090 接收的状态。要恢复默认判据，停掉控制器，将配置移出原路径再重启。4090 无需配置端点。
 
 ## 3. 状态发布与启动检查
 
@@ -99,11 +99,11 @@ rostopic hz /panda_hardware/state
 
 ## 5. 4090 感知与推理
 
-先做[感知与模型检查](LAB_PERCEPTION_CN.md)。正式会话由[六任务启动入口](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)管理。只使用一个相机进程和一个动作发送端，任务 READY 后复核现场图并在 Opti 本地授权。
+先做[感知与模型检查](LAB_PERCEPTION_CN.md)。正式会话按[日常启动](DAILY_STARTUP.md)操作。只使用一个相机进程和一个动作发送端，任务 READY 后复核现场图并在 Opti 本地授权。
 
 ## 6. Reach 实机闭环待验收
 
-- 区分旧 `panda-reach-v3` 的每轴 0.100 m 和 `panda-reach-lab-v3` 的每轴 0.020 m。两者均为 8 Hz。lab-v3 使用 39 维观测、4 维动作、实测 TCP 和固定闭合夹爪。[Reach 现场配置](LAB_V3_TASKS_CN.md#reach-迁移与配置)要求核实 L515 外参并填入实测目标。
+- 区分旧 `panda-reach-v3` 的每轴 0.100 m 和 `panda-reach-lab-v3` 的每轴 0.020 m。两者均为 8 Hz。lab-v3 使用 39 维观测、4 维动作、实测 TCP 和固定闭合夹爪。[Reach 现场配置](LAB_V3_TASKS_CN.md#reach-迁移与配置)要求核实 L515 外参，核对由初始方块位置和 Base Z 150 mm 生成的目标。
 - 核对两端任务标识、坐标变换与模型契约。lab-v3 使用 EE 局部偏移 [0, 0, −0.07413163] m，指垫中心 TCP 不等于 EE。Base 到 Policy World 的位置映射为 (−Y, X + 0.16, Z)，单位 m。标称 Home 的指垫中心 TCP 为 [0.038, 0.595, 0.07486837] m。物体、目标或桌面高度不符时先复核标定。
 - 正常耗尽步数只代表回合结束。记录物理任务是否达标，另存控制器 episode 摘要、推理结果和配置版本。
 
@@ -113,7 +113,7 @@ rostopic hz /panda_hardware/state
 
 | 现象 | 处理 |
 |---|---|
-| action-task 需要软件停止 | 同一 OptiPlex 用户运行 `./scripts/lab button stop`，核对控制端回执。它不能停止独立 Home |
+| action-task 需要软件停止 | 同一 OptiPlex 用户运行 `./scripts/lab button stop`，核对控制端回执。它不能停止控制器启动前的准备动作或独立回零 |
 | stop 报文件不存在 | 检查控制模式、用户与 XDG_RUNTIME_DIR。state-only 不创建该套接字。发送失败不能视为停稳 |
 | stopped、fault、反射或 STOP UNCONFIRMED | 核实实际停稳和故障原因，保留日志。禁止自动重试或仅靠重启清除故障 |
 | lab_reach_not_at_home | 核对实测与指令位姿、工具变换。满足任务 Home 条件后再复位，不扩大容差绕过检查 |

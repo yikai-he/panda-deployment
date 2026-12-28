@@ -159,7 +159,7 @@ try:
 
     policy = None
     if mode != "perception":
-        from panda_deployment.inference import PolicyInputs, RosPolicyState
+        from panda_deployment.legacy.inference import PolicyInputs, RosPolicyState
         from panda_deployment.policy import TASK
 
         selected = Path(policy_file).resolve()
@@ -251,7 +251,7 @@ except (ImportError, OSError) as exc:
              "Use the existing build for the activated Conda Python.")
 print(f"FoundationPose mycpp: {origin}")
 runpy.run_path(sys.argv[0], run_name="__main__")
-' "$FP_CPP_BUILD" scripts/live_perception.py --config "$LIVE_CFG" \
+' "$FP_CPP_BUILD" legacy/live_perception.py --config "$LIVE_CFG" \
     --backend panda_deployment.perception.realsense:create_camera \
     --backend-config "$run_dir/camera.yaml" --output "$run_dir" --video-fps "$video_fps" \
     "${policy_options[@]}" "${show[@]}" "${video[@]}" "${options[@]}" \

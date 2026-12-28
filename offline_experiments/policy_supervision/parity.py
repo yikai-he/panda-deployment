@@ -1,7 +1,7 @@
 import sys
 import numpy as np
 from common import OUT, artifact, write, error
-from panda_deployment.policy import CubePolicy
+from panda_deployment.legacy.artifacts import CubePolicy
 
 for task in sys.argv[1:] or ["push", "reach"]:
     p, m = artifact(task)

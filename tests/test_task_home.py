@@ -727,11 +727,11 @@ def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind):
 
 @pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
 def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task):
-    from scripts import reach_session
+    from scripts import lab_session
     from panda_deployment import robot_state
     spawn = Mock(return_value=0)
     launch = Mock(return_value=0)
-    monkeypatch.setattr(reach_session, "launch_when_ready", spawn)
+    monkeypatch.setattr(lab_session, "launch_when_ready", spawn)
     monkeypatch.setattr(robot_state, "XYZ_SOCKET", tmp_path / "fake.sock")
     monkeypatch.setattr(lab_task.subprocess, "call", launch)
     monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)

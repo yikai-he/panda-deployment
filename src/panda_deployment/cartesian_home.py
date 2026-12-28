@@ -32,10 +32,13 @@ class HomePoseLimits:
     measured_j7_limit_rad_s: float = .016
     measured_j1_j6_limit_rad_s: float = STATIONARY_JOINT_RAD_S
 
+    def matches_pose(self, position, orientation, expected_xyzw):
+        return (math.dist(position, HOME) <= self.home_tolerance_m
+                and orientation_error(orientation, expected_xyzw) <= self.home_tolerance_rad + 1e-12)
+
     def at_home(self, sample, command, orientation, *, expected_xyzw=XYZW):
-        return (max(math.dist(p, HOME) for p in (sample.ee_position_base_m, command)) <= self.home_tolerance_m
-                and max(orientation_error(q, expected_xyzw) for q in (sample.ee_quaternion_base_xyzw, orientation))
-                <= self.home_tolerance_rad + 1e-12)  # acos roundoff at the boundary
+        return (self.matches_pose(sample.ee_position_base_m, sample.ee_quaternion_base_xyzw, expected_xyzw)
+                and self.matches_pose(command, orientation, expected_xyzw))
 
 # Pose tolerances used for direct Home and pre-submission drift checks.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)

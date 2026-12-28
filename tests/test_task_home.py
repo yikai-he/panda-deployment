@@ -151,7 +151,7 @@ def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
 def test_off_axis_drift_during_mock_wrist_transfer(rig, monkeypatch, joint):
     sentinel = object()
     monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
-    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows = [wrist_frame(i, 0.) for i in range(10)]
     rows[6].q[joint] += .01
     rows[6].q_d[joint] += .01
     rig.robot.poll_motion.side_effect = [True, True, False]
@@ -191,7 +191,7 @@ def mock_wrist_move(rig, monkeypatch, rows, task="window_close", polls=None, tra
 @pytest.mark.parametrize("joint", range(6))
 @pytest.mark.parametrize("field", ["dq", "dq_d", "q", "q_d"])
 def test_isolated_axis_violation(rig, monkeypatch, field, joint):
-    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows = [wrist_frame(i, 0.) for i in range(10)]
     getattr(rows[6], field)[joint] += .501 if field == "dq" else .006
     with pytest.raises(RuntimeError, match=f"J{joint+1} "):
         mock_wrist_move(rig, monkeypatch, rows)
@@ -201,7 +201,7 @@ def test_isolated_axis_violation(rig, monkeypatch, field, joint):
 
 @pytest.mark.parametrize("fault", ["drift", "reflex", "collision", "contact", "sdk", "error", "repeated"])
 def test_invalid_stop_feedback(rig, monkeypatch, fault):
-    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows = [wrist_frame(i, 0.) for i in range(10)]
     rows[6].O_T_EE_d = [0.] * 16
     if fault == "drift":
         rows[8].q[5] -= .1
@@ -275,7 +275,7 @@ def test_full_synthetic_handoff(rig, monkeypatch, source, target):
 
 
 def test_cartesian_handoff_requires_valid_command(rig, monkeypatch):
-    rows = [wrist_frame(i, 0.) for i in range(10)]
+    rows = [wrist_frame(i, 0.) for i in range(11)]
     rows[7].O_T_EE_c = [0.]*16
     with pytest.raises(ValueError, match="O_T_EE_c"):
         mock_wrist_move(rig, monkeypatch, rows, polls=[True,True,True])
@@ -284,7 +284,7 @@ def test_cartesian_handoff_requires_valid_command(rig, monkeypatch):
 
 
 def test_incident_joint_positions_rejected_even_with_zero_rates(rig, monkeypatch):
-    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows = [wrist_frame(i, 0.) for i in range(10)]
     rows[6].q = [-.000047995, -.024515256, .000043619, -1.141375824,
                  -.002531663, .606956721, .000484794]
     rows[6].q_d = [-.000090434, -.025795760, .000054476, -1.139460763,
@@ -406,7 +406,7 @@ def test_waypoint_readback_refuses_zeroed_joint_target():
 
 @pytest.mark.parametrize("measured,desired", [(-2.01, -.008), (.008, 2.01), (-2.01, -2.02)])
 def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, measured, desired):
-    rows = [wrist_frame(i, 0.) for i in range(9)]
+    rows = [wrist_frame(i, 0.) for i in range(10)]
     rows[6].dq[6], rows[6].dq_d[6] = measured, desired
     with pytest.raises(RuntimeError, match="task wrist velocity exceeded") as fault:
         mock_wrist_move(rig, monkeypatch, rows)
@@ -418,7 +418,7 @@ def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, meas
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed):
     trace = HomeTrace("window_close", home.LAB_TASK_START)
-    rows = [wrist_frame(i, 0.) for i in range(10)]
+    rows = [wrist_frame(i, 0.) for i in range(11)]
     rows[7].dq[6] = -2.019
     rows[7].dq_d[6] = -.008
     if not confirmed:
@@ -430,7 +430,7 @@ def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed
     summary = trace.save(tmp_path, fault.value)
     records = [json.loads(line) for line in Path(summary["path"]).read_text().splitlines()]
     samples = [r for r in records if r["event"] == "sample"]
-    assert [r["phase"] for r in samples] == ["precheck"]*6 + ["motion"]*2 + ["stop"]*2
+    assert [r["phase"] for r in samples] == ["precheck"]*6 + ["motion"]*2 + ["stop"]*(3 if confirmed else 2)
     assert all(len(r[key]) == 7 for r in samples for key in ("q", "q_d", "dq", "dq_d"))
     assert samples[7]["dq"][6] == -2.019 and samples[7]["robot_time_ms"] == 490
     assert samples[-1]["robot_mode"] == ("Idle" if confirmed else "Reflex")
@@ -587,3 +587,56 @@ def test_lab_wrist_guards_and_rest():
     raw.dq[2] = .50001
     with pytest.raises(RuntimeError, match="measured J3"):
         plan.check_axes(reader.read_state(), raw, route)
+
+
+@pytest.mark.parametrize("side", ["measured", "desired"])
+def test_wrist_pairs_each_pose_with_its_own_joint(side):
+    from panda_deployment.franky_readonly import FrankyReadOnlyBackend
+    from panda_deployment.franky_motion import reference_pose
+    route = home.LAB_TASK_START
+    raw = wrist_frame(0, 0.)
+    reader = FrankyReadOnlyBackend(lambda: raw)
+    plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
+                                   start_xyzw("window_open"), route)
+    # Both yaw residuals are within 5 mrad, but cross-comparison gives 6.6 mrad.
+    raw = wrist_frame(1, .56)
+    raw.q_d[6] -= .0026
+    raw.O_T_EE = frame(1, .556).O_T_EE
+    raw.O_T_EE_d = frame(1, .5626).O_T_EE
+
+    def check():
+        sample = reader.read_state()
+        desired = plan.check_axes(sample, raw, route)
+        plan.check_path(sample, desired, *reference_pose(raw, joint=True), route)
+
+    check()
+    if side == "measured":
+        raw.O_T_EE = frame(1, .5549).O_T_EE
+    else:
+        raw.O_T_EE_d = frame(1, .5677).O_T_EE
+    with pytest.raises(RuntimeError, match=f"expected yaw .*{side}"):
+        check()
+
+
+@pytest.mark.parametrize("fault", [None, "short", "contact", "repeated", "rotation"])
+def test_braking_interval_is_not_a_stationary_sample(rig, monkeypatch, fault):
+    rows = [wrist_frame(i, 0.) for i in range(7)]
+    rows[6].dq[6] = -2.01  # Force an abort while still checking a valid pose.
+    for i in range(3):
+        row = wrist_frame(i+7, .0142)
+        row.time.to_msec = lambda i=i: 420 + 230 + i * 20
+        rows.append(row)
+    if fault == "short":
+        rows.pop()
+    elif fault == "contact":
+        rows[7].joint_contact[0] = 1
+    elif fault == "repeated":
+        rows[7].time = rows[6].time
+    elif fault == "rotation":
+        rows[8].O_T_EE = frame(8, .0152).O_T_EE
+    prefix = "STOP UNCONFIRMED.*" if fault else "^"
+    with pytest.raises(RuntimeError, match=prefix + "task wrist velocity exceeded"):
+        mock_wrist_move(rig, monkeypatch, rows, task="window_open")
+    rig.robot.stop.assert_called_once()
+    assert ("stop_confirmed" in rig.events) == (fault is None)
+    assert "completed" not in rig.events

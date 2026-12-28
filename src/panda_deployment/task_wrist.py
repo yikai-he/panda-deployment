@@ -87,12 +87,14 @@ class WristTransfer:
         self.check_path(sample, desired, cmd, quat, route)
 
     def check_path(self, sample, desired, cmd, quat, route):
-        for q, pos, ori in ((sample.joint_positions_rad, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw),
-                            (desired, cmd, quat)):
+        # Pair each EE pose with its own J7. check_axes bounds servo tracking error.
+        for side, q, pos, ori in (
+                ("measured", sample.joint_positions_rad, sample.ee_position_base_m, sample.ee_quaternion_base_xyzw),
+                ("desired", desired, cmd, quat)):
             yaw = math.atan2(self.source_xyzw[2], self.source_xyzw[3]) + (self.start[6] - q[6]) / 2
             expected = (0., 0., math.sin(yaw), math.cos(yaw))
-            if not route.at_home(sample, pos, ori, expected_xyzw=expected):
-                raise RuntimeError("wrist transfer left Home XYZ or expected yaw")
+            if not route.matches_pose(pos, ori, expected):
+                raise RuntimeError(f"wrist transfer left Home XYZ or expected yaw ({side})")
 
     @property
     def timeout(self):

@@ -743,6 +743,13 @@ def confirm_home_stop(sdk, robot, reader, limits, joined, emit, *, joint, verify
         time.sleep(POLL_S)
         sample = reader.read_state()
         check_sample_timing(sample, last, limits)
+        if joint and last is None:
+            # The first interval straddles braking. Check the baseline pose, joints
+            # and interlocks, then require two quiet intervals entirely after join.
+            if sample.velocity_unavailable_reason in ("robot_time_repeated", "robot_time_regressed"):
+                raise RuntimeError("robot time did not advance after wrist stop")
+            sample = replace(sample, estimated_cartesian_velocity_base=None, velocity_dt_ms=None,
+                             velocity_unavailable_reason="wrist_stop_baseline")
         last = sample
         if joint:
             if verify_joint is None:

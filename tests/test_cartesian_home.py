@@ -246,7 +246,7 @@ def test_shared_lab_motion_profile(task, capsys):
     assert cli.main(["--task", task]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["dynamics_factors"] == [.05] * 3
-    assert data["route"] == dict(wrist_factor=.05, measured_j1_j6_limit_rad_s=.5,
+    assert data["route"] == dict(wrist_factor=.05, wrist_path_tolerance_deg=.5, measured_j1_j6_limit_rad_s=.5,
                                  measured_j7_limit_rad_s=2., wrist_angular_limit_rad_s=2.,
                                  max_angular_speed_rad_s=.016, home_tolerance_m=.003,
                                  home_tolerance_rad=.005, start_orientation_limit_deg=5,

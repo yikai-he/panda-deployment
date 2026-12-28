@@ -598,10 +598,10 @@ def test_wrist_pairs_each_pose_with_its_own_joint(side):
     reader = FrankyReadOnlyBackend(lambda: raw)
     plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
                                    start_xyzw("window_open"), route)
-    # Both yaw residuals are within 5 mrad, but cross-comparison gives 6.6 mrad.
+    # Each yaw residual is within 0.5 degrees, but cross-comparison gives 10.6 mrad.
     raw = wrist_frame(1, .56)
     raw.q_d[6] -= .0026
-    raw.O_T_EE = frame(1, .556).O_T_EE
+    raw.O_T_EE = frame(1, .552).O_T_EE
     raw.O_T_EE_d = frame(1, .5626).O_T_EE
 
     def check():
@@ -610,10 +610,15 @@ def test_wrist_pairs_each_pose_with_its_own_joint(side):
         plan.check_path(sample, desired, *reference_pose(raw, joint=True), route)
 
     check()
+    with pytest.raises(RuntimeError, match="expected yaw"):
+        plan.check_rest(reader.read_state(), raw, *reference_pose(raw, joint=True), route)
+    raw.O_T_EE = frame(1, .56 - math.radians(.5)).O_T_EE
+    raw.O_T_EE_d = frame(1, .5626 - math.radians(.5)).O_T_EE
+    check()
     if side == "measured":
-        raw.O_T_EE = frame(1, .5549).O_T_EE
+        raw.O_T_EE = frame(1, .56 - math.radians(.501)).O_T_EE
     else:
-        raw.O_T_EE_d = frame(1, .5677).O_T_EE
+        raw.O_T_EE_d = frame(1, .5626 - math.radians(.501)).O_T_EE
     with pytest.raises(RuntimeError, match=f"expected yaw .*{side}"):
         check()
 
@@ -639,4 +644,16 @@ def test_braking_interval_is_not_a_stationary_sample(rig, monkeypatch, fault):
         mock_wrist_move(rig, monkeypatch, rows, task="window_open")
     rig.robot.stop.assert_called_once()
     assert ("stop_confirmed" in rig.events) == (fault is None)
+    assert "completed" not in rig.events
+
+@pytest.mark.parametrize("deg,confirmed", [(.287, True), (.501, False)])
+def test_stop_mid_wrist_checks_path_not_endpoint(rig, monkeypatch, deg, confirmed):
+    rows = [wrist_frame(i, 0.) for i in range(10)]
+    rows[6].dq[6] = -2.01
+    for row in rows[7:]:
+        row.O_T_EE = frame(0, math.radians(deg)).O_T_EE
+    prefix = "^" if confirmed else "STOP UNCONFIRMED.*"
+    with pytest.raises(RuntimeError, match=prefix + "task wrist velocity exceeded"):
+        mock_wrist_move(rig, monkeypatch, rows, task="window_open")
+    assert ("stop_confirmed" in rig.events) == confirmed
     assert "completed" not in rig.events

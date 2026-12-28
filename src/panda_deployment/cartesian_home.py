@@ -31,10 +31,12 @@ class HomePoseLimits:
     wrist_angular_limit_rad_s: float = .016
     measured_j7_limit_rad_s: float = .016
     measured_j1_j6_limit_rad_s: float = STATIONARY_JOINT_RAD_S
+    wrist_path_tolerance_deg: float = .5
 
-    def matches_pose(self, position, orientation, expected_xyzw):
+    def matches_pose(self, position, orientation, expected_xyzw, *, wrist_path=False):
+        tolerance = math.radians(self.wrist_path_tolerance_deg) if wrist_path else self.home_tolerance_rad
         return (math.dist(position, HOME) <= self.home_tolerance_m
-                and orientation_error(orientation, expected_xyzw) <= self.home_tolerance_rad + 1e-12)
+                and orientation_error(orientation, expected_xyzw) <= tolerance + 1e-12)
 
     def at_home(self, sample, command, orientation, *, expected_xyzw=XYZW):
         return (self.matches_pose(sample.ee_position_base_m, sample.ee_quaternion_base_xyzw, expected_xyzw)
@@ -181,6 +183,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             motion = wrist.motion(sdk)
             emit("wrist_preview", start_q_rad=wrist.start, target_q_rad=wrist.end,
                  wrist_factor=wrist.factor, wrist_angular_limit_rad_s=route.wrist_angular_limit_rad_s,
+                 wrist_path_tolerance_deg=route.wrist_path_tolerance_deg,
                  delta_j7_deg=math.degrees(wrist.end[6] - wrist.start[6]), timeout_s=wrist.timeout)
         if not startup_confirm("wrist" if wrist else "home"):
             raise RuntimeError("task Home cancelled")
@@ -267,7 +270,9 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             def verify_joint(sample):
                 check_motion_safety(sample, raw, limits, active=True, joint=True)
                 pos, ori = check_pose(sample, raw, limits, route, joint=True)
-                wrist.check_rest(sample, raw, pos, ori, route)
+                # A stop can be mid-path. Retain the strict rest velocity checks.
+                desired = wrist.check_axes(sample, raw, route, resting=True)
+                wrist.check_path(sample, desired, pos, ori, route)
 
             confirm_home_stop(sdk, robot, reader, limits, joined, emit, joint=wrist is not None,
                               verify_joint=verify_joint if wrist else None)

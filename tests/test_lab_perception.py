@@ -78,12 +78,57 @@ def test_mask_rejects_grip_and_ambiguity():
     result = SimpleNamespace(boxes=SimpleNamespace(conf=Tensor([0.9, 0.8])),
                              masks=SimpleNamespace(data=Tensor(np.ones((2, 10, 10)))))
     model.names = {0: "hammer_body"}
-    model.predict = lambda **kwargs: [result]
+    calls = []
+    miss_at_640 = False
+
+    def predict(**kwargs):
+        calls.append(kwargs)
+        if miss_at_640 and kwargs["imgsz"] == 640:
+            return [SimpleNamespace(masks=None, boxes=None)]
+        return [result]
+
+    model.predict = predict
     detector = InstanceMask(model, "hammer_body", "cpu", 0.3, MaskValidationConfig())
     with pytest.raises(ValueError, match="Ambiguous"):
         detector.detect(frame())
     result.masks.data.value[1] = 0
     assert detector.detect(frame()).confidence == 0.9
+    assert [c["imgsz"] for c in calls] == [640, 640]
+    calls.clear()
+    miss_at_640 = True
+    assert detector.detect(frame()).confidence == .9
+    assert [c["imgsz"] for c in calls] == [640, 1280]
+    assert all(c["conf"] == .30 and c["retina_masks"] for c in calls)
+    assert calls[0]["source"] is calls[1]["source"]
+
+    # Disconnected fingertip and body belong to a single YOLO instance.
+    pixels = result.masks.data.value[0]
+    pixels[7:9] = 0
+    detection = detector.detect(frame())
+    assert detection.mask.shape == (10, 10)
+    assert detection.mask[:7].all() and not detection.mask[7:].any()
+    model.names = {0: "nail"}
+    miss_at_640 = False
+    nail = InstanceMask(model, "nail", "cpu", .30, MaskValidationConfig())
+    assert nail.detect(frame()).mask[9].all()
+    # The detached fragment cannot supply pixels to pass minimum area.
+    pixels[4:7] = 0
+    calls.clear()
+    assert detector.detect(frame()) is None
+    assert [c["imgsz"] for c in calls] == [640]
+    pixels[:7] = 1
+    result.boxes.conf.value[0] = .29
+    assert detector.detect(frame()) is None
+
+
+@pytest.mark.parametrize("name", ["nail", "red_cube", "red_button", "cuboid", "window_handle_marker"])
+def test_other_masks_only_use_default_size(name):
+    received = []
+    model = SimpleNamespace(task="segment", names={0: name},
+                            predict=lambda **params: received.append(params))
+    detector = InstanceMask(model, name, "cpu", .30, MaskValidationConfig())
+    assert detector.detect(frame()) is None
+    assert [p["imgsz"] for p in received] == [640]
 
 
 def test_replay_dual_registration_loss_and_recovery(tmp_path):

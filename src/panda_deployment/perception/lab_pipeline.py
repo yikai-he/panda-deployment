@@ -14,7 +14,7 @@ import yaml
 from ..lab_tasks import ROOT, load_task
 from .foundationpose import FoundationPoseConfig, FoundationPoseEstimator, foundationpose_model_files
 from .nail_axis import NailAxis, NailTracker
-from .segmenter import MaskValidationConfig, Segmentation, validate_mask
+from .segmenter import MaskValidationConfig, Segmentation, keep_largest_component, validate_mask
 from .tracker import PerceptionPipeline, PipelineConfig, PoseValidationConfig, RecoveryConfig
 
 
@@ -28,26 +28,38 @@ class InstanceMask:
             raise ValueError("Invalid detection confidence")
         if not 0 < nms_iou <= 1:
             raise ValueError("Invalid NMS IoU threshold")
+        self.whole_hammer = name == "hammer_body"
         self.nms_iou = nms_iou
         self.model, self.device = model, device
         self.confidence, self.mask_config = confidence, mask_config
 
+    def predict_masks(self, source):
+        """Retry the same RGB image at higher resolution only for a missed hammer."""
+        for size in ((640, 1280) if self.whole_hammer else (640,)):
+            results = self.model.predict(source=source, conf=self.confidence, iou=self.nms_iou,
+                                         device=self.device, imgsz=size, retina_masks=True, verbose=False)
+            if not results or results[0].masks is None or results[0].boxes is None:
+                continue
+            result = results[0]
+            scores = result.boxes.conf.detach().cpu().numpy()
+            masks = result.masks.data.detach().cpu().numpy()
+            if len(masks) != len(scores):
+                raise ValueError("Unpaired masks and scores")
+            candidates = []
+            for pixels, score in zip(masks, scores):
+                if score >= self.confidence:
+                    mask = pixels > 0.5
+                    if self.whole_hammer and mask.ndim == 2:
+                        mask = keep_largest_component(mask)
+                    candidates.append((mask, float(score)))
+            if candidates:
+                return candidates
+        return []
+
     def detect(self, frame):
-        results = self.model.predict(source=np.ascontiguousarray(frame.rgb[:, :, ::-1]),
-                                     conf=self.confidence, iou=self.nms_iou, device=self.device, imgsz=640,
-                                     retina_masks=True, verbose=False)
-        if not results or results[0].masks is None or results[0].boxes is None:
-            return None
-        result = results[0]
-        scores = result.boxes.conf.detach().cpu().numpy()
-        masks = result.masks.data.detach().cpu().numpy()
-        if len(masks) != len(scores):
-            raise ValueError("Unpaired masks and scores")
-        candidates = []
-        for mask, score in zip(masks, scores):
-            mask = mask > 0.5
-            if score >= self.confidence and validate_mask(frame, mask, self.mask_config)[0]:
-                candidates.append(Segmentation(mask, float(score)))
+        source = np.ascontiguousarray(frame.rgb[:, :, ::-1])
+        candidates = [Segmentation(mask, score) for mask, score in self.predict_masks(source)
+                      if validate_mask(frame, mask, self.mask_config)[0]]
         # Every Lab scene has exactly one instance per target. Avoid identity swaps.
         if len(candidates) > 1:
             raise ValueError("Ambiguous target: multiple valid instances")

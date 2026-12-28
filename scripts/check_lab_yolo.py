@@ -28,13 +28,13 @@ def evaluate(key, name, model, cfg, workspace):
     else:
         folder = data / name / (name + "_v1")
         for image in sorted((folder / "images/val").glob("*.png")):
-            result = model.predict(str(image), device="cpu", conf=conf, iou=iou, imgsz=640,
-                                   retina_masks=True, verbose=False)[0]
-            counts.append(len(result.masks.data) if result.masks is not None else 0)
-            if not counts[-1]:
+            candidates = adapter.predict_masks(str(image))
+            counts.append(len(candidates))
+            if not candidates:
                 scores.append(0.)
                 continue
-            h, w = result.orig_shape
+            mask, _ = max(candidates, key=lambda pair: pair[1])
+            h, w = mask.shape
             label = folder / "labels/val" / (image.stem + ".txt")
             fields = label.read_text().split()
             if fields[0] != "0":
@@ -42,7 +42,6 @@ def evaluate(key, name, model, cfg, workspace):
             xy = np.array(fields[1:], float).reshape(-1, 2)
             polygon = np.rint(xy * [w, h]).astype(np.int32)
             gt = cv2.fillPoly(np.zeros((h, w), np.uint8), [polygon], 1).astype(bool)
-            mask = result.masks.data[int(result.boxes.conf.argmax())].cpu().numpy() > 0.5
             scores.append(float((gt & mask).sum() / (gt | mask).sum()))
     if not counts:
         raise ValueError(f"No images for {name}")

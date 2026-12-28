@@ -147,6 +147,10 @@ class Controller:
         sample = gripper_feedback(message)
         with self.gripper_lock:
             self.gripper_sample = sample
+            diag = self.diagnostics
+            if (self.contact_trace is not None and diag.open and diag.policy in DYNAMIC_POLICIES
+                    and isinstance(sample, dict)):
+                diag.gripper_feedback.append(sample)
 
     def _gripper_width(self):
         with self.gripper_lock:

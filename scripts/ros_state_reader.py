@@ -250,7 +250,6 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
             raise RuntimeError("ROS disconnected during SAC task")
         now = time.monotonic_ns()
         if not draining and now >= next_read_ns:
-            next_read_ns = now + PERIOD_NS
             policy = next(rows)
             if policy and policy.get("registration_wait") is True:
                 snap = fresh_controller_snapshot(directory, "moving")
@@ -264,6 +263,7 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                         and current["sequence"] > last_sequence and policy.get("task") in LAB_POLICY_IDS.values()):
                     hold = RegistrationHold(session, current["sequence"], policy["start"], policy["task"])
                     pub.publish(encode(hold))
+                    next_read_ns = time.monotonic_ns() + PERIOD_NS
                     last_sequence = current["sequence"]
                     deadline = time.monotonic() + 10
                     if record:
@@ -288,13 +288,20 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                                                 policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))
                         sent[sequence] = request.request_id
                         pub.publish(encode(request))
+                        published = time.monotonic_ns()
+                        next_read_ns = published + PERIOD_NS
                         if record:
                             record("sent", dict(session_id=session, state_sequence=sequence,
                                                 request_id=request.request_id, task=policy.get("task"),
                                                 action=request.action, sample_ns=policy.get("sample_ns"),
+                                                action_ready_monotonic_ns=policy["action_ready_monotonic_ns"],
+                                                published_monotonic_ns=published,
+                                                ready_to_publish_ms=(published - policy["action_ready_monotonic_ns"]) / 1e6,
                                                 stop_step=request.stop_step))
                         last_sequence = sequence
-        time.sleep(0.01)
+        # Limit publications, not empty reads of the local policy log. Keep
+        # processing replies and stop results while the rate limit is active.
+        time.sleep(0.01 if draining or now < next_read_ns else 0.002)
     raise RuntimeError("no fresh SAC actions or terminal task result received within 10 s")
 
 

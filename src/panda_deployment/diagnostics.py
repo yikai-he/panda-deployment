@@ -1,5 +1,5 @@
 """Bounded episode accounting. Only consume snapshots, never a Robot or ROS handle."""
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 import json
 import logging
@@ -229,6 +229,8 @@ class EpisodeDiagnostics:
         self.stop_feedback = None
         self.final_gripper = None
         self.opening_event = None
+        self.gripper_events = deque(maxlen=1024)
+        self.gripper_feedback = deque(maxlen=4096)
         self.echo_count = self.echo_over_period = self.pre_echo_skips = 0
         self.last_echo_ns = None
         self.after_echo_ns = self.after_echo_count = 0
@@ -258,6 +260,9 @@ class EpisodeDiagnostics:
 
     def event(self, level, event, **fields):
         try:
+            if self.open and event in ("robotiq_sent", "robotiq_ack", "robotiq_echo_lost",
+                                       "robotiq_ack_timeout", "robotiq_waiting_for_echo"):
+                self.gripper_events.append(dict(event=event, **fields))
             if event == "robotiq_ack" and self.open:
                 delay = fields["ack_ms"]
                 self.echo_count += 1

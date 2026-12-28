@@ -56,6 +56,19 @@ def _row(sample, end, adapter):
     return row
 
 
+def _feedback_rows(feedback, policy):
+    """Report each Opti callback, including changes between two arm polls."""
+    previous = None
+    for sample in feedback:
+        stamp = sample["host_observed_monotonic_ns"]
+        registers = sample["registers"]
+        width = gripper_width(sample, stamp, dynamic=True, policy=policy)
+        position = registers["gPO"]
+        yield dict(feedback_ns=stamp, **registers, problem=sample.get("problem"),
+                   width_estimated_m=width, gPO_delta=None if previous is None else position - previous)
+        previous = position
+
+
 class ContactTrace:
     """Bounded history plus any existing brake reads and up to ten subsequent fault reads."""
 
@@ -92,7 +105,8 @@ class ContactTrace:
     def finish(self, controller, end, stage, reason, requested, confirmed):
         diag = controller.diagnostics
         self.target = None
-        if not self.history:
+        feedback = list(getattr(diag, "gripper_feedback", ()))
+        if not self.history and not feedback:
             return
         meta = dict(session=diag.session, policy=diag.policy, start_ns=diag.start, end_ns=end,
                     stage=stage, status=controller.status, reason=reason,
@@ -100,7 +114,8 @@ class ContactTrace:
                     force_threshold=controller.limits.force_threshold, torque_threshold=controller.limits.torque_threshold)
         self.tail = ([], Event()) if controller.status == "fault" else None
         try:
-            self.queue.put_nowait((meta, list(self.history), self.tail))
+            meta["gripper_events"] = list(getattr(diag, "gripper_events", ()))
+            self.queue.put_nowait((meta, list(self.history), self.tail, feedback))
         except Full:
             self.tail = None
             LOG.warning("Contact trace queue full, dropping episode")
@@ -117,7 +132,7 @@ class ContactTrace:
             job = self.queue.get()
             if job is None:
                 return
-            meta, samples, tail = job
+            meta, samples, tail, feedback = job
             try:
                 if tail is not None:
                     extra, ready = tail
@@ -125,6 +140,8 @@ class ContactTrace:
                     ready.set()
                     samples.extend(extra)
                 rows = [_row(s, meta["end_ns"], self.adapter) for s in samples]
+                if self.adapter.pads is not None:
+                    meta["gripper_feedback"] = list(_feedback_rows(feedback, meta["policy"]))
                 meta["max_host_gap_ms"] = max(((b[0]-a[0])/1e6 for a, b in zip(samples, samples[1:])), default=None)
                 meta["peak_abs"] = {
                     key: [max((abs(r[key][i]) for r in rows if r[key] and r[key][i] is not None), default=None)

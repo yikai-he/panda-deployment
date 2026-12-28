@@ -330,7 +330,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             if stream_ticks and clock.ns < stream_ticks[0] + len(stream_ticks) * 125_000_000:
                 return
             stream_ticks.append(clock.ns)
-            action = replace(action, action=[sign]*3 + [(120 + len(stream_ticks))*2/255 - 1])
+            # Vary X as well so delayed echoes exercise actual arm submissions.
+            if hammer and direct and len(stream_ticks) % 2 == 0:
+                sign = -1
+            action = replace(action, action=[sign, 1, 1] + [(120 + len(stream_ticks))*2/255 - 1])
         if delayed:
             action = replace(action, action=[sign]*3 + ([.5] if receipts else [10*2/255 - 1]))
             # Queue one decision sampled before the first delayed echo.
@@ -362,9 +365,30 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ros.Subscriber(hc.STATE, str, publish, 1)
     hc.run_controller(ros, str, object, object, rig.sdk, robot, limits, robotiq_message_type=NS,
                       preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS,
-                      trace_dir=tmp_path if case == "hammer_echo_contact" else None)
-    if case == "hammer_echo_contact":
+                      trace_dir=tmp_path if hammer else None)
+    if hammer:
         report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
+        events = report["gripper_events"]
+        sent = [e for e in events if e["event"] == "robotiq_sent"]
+        acks = [e for e in events if e["event"] == "robotiq_ack"]
+        assert [(e["command_sequence"], e["sent_ns"], e["rPR"]) for e in sent] == [
+            (r["command_sequence"], r["active_gripper_sent_ns"], r["target_robotiq_rpr"])
+            for r, _ in receipts if r["gripper_dispatch"] == "sent"]
+        if stream:
+            assert len(acks) == len(sent) >= 2
+            feedback = report["gripper_feedback"]
+            assert any(row["gPO_delta"] and row["width_estimated_m"] is not None for row in feedback)
+            for cmd, ack in zip(sent, acks):
+                assert cmd["sent_ns"] == ack["sent_ns"] < ack["feedback_ns"]
+                assert ack["ack_ms"] >= 200
+                assert any(row["feedback_ns"] == ack["feedback_ns"] and row["gPR"] == cmd["rPR"]
+                           for row in feedback)
+            assert all(b["sent_ns"] >= a["feedback_ns"] for a, b in zip(acks, sent[1:]))
+            if direct:
+                assert any(r["arm_submitted"] and r["gripper_dispatch"] == "awaiting_echo" for r, _ in receipts)
+        if case == "hammer_no_ack":
+            assert not acks and len(sent) == 1 and events[-1]["event"] == "robotiq_ack_timeout"
+    if case == "hammer_echo_contact":
         assert report["status"] == "fault" and report["reason"] == reason
         assert report["peak_abs"]["O_F_ext_hat_K"][0] == 21
         hit = next(s for s in report["samples"] if s["cartesian_contact"][0])
@@ -655,3 +679,45 @@ def test_supervised_final_brake(rig, monkeypatch, event):
     rig.sdk.CartesianPoseStopMotion.assert_not_called()
     if event == "timeout":
         assert isinstance(error, TimeoutError)
+
+
+def test_task_sender_polls_empty_log_without_spending_publish_budget(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(client, "time", clock)
+    initial = dict(session_id="reader", controller_state=dict(session_id="session", sequence=10))
+    monkeypatch.setattr(client, "fresh_controller_snapshot", lambda *a: initial)
+    path = tmp_path / "frames.jsonl"
+    path.touch()
+    rows = client.live_policy_rows(path, latest=True)
+    results, published, records = deque(), [], []
+    start = clock.ns
+    # Ready just after polling, two updates within the publish limit, then a stale sample.
+    updates = deque([(1, 1), (12, 2), (25, 3), (110, 4), (131, 5)])
+
+    def sleep(seconds):
+        Clock.sleep(clock, seconds)
+        while updates and clock.ns >= start + updates[0][0]*10**6:
+            ms, seq = updates.popleft()
+            ready = start + ms*10**6
+            row = dict(sample_ns=ready - (250_000_000 if seq == 4 else 0), source="native_sac",
+                       action_ready_monotonic_ns=ready, execution_mode="inference_only",
+                       action_valid=True, observation_valid=True, task=hc.LAB_REACH_TASK,
+                       action=[0,0,0,1], robot_state=dict(status="ok", controller_status="moving",
+                       controller_sequence=seq, reader_session_id="reader", controller_session_id="session"))
+            with path.open("a") as log:
+                print(json.dumps(dict(policy=row)), file=log)
+
+    def publish(wire):
+        req = hc.decode(wire)
+        published.append((req.state_sequence, clock.ns))
+        if req.state_sequence == 5:
+            results.append(hc.encode(hc.MotionResult("session", 5, clock.time_ns(), "stopped", "task_step_limit")))
+
+    clock.sleep = sleep
+    first = dict(session_id="reader", controller_state=dict(session_id="session", sequence=1))
+    client.send_task_actions(FakeRos(), NS(publish=publish), [], deque(), results, None, path, first,
+                             rows=rows, record=lambda event, data: records.append(data))
+    assert [seq for seq, _ in published] == [1, 3, 5]
+    assert all(b[1] - a[1] >= client.PERIOD_NS for a, b in zip(published, published[1:]))
+    assert [row["published_monotonic_ns"] for row in records] == [stamp for _, stamp in published]
+    assert max(records[i]["ready_to_publish_ms"] for i in (0, 2)) <= 2

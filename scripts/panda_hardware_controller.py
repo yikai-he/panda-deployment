@@ -302,7 +302,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
         return interrupted() or preview_sub.get_num_connections() != 1
 
-    def send_grip_target(position):
+    def send_grip_target(position, sequence=None):
         nonlocal grip_sent, grip_sent_ns, grip_echo
         if position == grip_sent:
             return True
@@ -315,7 +315,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             gripper_pub.publish(output)
             if dynamic_gripper:
                 grip_echo = TargetEcho(position, grip_sent_ns)
-                controller.diagnostics.event("INFO", "robotiq_sent", rPR=position, sent_ns=grip_sent_ns)
+                controller.diagnostics.event("INFO", "robotiq_sent", rPR=position, sent_ns=grip_sent_ns,
+                                             command_sequence=sequence)
             return True
         except Exception:
             controller.log.exception("Robotiq task target submission failed")
@@ -468,12 +469,13 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     controller.diagnostics.action_events[grip_hold] += 1
                 else:
                     unchanged = requested == grip_sent
-                    if not send_grip_target(requested):
+                    if not send_grip_target(requested, reply["command_sequence"]):
                         reply.update(accepted=False, rejection_reason="robotiq_step_failed")
                         grip_hold = "failed"
                     else:
                         grip_hold = "unchanged" if unchanged else "sent"
-                reply.update(gripper_dispatch=grip_hold, active_robotiq_rpr=grip_sent)
+                reply.update(gripper_dispatch=grip_hold, active_robotiq_rpr=grip_sent,
+                             xyz_submit_return_ns=submitted_ns, active_gripper_sent_ns=grip_sent_ns)
                 if windowed and not progress.remaining and grip_hold != "failed":
                     record_final_grip(controller.gripper_sample, time.monotonic_ns(), "submitted")
             elif not fixed:

@@ -89,3 +89,15 @@ ls -t outputs/contact_*.json | head -1
 - `O_F_ext_hat_K` 和 `K_F_ext_hat_K` 分别用基座系和刚度系表示外力估计，前三项为 XYZ 力（N），后三项为 XYZ 力矩（N·m）。`tau_ext_hat_filtered` 按 J1 至 J7 排列（N·m）。`peak_abs` 是各通道采到的绝对值峰值，短时冲击可能落在两帧之间。判断触发原因还要看同一时段的接触、碰撞标志和错误名。
 - `tilt_deg` 是实测末端 Z 轴与基座 +Z 的夹角。结合 `ee_z_axis_base` 判断倾斜方向。它只能反映机械臂末端姿态，无法直接测量锤子相对夹爪的滑动。
 - `tcp_z_error_mm` 为实测 TCP 高度减去最近提交给机械臂的目标 TCP 高度。正值表示实测位置偏高，运动滞后也可能导致正值。动态夹爪任务缺少新鲜开度反馈时，TCP 相关测量记为 `null`。结合 `accepted_steps` 和 `command_sequence` 对照策略记录。
+
+### 夹爪与 XYZ 时序
+
+4090 的任务发送端在空读后约 2 ms 再查最新完整记录。成功发布后至少间隔 50 ms 才再次读取。Lab 策略周期仍为 125 ms。实际等待还取决于日志写入和进程调度。
+
+- 在 4090 的 `execution.jsonl` 中，`sent.data.ready_to_publish_ms` 从策略就绪算到本地 ROS 发布调用返回。用 `request_id` 匹配 `receipt`。收到回执的时间包含通信与排队。
+- 对动态夹爪任务，回执中 `xyz_submit_return_ns` 是 Opti 提交函数返回后的时间。先看 `arm_submitted` 确认是否提交了新运动，再看 `gripper_dispatch`。仅当值为 `sent` 时，`active_gripper_sent_ns` 才属于这条新夹爪指令。两者之差反映软件调用的间隔，无法给出两台电机实际起动的时间差。
+- 在 Opti 的 `contact_*.json` 中，用 `session` 和 `command_sequence` 对齐回执。最近 1024 条 `gripper_events` 记录发令、等待、回显及超时等事件。按 `sent_ns` 关联 `robotiq_sent` 和 `robotiq_ack`。`ack_ms` 反映目标寄存器 gPR 回显耗时，不能用于判断夹爪是否到位。
+- `gripper_feedback` 保存本轮总结前最近 4096 次可解码的反馈。按 `feedback_ns` 查看 gPO、相邻反馈的 `gPO_delta`、gOBJ 和估算的 `width_estimated_m`。有 `problem` 时不要用该帧估算开度。首次变化只能定位到反馈采样间隔内，可能延续上一条指令的运动。
+- 4090 和 Opti 各自使用本机单调时钟。只在同一主机内计算时间差。
+
+等待 gPR 回显时，控制器仍可接纳新鲜 XYZ，跳过新夹爪分量（`awaiting_echo`）。若延迟回显后收到的决策引用了回显前的状态，仍跳过该夹爪分量（`pre_echo_state`）。跳过的分量不排队补发。末步、暂停及 500 ms 回显超时保护维持原规则。

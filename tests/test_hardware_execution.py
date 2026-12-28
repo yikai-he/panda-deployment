@@ -175,7 +175,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     feedback.update(gPR=67)
                 if case != "hammer_final_stale":
                     ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
-        raw = frame(0, angle=-math.pi/4 if hammer else (math.pi/2 if case == "window_close" else 0))
+        raw = frame(0, angle=-math.pi/4 if hammer else (math.pi/2 if case in ("window_open", "window_close") else 0))
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
         if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner", "cancel_wait"):
@@ -265,7 +265,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if feedback is not None:
             ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         if s.sequence == 2:
-            if case in ("pause", "button", "hammer", "window_close", "push_cuboid"):
+            if case in ("pause", "button", "hammer", "window_open", "window_close", "push_cuboid"):
                 assert s.start_policy == adapter.policy_task
             steps = 200 if case == "two" else 2
             if endpoint:
@@ -377,7 +377,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
-    if case in ("button", "window_close") and not (endpoint or stream or delayed):
+    if case in ("button", "window_open", "window_close") and not (endpoint or stream or delayed):
         rig.sdk.FinalBrake.assert_called_once()
         rig.sdk.CartesianPoseStopMotion.assert_not_called()
         assert rig.sdk.FinalBrake.call_args.args[0] == limits.dynamics.factors

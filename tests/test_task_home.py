@@ -50,7 +50,7 @@ def run(rig, task, rows, confirm, monitor=lambda: None, trace=None):
 
 
 @pytest.mark.parametrize("task,source,target", [
-    ("window_close", 0., math.pi/2), ("button", math.pi/2, 0.), ("hammer", math.pi/2, -math.pi/4),
+    ("window_open", 0., math.pi/2), ("window_close", 0., math.pi/2), ("button", math.pi/2, 0.), ("hammer", math.pi/2, -math.pi/4),
     ("reach", -math.pi/4, 0.), ("push_cuboid", math.pi/2, 0.)])
 def test_transfer(rig, task, source, target):
     # Cancel at preview. The absolute waypoint may be built but never submitted.

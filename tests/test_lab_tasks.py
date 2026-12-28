@@ -24,9 +24,12 @@ def native(task):
                    push_cuboid=dict(direction=[1,0], distance=.2, radius=.06),
                    window={}, window_open={}, hammer={}, button=dict(activation_depth=.015))
     measured = {}
-    if task == "window_close":
+    if task.startswith("window_"):
         layouts[task] = dict(xy=[.565,-.238], yaw=3.141592653589793, yaw_half_range_deg=5, opening_sign=1,
                              handle_center_z=.18, red_offset_z=.04, initial_open_m=.08, success_opening_m=.025)
+        if task == "window_open":
+            layouts[task] = dict(xy=[.565,.162], yaw=0, yaw_half_range_deg=5, opening_sign=1,
+                                 handle_center_z=.18, red_offset_z=.04, target_travel_m=.130, success_opening_m=.100)
         palm = [0, -2**-.5, 2**-.5, 0]
         home.update(ee_xyzw=[0, 0, .3826834323650898, .9238795325112867],
                     palm_world_wxyz=palm, jaw_axis_base=[0, 1, 0])
@@ -37,8 +40,8 @@ def native(task):
         measured.update(button_base=[.16]*3, button=[.065,.065,.02], button_gap=.05, button_stroke=.04)
         layouts["button"].update(geometry_version="button-real-geometry-v2", placement_version="button-front-v3",
                                  xy=[.61,-.038], spread=[.02,.12], yaw_half_range_deg=8)
-    return dict(reward="window-close-push-v3" if task=="window_close" else None, schema="lab-v3", physical_contract="lab-v3-tip70-pad-5", task=task,
-                layout=dict(home=home, measured=measured, hammer_alignment=dict(yaw_deg=-45), control=control, layouts=layouts, estimated=dict(window_stroke=.205 if task=="window_close" else .22),
+    return dict(reward=task.replace("_", "-")+"-push-v3" if task.startswith("window_") else None, schema="lab-v3", physical_contract="lab-v3-tip70-pad-5", task=task,
+                layout=dict(home=home, measured=measured, hammer_alignment=dict(yaw_deg=-45), control=control, layouts=layouts, estimated=dict(window_stroke=.205 if task.startswith("window_") else .22),
                             unconfirmed=dict(nail=dict(target=.034)), gripper_mode={task:grip}),
                 home=home["id"], palm_world_wxyz=[0,0,1,0] if task == "hammer" else palm, robot="Panda+Robotiq-2F85",
                 simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
@@ -346,8 +349,6 @@ def test_builtin_experiment(task, monkeypatch):
         pad_offsets_by_width_m=[[0,0,0,-.08],[.08,0,0,-.06]],
         tcp_workspace_min_base_m=[.2,-.5,.01], tcp_workspace_max_base_m=[.8,.5,.5],
         robotiq_max_speed=20, robotiq_max_force=5))
-    monkeypatch.setattr(lab_tasks, "WINDOW_FIXTURE", dict(
-        closed_marker_base_m=[.45,0,.1], opening_axis_base=[1,0,0]))
     adapter, limits = load_lab_controller(task, None)
     assert limits.configuration_path == "builtin://lab-v3/" + task
     assert limits.max_speed == .08 and limits.measured_ee_speed_warning_m_s == .04

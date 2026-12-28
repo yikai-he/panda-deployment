@@ -31,10 +31,8 @@ def initialize(local, serial=None, ipc=None, sdk=None):
         template = "lab_hammer_limits" if task in DYNAMIC_TASKS else "lab_object_limits"
         limits = read(CONFIG / (template + ".example.json"))
         episode.update(goal_world_m="auto", T_cad_task_object={})
-        if task == "window_close":
+        if task in ("window_open", "window_close"):
             episode.update(goal_mode="capture", window_handle_offset_z_m=-.040)
-        elif task.startswith("window_"):
-            episode.update(closed_marker_base_m=None, opening_axis_base=None)
         if task in DYNAMIC_TASKS:
             episode["pad_offsets_by_width_m"] = limits["pad_offsets_by_width_m"]
         else:

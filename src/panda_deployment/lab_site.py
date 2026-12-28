@@ -50,16 +50,12 @@ def site_environment(local):
 
 def episode_settings(task, path, *, task_stream=False):
     if path == task_path(task):
-        from .lab_tasks import DYNAMIC_TOOL, WINDOW_FIXTURE
+        from .lab_tasks import DYNAMIC_TOOL
         data = dict(task=task, success_frames=1 if task == "button" else 3)
         if task != "reach":
             data.update(goal_world_m="auto", T_cad_task_object={})
-        if task == "window_close":
+        if task in ("window_open", "window_close"):
             data.update(goal_mode="capture", window_handle_offset_z_m=-.040)
-        elif task.startswith("window_"):
-            if not WINDOW_FIXTURE:
-                raise ValueError("Missing built-in window closed marker and opening axis")
-            data.update(WINDOW_FIXTURE)
         if task in DYNAMIC_TASKS:
             if not DYNAMIC_TOOL:
                 raise ValueError("Missing built-in Robotiq pad calibration")

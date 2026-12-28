@@ -51,9 +51,6 @@ def verify(training, mock_policy=False, episode_output=None):
             contract = torch.load(checkpoint, map_location="cpu", weights_only=True)["contract"]
             check_training(settings, contract)
             cfg = contract["layout"]
-        elif task == "window_open":
-            # Offline-only legacy window layout in this checkout.
-            cfg = json.loads(raw)
         else:
             cfg = task_config(task)
         if (settings["training_goal"] != training_goal(task, cfg)

@@ -154,7 +154,8 @@ class Initialization:
         self.ready_stream = None
         self.after = -1
         if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
-            print("WINDOW: start FULLY CLOSED (+X endpoint). Hold still.", flush=True)
+            start = "OPEN (Base +X endpoint)" if self.episode.task == "window_open" else "CLOSED (+X endpoint)"
+            print(f"WINDOW: start FULLY {start} in the reference photo. Hold still.", flush=True)
         print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
 
     @property
@@ -260,10 +261,12 @@ class Initialization:
             self.episode.goal = point
             self.phase = "placement"
             self.samples.clear()
-            overlay(self.output / "goal.png", frame, self.base_camera, {"goal": primary["position_base_m"]})
+            reference = "open_reference" if self.episode.task == "window_open" else "goal"
+            overlay(self.output / f"{reference}.png", frame, self.base_camera, {reference: primary["position_base_m"]})
             if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
-                print("WINDOW: open 80 mm along Base -X (not fully open), clear the area, then press Enter.", flush=True)
-            print("Goal Base [m]:", primary["position_base_m"],
+                restore = "close fully along Base -X" if self.episode.task == "window_open" else "open 80 mm along Base -X (not fully open)"
+                print(f"WINDOW: {restore}, clear the area, then press Enter.", flush=True)
+            print("Captured reference Base [m]:", primary["position_base_m"],
                   "\nRestore the initial scene, then press Enter or create", self.output / "initial.ready", flush=True)
             return False
 
@@ -278,6 +281,18 @@ class Initialization:
                                  + self.episode.spec["nail_target_m"] * self.episode.axis)
         self.episode.freeze_goal(point)
         goal = transform_point(self.base_world, self.episode.goal)
+        window_report = None
+        if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
+            from .window_fixture import placement as window_placement
+            z_offset = self.builder.window_handle_offset_z_m
+            if self.episode.task == "window_open":
+                window_report = window_placement(goal, primary["position_base_m"], z_offset,
+                                                 open_travel=self.episode.spec["endpoint_m"])
+                goal = vector3(window_report["target_base_m"])
+                self.episode.goal = transform_point(self.builder.world_base, goal)
+                self.episode.axis = self.builder.world_base[:3, :3] @ vector3(window_report["opening_axis_base"])
+            else:
+                window_report = window_placement(primary["position_base_m"], goal, z_offset)
         if self.episode.task == "reach" and self.episode.mode == "auto":
             from .franky_motion import Limits
             low, high = Limits.lab_task("reach").tcp_workspace
@@ -311,10 +326,8 @@ class Initialization:
                 print(f"Push goal Base +X {distance} mm (training {training} mm)", flush=True)
             data["placement"] = push_placement(primary)
             print(data["placement"]["message"], flush=True)
-        if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
-            from .window_fixture import placement
-            report = data["placement"] = placement(primary["position_base_m"], goal,
-                                                    self.builder.window_handle_offset_z_m)
+        if window_report is not None:
+            report = data["placement"] = window_report
             print(report["message"], flush=True)
             if report["issues"]:
                 data["setup_valid"] = False

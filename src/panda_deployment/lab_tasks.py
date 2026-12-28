@@ -2,12 +2,13 @@
 from pathlib import Path
 
 TASKS = ("reach", "push_cube", "push_cuboid", "button", "window_open", "window_close", "hammer")
-HOME_TASKS = ("reach", "push_cuboid", "button", "window_close", "hammer")
-DYNAMIC_TASKS = ("push_cuboid", "window_close", "hammer")
+WINDOW_TASKS = ("window_open", "window_close")
+HOME_TASKS = ("reach", "push_cuboid", "button", *WINDOW_TASKS, "hammer")
+DYNAMIC_TASKS = ("push_cuboid", *WINDOW_TASKS, "hammer")
 # Reject mixed controller/sender revisions, especially the previous Hammer Home.
 LAB_POLICY_IDS = {
     task: "panda-" + task.replace("_", "-") + "-lab-v3" + ("-sim" if task in DYNAMIC_TASKS else "")
-          + {"button": "-r8-closed-x", "window_close": "-push-v3-jaw90"}.get(task, "")
+          + {"button": "-r8-closed-x", **dict.fromkeys(WINDOW_TASKS, "-push-v3-jaw90")}.get(task, "")
     for task in TASKS
 }
 TASK_BY_POLICY = {pid: task for task, pid in LAB_POLICY_IDS.items()}
@@ -43,7 +44,6 @@ DYNAMIC_TOOL = dict(
     # Site-confirmed Robotiq register bytes, independent of PhysX drive gains.
     robotiq_speed=255, robotiq_force=5, robotiq_max_speed=255, robotiq_max_force=5,
 )
-WINDOW_FIXTURE = {}  # closed_marker_base_m, opening_axis_base
 LAB_EE_SPEED_WARNING_M_S = .040
 LAB_EE_SPEED_LIMIT_M_S = .080
 LAB_REACH_RADIUS_M = .05
@@ -54,13 +54,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Lab fixture: at identity EE the physical finger line is parallel to Base X.
 # The simulated mount already contributes 45 degrees at identity.
-WINDOW_CLOSE_START_XYZW = (0., 0., 2**-.5, 2**-.5)
-WINDOW_CLOSE_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
+WINDOW_START_XYZW = (0., 0., 2**-.5, 2**-.5)
+WINDOW_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
 
 
 def start_xyzw(task):
-    if task == "window_close":
-        return WINDOW_CLOSE_START_XYZW
+    if task in WINDOW_TASKS:
+        return WINDOW_START_XYZW
     if task == "hammer":
         return HAMMER_START_XYZW
     return (0., 0., 0., 1.)
@@ -166,11 +166,12 @@ def training_goal(task, layout):
     """Report simulation geometry in metres, never as hardware movement commands."""
     if task.startswith("window_"):
         stroke = layout["estimated"]["window_stroke"]
+        spec = layout["layouts"][task]
         if task == "window_close":
-            spec = layout["layouts"][task]
             return dict(stroke_m=stroke, endpoint_m=0, initial_open_m=spec["initial_open_m"],
                         success_opening_m=spec["success_opening_m"])
-        return dict(stroke_m=stroke, endpoint_m=stroke)
+        return dict(stroke_m=stroke, endpoint_m=spec["target_travel_m"],
+                    success_opening_m=spec["success_opening_m"])
     if task == "hammer":
         return dict(nail_target_m=layout["unconfirmed"]["nail"]["target"])
     spec = layout["layouts"][task]
@@ -216,8 +217,8 @@ def validate_contract(task, contract):
     if task == "button":
         sim_ee = [0, 0, -.3826834323650898, .9238795325112867]
         palm = [0, 0, 1, 0]
-    if task == "window_close":
-        sim_ee = list(WINDOW_CLOSE_SIM_XYZW)
+    if task in WINDOW_TASKS:
+        sim_ee = list(WINDOW_SIM_XYZW)
         palm = [0., -2**-.5, 2**-.5, 0.]
     policy_palm = palm
     if task == "hammer":
@@ -235,14 +236,20 @@ def validate_contract(task, contract):
     key = task
     if not isinstance(layouts, dict) or not isinstance(layouts.get(key), dict):
         raise ValueError(f"Missing layout for {task}")
-    if task == "window_close":
+    if task in WINDOW_TASKS:
         spec = layouts[key]
-        if (home.get("jaw_axis_base") != [0, 1, 0] or contract.get("reward") != "window-close-push-v3"
-                or spec.get("yaw") != 3.141592653589793 or spec.get("opening_sign") != 1
-                or spec.get("xy") != [.565, -.238] or spec.get("yaw_half_range_deg") != 5
-                or spec.get("handle_center_z") != .180 or spec.get("red_offset_z") != .040
-                or spec.get("initial_open_m") != .080 or spec.get("success_opening_m") != .025
-                or layout.get("estimated", {}).get("window_stroke") != .205):
+        if (home.get("jaw_axis_base") != [0, 1, 0] or spec.get("opening_sign") != 1
+                or spec.get("yaw_half_range_deg") != 5 or spec.get("handle_center_z") != .180
+                or spec.get("red_offset_z") != .040 or layout.get("estimated", {}).get("window_stroke") != .205):
+            raise ValueError("Expected Window Push V3 Jaw90 geometry")
+        if task == "window_open":
+            if (contract.get("reward") != "window-open-push-v3" or spec.get("yaw") != 0
+                    or spec.get("xy") != [.565, .162] or spec.get("target_travel_m") != .130
+                    or spec.get("success_opening_m") != .100):
+                raise ValueError("Expected Window Open Push V3 and 130 mm outward travel")
+        elif (contract.get("reward") != "window-close-push-v3" or spec.get("yaw") != 3.141592653589793
+              or spec.get("xy") != [.565, -.238] or spec.get("initial_open_m") != .080
+              or spec.get("success_opening_m") != .025):
             raise ValueError("Expected Window Close Push V3 Jaw90 and 80 mm initial opening")
     if task == "button":
         spec, measured = layouts[key], layout.get("measured")

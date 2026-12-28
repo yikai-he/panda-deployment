@@ -6,7 +6,7 @@
 
 保持 ROS Master、Robotiq 驱动在线，退出旧控制器及动作发送端。按实机流程确认 Home、闭爪反馈、工具、净空、FCI 独占、碰撞设置和物理急停。遇险按实验室急停流程处置。控制器上的软件停止命令为 `./scripts/reach stop`，关闭显示窗口不能停止机械臂。
 
-先完成[SDK 与启动前检查](LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)。准备阶段控制器尚未启动，软件 stop 命令尚不可用。
+先完成[SDK 与启动前检查](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)。准备阶段控制器尚未启动，软件 stop 命令尚不可用。
 
 1. 在 Opti 运行 `./scripts/reach controller --reviewed-home --confirm-fci-and-collision-settings`。保持前台运行。
 2. 在 4090 运行 `./scripts/reach policy`。自动复用或启动 Reader，创建独立目录并加载 Reach SAC。检查本轮 setup.png、目标和跟踪状态，等到 REACH READY。就绪后可持续等待，不限人工操作时间。待命时相机和日志仍在运行，长时间不用时退出 policy。

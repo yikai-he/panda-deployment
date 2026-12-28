@@ -204,7 +204,7 @@ save_panda_policy(policy, "policy.pt", contracts_by_task)
 
 现有 G8 Sawyer 实验的 bc.pt、trained.pt 属于训练快照，不能用于 Panda。缺少对应 Lab-v3 契约的 BC、MetaWorld 和 MJX 权重会被拒绝。不能通过重命名或补写不匹配的契约来迁移权重。当前支持确定性 GeneralPolicy。
 
-BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设为 +1，push_cuboid、window_close、hammer 保留网络输出。默认只做预览。实机推理请使用[统一权重入口](LAB_V3_TASKS_CN.md)，动态任务还需核实[动态夹爪标定和限位](LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
+BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设为 +1，push_cuboid、window_open、window_close、hammer 保留网络输出。默认只做预览。实机推理请使用[统一权重入口](LAB_V3_TASKS_CN.md)，动态任务还需核实[动态夹爪标定和限位](LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
 
 ## 回合管理与实测反馈
 

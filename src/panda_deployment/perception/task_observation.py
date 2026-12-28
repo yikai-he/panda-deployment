@@ -34,7 +34,7 @@ class TaskObservationBuilder:
                  stabilize_yaw=False, nail_rotation_base=None, window_handle_offset_z_m=0.):
         self.window_handle_offset_z_m = float(window_handle_offset_z_m)
         if not np.isfinite(self.window_handle_offset_z_m) or (
-                self.window_handle_offset_z_m and (task != "window_close" or cad_from_task)):
+                self.window_handle_offset_z_m and (task not in ("window_close", "window_open") or cad_from_task)):
             raise ValueError("Invalid or duplicate window marker correction")
         cfg = load_task(task)
         self.task = task

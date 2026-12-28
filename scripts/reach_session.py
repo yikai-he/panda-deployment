@@ -184,8 +184,8 @@ def stop_child(proc):
 
 
 def policy(ros, string, task="reach", *, review=False):
-    if review and task != "window_close":
-        raise ValueError("Review requires window_close")
+    if review and task not in ("window_open", "window_close"):
+        raise ValueError("Review requires a window task")
     session_grip(task)
     endpoint = "open" if task in DYNAMIC_TASKS else "closed"
     label = task.upper()
@@ -220,7 +220,7 @@ def policy(ros, string, task="reach", *, review=False):
         if review:
             # No action publisher, authorization, or ready topic in diagnostic mode.
             subprocess.run([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/window_review.py",
-                            str(output)], env=env, check=True)
+                            str(output), "--task", task], env=env, check=True)
             return
         model = subprocess.Popen([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/lab_task.py", "policy",
                                   "--task", task, "--inference-only",

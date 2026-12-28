@@ -58,6 +58,8 @@ class Episode:
             direction = vector3(data["opening_axis_base"])
             if not np.isclose(np.linalg.norm(direction), 1):
                 raise ValueError("Expected unit opening axis")
+            if task == "window_open":
+                self.axis = self.world_base[:3, :3] @ direction
             self.goal = transform_point(self.world_base, closed + self.spec["endpoint_m"] * direction)
         if task == "hammer" and nail is not None and nail.zero is None:
             self.axis = -self.world_base[:3, 0].copy()
@@ -150,6 +152,9 @@ class Episode:
             inside = distance <= self.radius + eps and abs(diff[2]) < PUSH_HEIGHT_M
         elif t == "button":
             inside = diff[2] <= eps
+        elif t == "window_open" and self.axis is not None:
+            opening = self.spec["endpoint_m"] + float(diff @ self.axis)
+            inside = opening + eps >= self.spec["success_opening_m"]
         elif t.startswith("window_"):
             inside = distance <= self.radius + eps
         else:
@@ -218,6 +223,11 @@ class Decisions:
             self.reference = load_reference(episode.parent / data["setup_from"], self.builder, nail)
             data.update(goal_mode="fixed", goal_world_m=self.reference["goal_world_m"])
         self.episode = Episode(task, data, self.builder.world_camera, nail)
+        if task == "window_open" and self.reference:
+            axis = vector3(self.reference["placement"]["opening_axis_base"])
+            if not np.isclose(np.linalg.norm(axis), 1):
+                raise ValueError("Invalid reference opening axis")
+            self.episode.axis = self.builder.world_base[:3, :3] @ axis
         if task_stream and not replay:
             distance = os.getenv("PANDA_PUSH_DISTANCE_MM")
             if distance is not None:

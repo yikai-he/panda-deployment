@@ -201,7 +201,7 @@ def test_lab_start_pose_tolerance(rig, task, measured, commanded, rotation, cmd_
     from panda_deployment.lab_tasks import DYNAMIC_POLICIES
 
     assert MA_START.home_tolerance_m == .001
-    angle = {"hammer": -0.7853981633974483, "window_close": 1.5707963267948966}.get(task, 0.)
+    angle = {"hammer": -0.7853981633974483, "window_open": 1.5707963267948966, "window_close": 1.5707963267948966}.get(task, 0.)
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)
     robot = SimpleNamespace(poll_motion=Mock(return_value=True))
     ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)

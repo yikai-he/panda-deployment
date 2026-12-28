@@ -70,6 +70,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 @pytest.mark.parametrize("task,deg,action,delta", [
+    ("window_open", 0, "wrist", -90), ("window_open", 90, "none", None),
     ("window_close", 90, "none", None), ("window_close", 87, "home", None), ("window_close", 30, "wrist", -60),
     ("button", 0, "none", None), ("button", 3, "home", None), ("button", 30, "wrist", 30)])
 def test_startup_preview_matches_controller(task, deg, action, delta):

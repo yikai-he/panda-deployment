@@ -12,4 +12,4 @@
 本页保留早期单轴平移诊断的坐标约定。`scripts/panda_first_move.py` 和 `scripts/panda_cartesian_move.py` 只用于离线预览和模拟回归。当前 FCI 入口拒绝这些脚本的独立硬件连接。旧手动执行流程已停用。
 
 - 预览参数参见 `python3 scripts/panda_first_move.py --help` 和[控制参数](CONTROLLER_CONFIGURATION_CN.md)。
-- 当前实机操作见[五任务启动流程](LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)。
+- 当前实机操作见[六任务启动流程](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)。

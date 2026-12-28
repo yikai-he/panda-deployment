@@ -86,7 +86,7 @@ def test_closed_status_is_read_only(monkeypatch, capsys):
     ros.Publisher.assert_not_called()
 
 
-@pytest.mark.parametrize("task", ["reach", "button", "window_close", "push_cuboid", "hammer"])
+@pytest.mark.parametrize("task", ["reach", "button", "window_open", "window_close", "push_cuboid", "hammer"])
 def test_endpoint_preflight_never_commands_gripper(monkeypatch, task):
     opened = dict(gACT=1, gSTA=3, gGTO=1, gOBJ=3, gPR=0, gPO=3)
     closed = dict(opened, gPR=255, gPO=255)
@@ -116,7 +116,7 @@ def prepared_site(monkeypatch):
     monkeypatch.setattr(init.sys.stdin, "isatty", lambda: True)
 
 
-@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_close", "button", "hammer"])
+@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_open", "window_close", "button", "hammer"])
 def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
     ros = driver(monkeypatch, [CLOSED if task in ("reach", "button") else OPEN] * 3)
     assert init.prepare(ros, NS, NS, task) == 0
@@ -126,7 +126,7 @@ def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
 @pytest.mark.parametrize("task,old,new,answer", [
     ("reach", OPEN, CLOSED, "close"),
     ("push_cuboid", CLOSED, OPEN, "open"),
-    ("window_close", ACTIVATED, OPEN, "open"),
+    ("window_open", ACTIVATED, OPEN, "open"), ("window_close", ACTIVATED, OPEN, "open"),
     ("button", OPEN, CLOSED, "close"),
 ])
 def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer):

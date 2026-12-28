@@ -4,16 +4,16 @@ PROJECT=$(cd -P -- "$(dirname "$(realpath "$0")")/.." && pwd)
 cd "$PROJECT"
 usage() {
     echo 'Usage: ./scripts/lab TASK COMMAND'
-    echo 'TASK: reach | push_cuboid | button | window_close | hammer'
+    echo 'TASK: reach | push_cuboid | button | window_open | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
     echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings | run --reviewed-home'
     echo 'Button only: run --preview-ready | run --reviewed-home --when-ready (one episode, 60s)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
-    echo 'GPU:  check | policy | review (window_close only, metaworld)'
+    echo 'GPU:  check | policy | review (windows only, metaworld)'
 }
 case "$1" in
     --help|-h) usage; exit 0 ;;
-    reach|push_cuboid|button|window_close|hammer) task=$1; shift ;;
+    reach|push_cuboid|button|window_open|window_close|hammer) task=$1; shift ;;
     *) usage >&2; exit 2 ;;
 esac
 # Stop must not depend on ROS setup, site configuration or camera availability.
@@ -58,7 +58,7 @@ case "$*" in
   check)
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;
   policy|review)
-    [[ $mode == policy || $task == window_close ]] || exit 2
+    [[ $mode == policy || $task == window_open || $task == window_close ]] || exit 2
     load_lab_config
     [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
     prepare_state_directory create

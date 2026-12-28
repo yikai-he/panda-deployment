@@ -89,26 +89,67 @@ def test_two_stages_and_orientation_flip(tmp_path, reverse, review):
     np.testing.assert_allclose(report["observation"], actual, atol=1e-7)
 
 
-def test_review_with_bundled_expert(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["window_open", "window_close"])
+def test_review_with_bundled_expert(tmp_path, monkeypatch, name):
     pytest.importorskip("torch")
     from scripts import window_review
     from panda_deployment.policy import LAB_WORLD_FROM_BASE
 
+    opening = name == "window_open"
+    start = np.array([.525,.091,.18]) if opening else OPEN
+    report = placement(start + [.205,0,0], start, -.04, open_travel=.13) if opening else placement(OPEN, CLOSED, -.04)
     def capture(task, **kwargs):
-        assert task == TASK and kwargs["setup_only"] and not kwargs.get("task_stream")
-        data = dict(initial={KEY: dict(position_base_m=OPEN.tolist())},
-                    goal_world_m=(np.array(LAB_WORLD_FROM_BASE) @ np.r_[CLOSED,1])[:3].tolist(),
+        assert task == name and kwargs["setup_only"] and not kwargs.get("task_stream")
+        data = dict(task=name, initial={KEY: dict(position_base_m=start.tolist())},
+                    goal_world_m=(np.array(LAB_WORLD_FROM_BASE) @ np.r_[report["target_base_m"],1])[:3].tolist(),
                     tcp_base_m=[.435,-.038,.08875], width_m=.08, setup_valid=True,
-                    placement=placement(OPEN, CLOSED, -.04))
+                    placement=report)
         (tmp_path / "setup.json").write_text(json.dumps(data))
 
     monkeypatch.setattr(window_review, "run_perception", capture)
-    assert window_review.review(tmp_path) == 0
+    assert window_review.review(tmp_path, task=name) == 0
     report = json.loads((tmp_path / "review.json").read_text())
     assert report["prediction"]["source"] == "native_sac"
     assert len(report["observation"]) == 39
     assert len(report["prediction"]["masked_action"]) == 4
-    assert np.isfinite(report["first_delta_along_close_mm"])
+    assert np.isfinite(report["first_delta_along_open_mm" if opening else "first_delta_along_close_mm"])
+
+
+def test_open_partial_target(tmp_path):
+    task = "window_open"
+    site = tmp_path / "site"
+    site.write_text(json.dumps(CAL))
+    (tmp_path / "lab.env").write_text(f"ROS_STATE_DIR={tmp_path}/ipc\nROS_STATE_TOPIC=/panda_hardware/state\n")
+    d = Decisions(task, task_path(task), site, None, task_stream=True)
+    history = StateHistory(d.pads)
+    history.status = "disarmed"
+    setup = Initialization(d, tmp_path, setup_only=True)
+    row = dict(tcp_base_m=[.435,-.038,.08875], width_m=.08, robot_state=dict(controller_status="disarmed"))
+    for n in range(1,62):
+        stamp = n * 125000000
+        if n == 31:
+            (tmp_path / "initial.ready").touch()
+            setup.guard(history, None, stamp)
+            continue
+        pose = poses(task, n)
+        pose[KEY].T_frame_object[:3, 3] = [.630 if n < 31 else .425, .091, -.780]
+        packet = SimpleNamespace(frame=replace(frame(n), acquisition_monotonic_ns=stamp), poses=pose)
+        setup.sample(packet, row, (0, 1), history, stamp)
+    data = json.loads((tmp_path / "setup.json").read_text())
+    assert data["setup_valid"]
+    assert (tmp_path / "open_reference.png").is_file()
+    np.testing.assert_allclose(data["goal_base_m"], [.655,.091,.18])
+    np.testing.assert_allclose(data["placement"]["opening_axis_base"], [1.,0.,0.])
+    np.testing.assert_allclose(data["placement"]["open_marker_base_m"], [.730,.091,.22])
+    assert placement([.32,.091,.18], [.525,.091,.18], -.04, open_travel=.13)["issues"]
+    preview = first_prediction(data, LabPolicy(task, mock=True))
+    assert preview["first_delta_along_open_mm"] > 0
+    assert not preview["requests_sent"]
+    obs = np.array(preview["observation"], dtype=np.float32)
+    np.testing.assert_array_equal(obs[7:11], np.zeros(4))
+    for travel, reached in [(.099, False), (.100, True), (.146, True), (.050, False)]:
+        obs[4:7] = d.episode.goal + (travel - .130) * d.episode.axis
+        assert d.episode.evaluate(obs)["geometry_reached"] == reached
 
 
 @pytest.mark.parametrize("opening,valid", [(.064, False), (.065, True), (.095, True), (.096, False), (.205, False)])

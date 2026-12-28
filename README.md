@@ -2,36 +2,37 @@
 
 [每日启动](docs/DAILY_STARTUP.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [任务手册](docs/LAB_V3_TASKS_CN.md)
 
-4090 负责 L515 感知和 8 Hz 策略推理，Opti 负责本地授权和实机监督。七个任务支持离线检查，其中五个提供实机入口。SAC Expert 与确定性 BC 共用 39 维观测和同一套部署工具。
+4090 负责 L515 感知和 8 Hz 策略推理，Opti 负责本地授权和实机监督。七个任务支持离线检查，其中六个提供实机入口。SAC Expert 与确定性 BC 共用 39 维观测和同一套部署工具。
 
 | 任务 | 主要观测 | 起始夹爪 | 实机入口 |
 |---|---|---|---|
 | reach | 方块 | 闭合 | 支持 |
 | push_cuboid | 长方体 | 张开 | 支持 |
 | button | 按钮帽 | 固定闭合，Base +X | 支持 |
+| [window_open](docs/WINDOW_OPEN_CN.md) | 红标换算把手中心 | 张开，Jaw90 | 待现场验证 |
 | [window_close](docs/WINDOW_CLOSE_CN.md) | 红标换算把手中心 | 张开，Jaw90 | 支持 |
 | hammer | 整锤与钉盘 | 张开 | 支持 |
-| push_cube、window_open | 方块或窗把手标记 | 闭合 | 仅离线 |
+| push_cube | 方块 | 闭合 | 仅离线 |
 
-**更新前先停稳并退出旧进程。** Button 初始化和独立回零固定使用 0.05，旧环境变量已移除。其他任务的转腕因子仍为 0.003。两端核对同一提交。此前发生过非预期多关节运动，实机仅使用[经过复核的启动流程](docs/LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)及项目修补版 SDK。现场确认、负载、净空与急停检查仍须逐次执行。
+**更新前先停稳并退出旧进程。** Button 初始化和独立回零固定使用 0.05，旧环境变量已移除。其他任务的转腕因子仍为 0.003。两端核对同一提交。此前发生过非预期多关节运动，实机仅使用[经过复核的启动流程](docs/LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)及项目修补版 SDK。现场确认、负载、净空与急停检查仍须逐次执行。
 
-Window Close Push V3 4.096M 从 80 mm 开度开始关窗。Button R8 4.5056M 不再使用动态开度，测试 100/100 触发，其中 93 局过压。两份新权重仅在仿真中验证，现场接触前须重新复核。双机同步更新，禁止与旧版策略混用。
+Window Open Push V3 3.072M 从全关开始，沿 Base +X 开窗，目标行程 130 mm。Window Close Push V3 4.096M 从 80 mm 开度开始关窗。Button R8 4.5056M 不再使用动态开度，测试 100/100 触发，其中 93 局过压。开窗权重仅在仿真中验证，现场接触前须重新复核。双机同步更新，禁止与旧版策略混用。
 
-## 随 Git 同步的五个 SAC Expert
+## 随 Git 同步的六个 SAC Expert
 
 两台机器在停机后同步同一提交。4090 激活推理环境，在部署仓库根目录执行以下离线检查。无需连接硬件。
 
 ```bash
 git pull --ff-only
 conda activate metaworld
-for task in reach push_cuboid window_close button hammer; do
+for task in reach push_cuboid window_open window_close button hammer; do
   ./scripts/panda_policy --task "$task" || break
 done
 ```
 
 每项应显示 `source=native_sac`、`inference_check=passed`，并指向 `experts/<任务>/best.pt`。首次加载会核对[权重摘要](experts/manifest.json)和训练契约。正式推理也默认使用同一份权重。命令行 `--checkpoint` 优先，其次是 `configs/local/tasks/<任务>.yaml` 中的 `artifact`，最后是仓库默认值。切换 SAC 和 BC 前请核对实际路径。
 
-Push Cube 和 Window Open 需另配策略。YOLO、FoundationPose、相机标定和现场限位仍需[单独准备](docs/GITHUB_SYNC.md)。离线检查不启动控制器或授权运动。
+Push Cube 需另配策略。YOLO、FoundationPose、相机标定和现场限位仍需[单独准备](docs/GITHUB_SYNC.md)。离线检查不启动控制器或授权运动。
 
 ## 从离线检查开始
 

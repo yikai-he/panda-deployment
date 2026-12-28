@@ -12,9 +12,8 @@ from panda_deployment.lab_tasks import ROOT, task_path
 from panda_deployment.window_fixture import first_prediction
 
 
-def review(output):
-    task = "window_close"
-    model = LabPolicy(task, checkpoint=ROOT / "experts/window_close/best.pt")
+def review(output, task="window_close"):
+    model = LabPolicy(task, checkpoint=ROOT / "experts" / task / "best.pt")
     run_perception(task, episode=task_path(task), output=output, setup_only=True,
                    live=ROOT / "configs/local/camera.yaml", visualize=True)
     setup = json.loads((output / "setup.json").read_text())
@@ -28,4 +27,6 @@ def review(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    sys.exit(review(parser.parse_args().output))
+    parser.add_argument("--task", choices=("window_open", "window_close"), default="window_close")
+    args = parser.parse_args()
+    sys.exit(review(args.output, args.task))

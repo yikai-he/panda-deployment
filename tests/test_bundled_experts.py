@@ -2,6 +2,7 @@
 
 Frames 0, 55 and 176 of demonstration 0 from lab-v3-four and
 CPU development scene 2 for Button R8 and Window Close Push V3.
+Window Open uses synthetic Home, approach and push observations.
 Fixed tasks use hardware closed-pad widths in both frames.
 """
 import json
@@ -20,7 +21,7 @@ from scripts import lab_task
 CASES = json.loads(Path(__file__).with_name("expert_parity.json").read_text())
 
 
-@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_close", "button", "hammer"])
+@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_open", "window_close", "button", "hammer"])
 def test_bundled_expert(task, tmp_path, monkeypatch, capsys):
     pytest.importorskip("torch")
     # Keep any private task overrides out of the default selection test.

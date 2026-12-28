@@ -125,7 +125,7 @@ def test_reject_cross_task_offset_and_invalid_motion():
     for change in (dict(action=[0,0,0,-1]), dict(task=False), dict(finish="success", action=[0,0,0,1])):
         with pytest.raises(ValueError):
             replace(req, **change)
-    for change in (dict(tcp_offset_ee_m=[0,0,0]), dict(policy_task=LAB_POLICY_IDS["window_open"])):
+    for change in (dict(tcp_offset_ee_m=[0,0,0]), dict(policy_task=LAB_POLICY_IDS["button"])):
         reply, candidate = hc.submit_xyz_action(controller, adapter, replace(req, **change), [], 1, lambda: False)
         assert candidate is None and not reply["accepted"] and not reply["arm_submitted"]
 

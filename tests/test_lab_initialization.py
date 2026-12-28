@@ -81,7 +81,7 @@ class Scene:
 
 @pytest.mark.parametrize("task,goal", [
     ("push_cube", [.1,.11,2]), ("push_cuboid", [.25,0,2]), ("reach", [.55,0,.25]),
-    ("button", [.610,-.038,.245]), ("window_open", [.32,0,2]), ("window_close", [.1,0,2]),
+    ("button", [.610,-.038,.245]), ("window_open", [.23,0,2]), ("window_close", [.1,0,2]),
     ("hammer", [1.066,0,2])])
 def test_auto_before_authorization(tmp_path, task, goal):
     scene = Scene(tmp_path, task)

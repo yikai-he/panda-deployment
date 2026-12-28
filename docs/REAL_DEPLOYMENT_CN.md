@@ -8,7 +8,7 @@ OptiPlex 7040 负责 Panda 和 Robotiq 2F-85，4090 负责 L515 感知和推理�
 
 | 主机 | 现场文件 | 用途 |
 |---|---|---|
-| OptiPlex | `configs/local/opti.env` | ROS_MASTER_URI、ROS_IP、PANDA_ROBOT_ADDRESS。五个实机任务统一使用内置参数 |
+| OptiPlex | `configs/local/opti.env` | ROS_MASTER_URI、ROS_IP、PANDA_ROBOT_ADDRESS。六个实机任务统一使用内置参数 |
 | 4090 | [lab.env 模板](../configs/lab.env.example) → `configs/local/lab.env` | Reader 的 ROS 网络、状态话题和私有 IPC 目录 |
 | 4090 | `configs/local/` 下的 camera.yaml、calibration.yaml、foundationpose.yaml、episodes/ 和 tasks/ | [L515、外参、模型路径、TCP 与目标](LAB_SETUP_CN.md) |
 
@@ -99,7 +99,7 @@ rostopic hz /panda_hardware/state
 
 ## 5. 4090 感知与推理
 
-先做[感知与模型检查](LAB_PERCEPTION_CN.md)。正式会话由[五任务启动入口](LAB_V3_TASKS_CN.md#五个-expert-共用的启动入口)管理。只使用一个相机进程和一个动作发送端，任务 READY 后复核现场图并在 Opti 本地授权。
+先做[感知与模型检查](LAB_PERCEPTION_CN.md)。正式会话由[六任务启动入口](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)管理。只使用一个相机进程和一个动作发送端，任务 READY 后复核现场图并在 Opti 本地授权。
 
 ## 6. Reach 实机闭环待验收
 

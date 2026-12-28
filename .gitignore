@@ -70,6 +70,7 @@ weights/
 !/experts/push_cuboid/best.pt
 !/experts/reach/best.pt
 !/experts/window_close/best.pt
+!/experts/window_open/best.pt
 *.pth
 *.ckpt
 *.safetensors

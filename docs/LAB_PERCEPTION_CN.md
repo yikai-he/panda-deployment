@@ -133,7 +133,7 @@ python3 scripts/reach_live_review.py --controller-preview
 每次运行创建新的 `outputs/reach_diagnostic_*/`。逐条回执写入 `receipts.jsonl`，正常结束时 `review.json` 汇总 `previews_accepted`、`clipped` 和 `max_round_trip_ms`。往返时间含本机进程通信，未包含视觉推理。预览接受仅说明候选目标通过控制器的预览检查。标定状态仍为未验证，日志只保存在本机。
 
 
-固定闭爪任务实时使用 --episode 时还需运行已有 ROS Reader，填写 IPC 目录和测量的闭爪 TCP 偏移。按 8 Hz 目标频率调度，沿用 0.2 s 状态和图像帧龄上限。四个动态任务的实时观测使用下文的实测指垫偏移表。回放使用逐帧记录的动态 TCP。诊断输出尚未经过硬件验收。
+固定闭爪任务实时使用 --episode 时还需运行已有 ROS Reader，填写 IPC 目录和测量的闭爪 TCP 偏移。按 8 Hz 目标频率调度，沿用 0.2 s 状态和图像帧龄上限。三个动态任务的实时观测使用下文的实测指垫偏移表。回放使用逐帧记录的动态 TCP。诊断输出尚未经过硬件验收。
 
 ## 异步实时诊断与延迟测试
 
@@ -181,7 +181,7 @@ python3 scripts/lab_perception.py --task push_cuboid --replay data/episode01 \
 
 原生 Panda Lab-v3 SAC Expert 支持两种均值网络。旧版使用两个 256 维 ReLU 隐藏层。R2 使用四个 256 维隐藏层，首层使用 LayerNorm 和 Tanh，后三层使用 LeakyReLU（负斜率 0.01）。R2 配置中的 `network: sawyer` 表示网络结构，仍须提供 Panda Lab-v3 环境契约。两种网络均对均值执行 tanh，再应用任务动作掩码。Reach 的成功半径必须为 50 mm。
 
-Mock 将目标与实测 TCP 的差值按 20 mm 归一化并逐轴限幅。四个动态任务第四维用 2 × 归一化开度 − 1 测试动态通道，其他任务固定为 +1。此信号只测试接口，不能用来评价任务表现。三种策略均仅在有效决策帧的 frames.jsonl 中写入 preview，包含来源、4D 动作、请求的 Base 位移和裁剪后的 TCP 目标。ROS 发送端不接受该字段。真实策略在异步实时模式还可生成独立的 controller_preview，供[七任务控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)使用。预览不包含硬件授权、碰撞检查或机器人反馈。
+Mock 将目标与实测 TCP 的差值按 20 mm 归一化并逐轴限幅。三个动态任务第四维用 2 × 归一化开度 − 1 测试动态通道，其他任务固定为 +1。此信号只测试接口，不能用来评价任务表现。三种策略均仅在有效决策帧的 frames.jsonl 中写入 preview，包含来源、4D 动作、请求的 Base 位移和裁剪后的 TCP 目标。ROS 发送端不接受该字段。真实策略在异步实时模式还可生成独立的 controller_preview，供[七任务控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)使用。预览不包含硬件授权、碰撞检查或机器人反馈。
 
 ### BC GeneralPolicy 的部署约定
 
@@ -204,7 +204,7 @@ save_panda_policy(policy, "policy.pt", contracts_by_task)
 
 现有 G8 Sawyer 实验的 bc.pt、trained.pt 属于训练快照，不能用于 Panda。缺少对应 Lab-v3 契约的 BC、MetaWorld 和 MJX 权重会被拒绝。不能通过重命名或补写不匹配的契约来迁移权重。当前支持确定性 GeneralPolicy。
 
-BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设为 +1，push_cuboid、button、window_close、hammer 保留网络输出。默认只做预览。实机推理请使用[统一权重入口](LAB_V3_TASKS_CN.md)，动态任务还需核实[动态夹爪标定和限位](LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
+BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设为 +1，push_cuboid、window_close、hammer 保留网络输出。默认只做预览。实机推理请使用[统一权重入口](LAB_V3_TASKS_CN.md)，动态任务还需核实[动态夹爪标定和限位](LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
 
 ## 回合管理与实测反馈
 
@@ -215,14 +215,14 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 | Reach | 默认 auto，初始稳定方块 XY 加固定 Base Z 0.15 m。显式自定义 auto 使用 table_z_base_m 加 reach_height_m，后者默认 0.15，范围 0.08 至 0.25 |
 | Push Cube / Cuboid | 初始物体中心沿 Base +Y 移动 0.11 或沿 Base +X 移动 0.20 |
 | Button | 初始未按压按钮中心沿 −Z 移动 0.015 |
-| Window | closed_marker_base_m 为关闭时的标记中心，opening_axis_base 为打开方向单位向量。打开目标沿该轴移动 0.22，关闭目标沿用关闭位置 |
+| Window | closed_marker_base_m 为关闭时的标记中心，opening_axis_base 为打开方向单位向量。打开目标沿该轴移动 0.22，关窗从 80 mm 开度开始，目标为本轮采集的关闭端把手中心 |
 | Hammer | 默认启动采集零位，沿 Base −X 压入 0.034 |
 
-四个动态夹爪任务实时模式需将 tcp_offset_ee_m 留空，在 pad_offsets_by_width_m 中填入至少两行实测 [开度, dx, dy, dz]。后三列是控制器 EE 到双指垫中心的偏移，在 EE 系表达。开度从小到大排序，覆盖使用区间。每帧按开度线性插值，再用当前 EE 姿态转至 Base，超范围拒绝观测。回放不需要这张表。
+三个动态夹爪任务实时模式需将 tcp_offset_ee_m 留空，在 pad_offsets_by_width_m 中填入至少两行实测 [开度, dx, dy, dz]。后三列是控制器 EE 到双指垫中心的偏移，在 EE 系表达。开度从小到大排序，覆盖使用区间。每帧按开度线性插值，再用当前 EE 姿态转至 Base，超范围拒绝观测。回放不需要这张表。
 
 ### 基于观测的成功判定
 
-七任务均用几何条件判定成功。实时和回放都可以省略 evidence。默认 success_frames 为 3，计数单位是有效决策。以 8 Hz 连续采样时，从首次达标到第三次确认约为 0.25 秒。若实验定义允许瞬时按压，可在按钮回合的 YAML 中设置 success_frames 为 1。脱离目标、无效观测、跟踪丢失、重注册或切换数据流后重新计数。正常跳过的非决策帧不累加。
+七任务均用几何条件判定成功。实时和回放都可以省略 evidence。内置 Button 的 success_frames 为 1，其余默认值为 3，计数单位是有效决策。以 8 Hz 连续采样时，从首次达标到第三次确认约为 0.25 秒。脱离目标、无效观测、跟踪丢失、重注册或切换数据流后重新计数。正常跳过的非决策帧不累加。
 
 | 任务 | 每次有效决策的几何条件 |
 |---|---|
@@ -230,7 +230,8 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 | Push Cube | 方块中心与目标的三维距离 ≤ 35 mm，且高度误差 < 5 mm |
 | Push Cuboid | 长方体中心与目标的三维距离 ≤ 60 mm，且高度误差 < 5 mm |
 | Button | 按钮中心达到目标高度或更低。自动目标对应下压 15 mm |
-| Window Open / Close | 把手标记中心与相应端点的三维距离 ≤ 8 mm |
+| Window Open | 把手中心与目标的三维距离 ≤ 8 mm |
+| Window Close | 把手中心与关闭目标的三维距离 ≤ 25 mm |
 | Hammer | 钉盘中心沿标定压入轴达到或超过目标。自动目标对应压入 34 mm |
 
 Hammer 的结果只描述压入深度。若需要核实是否由锤头有效击打，可另行查阅实验录像。旧回放的 axial_contact 和 valid_drive 不参与计分。明确报告 blocked、object_lost 或 invalid_contact 为真时，故障优先终止。视觉暂时丢失只重置连续计数，不等同于确认物体掉落。

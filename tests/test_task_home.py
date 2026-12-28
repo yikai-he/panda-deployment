@@ -50,7 +50,7 @@ def run(rig, task, rows, confirm, monitor=lambda: None, trace=None):
 
 
 @pytest.mark.parametrize("task,source,target", [
-    ("button", 0., math.pi/2), ("hammer", math.pi/2, -math.pi/4),
+    ("window_close", 0., math.pi/2), ("button", math.pi/2, 0.), ("hammer", math.pi/2, -math.pi/4),
     ("reach", -math.pi/4, 0.), ("push_cuboid", math.pi/2, 0.)])
 def test_transfer(rig, task, source, target):
     # Cancel at preview. The absolute waypoint may be built but never submitted.
@@ -78,7 +78,7 @@ def test_already_home(rig, task):
     (0.,-2.,0,"joint limits"), (0.,.699,0,"cancelled")])
 def test_unsafe_or_cancelled(rig,yaw,j7,dx,reason):
     with pytest.raises(RuntimeError, match=reason):
-        run(rig,"button",[wrist_frame(i,yaw,j7,dx) for i in range(3)],lambda _:False)
+        run(rig,"window_close",[wrist_frame(i,yaw,j7,dx) for i in range(3)],lambda _:False)
     rig.robot.move.assert_not_called()
 
 
@@ -88,7 +88,9 @@ def test_startup_requires_local_terminal(monkeypatch):
         panda_cartesian_home.main(["--prepare-controller","--task","hammer","--confirm-fci-and-collision-settings"])
 
 
-def test_guard_latches_feedback_loss(monkeypatch):
+@pytest.mark.parametrize("task,zero,opened", [
+    ("button", False, False), ("button", True, True), ("window_close", False, True)])
+def test_guard_latches_feedback_loss(monkeypatch, task, zero, opened):
     from types import SimpleNamespace
     import sys
     import time
@@ -102,6 +104,9 @@ def test_guard_latches_feedback_loss(monkeypatch):
     sub.get_num_connections.return_value = 1
     sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
                   registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=0, gPO=3))
+    if not opened:
+        monkeypatch.setattr(gripper, "_closed_gpo", 228)
+        sample["registers"].update(gPR=255, gPO=228)
     def subscribe(topic, cls, cb, **kw):
         sub.receive = cb
         cb(sample)
@@ -111,12 +116,12 @@ def test_guard_latches_feedback_loss(monkeypatch):
     monkeypatch.setitem(sys.modules, "rospy", ros)
     monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg",
                         SimpleNamespace(Robotiq2FGripper_robot_input=object))
-    monkeypatch.setattr(panda_gripper_init, "stable_endpoint", lambda *_: ("open", 3))
+    monkeypatch.setattr(panda_gripper_init, "stable_endpoint", lambda *_: ("open", 3) if opened else ("closed", 228))
     monkeypatch.setattr(lab_site, "check_ros_transport", Mock())
     monkeypatch.setattr(gripper, "load_gripper_profile", Mock())
     monkeypatch.setattr(gripper, "gripper_feedback", lambda msg: msg)
     with pytest.raises(RuntimeError, match="lost task gripper"):
-        with panda_cartesian_home.gripper_guard("button") as check:
+        with panda_cartesian_home.gripper_guard(task, wrist_zero=zero) as check:
             check()
             sub.receive(dict(sample, registers=dict(sample["registers"],gOBJ=2)))
             sub.receive(sample)
@@ -134,7 +139,7 @@ def test_invalid_pose_during_mock_joint_motion(rig, monkeypatch, field):
     rig.robot.poll_motion.side_effect = [True, True, False]
     error = ValueError if field == "O_T_EE_d" else FrankyStateReadError
     with pytest.raises(error) as caught:
-        run(rig, "button", rows, lambda _: True)
+        run(rig, "window_close", rows, lambda _: True)
     assert f"{field} bottom row=" in str(caught.value)
     rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
     rig.sdk.JointPositionStopMotion.assert_not_called()
@@ -151,7 +156,7 @@ def test_off_axis_drift_during_mock_wrist_transfer(rig, monkeypatch, joint):
     rows[6].q_d[joint] += .01
     rig.robot.poll_motion.side_effect = [True, True, False]
     with pytest.raises(RuntimeError, match="joint corridor"):
-        run(rig, "button", rows, lambda _: True)
+        run(rig, "window_close", rows, lambda _: True)
     rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
     rig.robot.stop.assert_called_once()
     rig.sdk.JointPositionStopMotion.assert_not_called()
@@ -165,13 +170,13 @@ def test_unconfirmed_joint_stop_preserves_original_error(rig, monkeypatch):
     rig.robot.poll_motion.side_effect = [True, True, False]
     rig.robot.join_motion.return_value = False
     with pytest.raises(RuntimeError, match="STOP UNCONFIRMED.*O_T_EE_d"):
-        run(rig, "button", rows, lambda _: True)
+        run(rig, "window_close", rows, lambda _: True)
     rig.robot.move.assert_called_once_with(sentinel, asynchronous=True)
     rig.sdk.JointPositionStopMotion.assert_not_called()
     assert "stop_confirmed" not in rig.events
 
 
-def mock_wrist_move(rig, monkeypatch, rows, task="button", polls=None, trace=None):
+def mock_wrist_move(rig, monkeypatch, rows, task="window_close", polls=None, trace=None):
     sentinel = object()
     monkeypatch.setattr(home.WristTransfer, "motion", lambda self, sdk: sentinel)
     rig.robot.poll_motion.side_effect = polls or [True, True, False]
@@ -238,7 +243,7 @@ def test_task_pairs_offline(source, target):
     sdk.JointPositionStopMotion.assert_not_called()
 
 
-@pytest.mark.parametrize("source,target", [("reach","button"), ("button","hammer"), ("hammer","reach")])
+@pytest.mark.parametrize("source,target", [("reach","window_close"), ("window_close","hammer"), ("hammer","reach")])
 def test_full_synthetic_handoff(rig, monkeypatch, source, target):
     start = 2 * math.atan2(*start_xyzw(source)[2:])
     end = 2 * math.atan2(*start_xyzw(target)[2:])
@@ -316,7 +321,7 @@ def test_wrist_preview_wraps_to_shortest_turn(rig):
     yaw = math.radians(-170)
     rows = [wrist_frame(i, yaw, j7=yaw) for i in range(3)]
     with pytest.raises(RuntimeError, match="cancelled"):
-        run(rig, "button", rows, lambda _: False)
+        run(rig, "window_close", rows, lambda _: False)
     # From -170 to +90 degrees, Base yaw decreases by 100 and J7 increases by 100.
     assert rig.sdk.JointState.call_args.args[0][-1, 0] == pytest.approx(math.radians(100))
     rig.robot.move.assert_not_called()
@@ -329,7 +334,7 @@ def test_wrist_rejects_tilt_at_home(rig):
         row.O_T_EE[4:12] = [0, c, s, 0, 0, -s, c, 0]
     confirm = Mock(return_value=True)
     with pytest.raises(RuntimeError, match="vertical tool"):
-        run(rig, "button", rows, confirm)
+        run(rig, "window_close", rows, confirm)
     confirm.assert_not_called()
     rig.robot.move.assert_not_called()
 
@@ -337,7 +342,7 @@ def test_wrist_rejects_tilt_at_home(rig):
 def test_wrist_rechecks_preview_after_confirmation(rig):
     rows = [wrist_frame(i, .4 if i < 3 else .401) for i in range(6)]
     with pytest.raises(RuntimeError, match="joint command changed"):
-        run(rig, "button", rows, lambda _: True)
+        run(rig, "window_close", rows, lambda _: True)
     rig.robot.move.assert_not_called()
 
 
@@ -370,15 +375,15 @@ def test_reviewed_connection_requires_pinned_sdk_and_matching_limits(monkeypatch
     monkeypatch.setitem(sys.modules, "franky", sdk)
     check = Mock(return_value={"matches_target_python_abi_and_versions": False})
     monkeypatch.setattr(motion, "check_sdk", check)
-    limits = Limits.lab_task("button")
+    limits = Limits.lab_task("window_close")
     with pytest.raises(RuntimeError, match="quarantined"):
         motion.open_robot(limits, "mock", reviewed_task="reach")
     check.assert_not_called()
     with pytest.raises(RuntimeError, match="SDK mismatch"):
-        motion.open_robot(limits, "mock", reviewed_task="button")
+        motion.open_robot(limits, "mock", reviewed_task="window_close")
     sdk.Robot.assert_not_called()
     check.return_value["matches_target_python_abi_and_versions"] = True
-    motion.open_robot(limits, "mock", reviewed_task="button")
+    motion.open_robot(limits, "mock", reviewed_task="window_close")
     sdk.Robot.assert_called_once_with("mock", default_torque_threshold=limits.torque_threshold,
                                       default_force_threshold=limits.force_threshold,
                                       realtime_config=sdk.RealtimeConfig.Enforce)
@@ -409,7 +414,7 @@ def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, meas
 
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed):
-    trace = HomeTrace("button", home.LAB_TASK_START)
+    trace = HomeTrace("window_close", home.LAB_TASK_START)
     rows = [wrist_frame(i, 0.) for i in range(10)]
     rows[7].dq[6] = -.019
     rows[7].dq_d[6] = -.008
@@ -434,7 +439,7 @@ def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed
 
 
 def test_trace_bounded_and_no_report_for_non_wrist(tmp_path):
-    trace = HomeTrace("button", home.LAB_TASK_START, capacity=2)
+    trace = HomeTrace("window_close", home.LAB_TASK_START, capacity=2)
     trace.observe(wrist_frame(1, 0.))
     assert trace.save(tmp_path) is None
     trace.event("wrist_preview", target_q_rad=[0.]*7)
@@ -453,7 +458,7 @@ def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip)
     raw = wrist_frame(0, 0.)
     reader = FrankyReadOnlyBackend(lambda: raw)
     plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
-                                   start_xyzw("button"), route)
+                                   start_xyzw("window_close"), route)
     raw.dq[6], raw.dq_d[6] = measured, desired
     sample = reader.read_state()
     if trip:
@@ -461,7 +466,7 @@ def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip)
             plan.check_axes(sample, raw, route)
     else:
         plan.check_axes(sample, raw, route)
-    trace = HomeTrace("button", route)
+    trace = HomeTrace("window_close", route)
     trace.event("wrist_preview", target_q_rad=plan.end)
     trace.phase = "motion"
     trace.observe(raw)
@@ -477,7 +482,7 @@ def test_button_all_joints_feedback_only(joint):
     raw = wrist_frame(0, 0.)
     reader = FrankyReadOnlyBackend(lambda: raw)
     plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
-                                   start_xyzw("button"), route)
+                                   start_xyzw("window_close"), route)
     raw.dq[joint] = -.0061951
     plan.check_axes(reader.read_state(), raw, route)
     with pytest.raises(RuntimeError, match="corridor"):
@@ -528,9 +533,9 @@ def test_zero_no_cartesian_fallback(rig, yaw, dx, expected):
 
 
 @pytest.mark.parametrize("zero", [False, True])
-def test_lab_wrist_both_directions(rig, zero):
+def test_button_start_and_explicit_zero(rig, zero):
     route = home.BUTTON_START
-    start, end = (math.pi/2, 0.) if zero else (0., math.pi/2)
+    start, end = math.pi/2, 0.
     n = 280
     def rows():
         for i in range(6):
@@ -561,7 +566,7 @@ def test_lab_wrist_guards_and_rest():
     raw = wrist_frame(0, 0.)
     reader = FrankyReadOnlyBackend(lambda: raw)
     plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
-                                   start_xyzw("button"), route)
+                                   start_xyzw("window_close"), route)
     raw.dq[6] = -2.
     plan.check_axes(reader.read_state(), raw, route)
     raw.dq[6] = 2.00001

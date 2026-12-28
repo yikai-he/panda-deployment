@@ -56,7 +56,7 @@ def lab_action_preview(task, action, tcp_world_m=None):
         seed = np.asarray(tcp_world_m, dtype=float)
         if seed.shape != (3,) or not np.isfinite(seed).all():
             raise ValueError("Expected finite measured TCP XYZ")
-        bounds = _DYNAMIC_BOUNDS if task in DYNAMIC_TASKS else _DEFAULT_BOUNDS
+        bounds = _DYNAMIC_BOUNDS if task in DYNAMIC_TASKS or task == "button" else _DEFAULT_BOUNDS
         target, clipped = _integrate_target(seed, delta, bounds)
         result.update(target_tcp_base_m=transform_point(_LAB_BASE_FROM_WORLD, target).tolist(), clipped=clipped)
     return result
@@ -203,7 +203,7 @@ class ActionAdapter:
             width = measurement.gripper_width_m
             actual_tcp = self.tcp_position_base(actual_ee, measurement.ee_quaternion_base_xyzw, width)
         measured_reference = self.control.reference == "measured"
-        bounds = _DYNAMIC_BOUNDS if self.pads is not None else _DEFAULT_BOUNDS
+        bounds = _DYNAMIC_BOUNDS if self.pads is not None or self.policy_task == LAB_POLICY_IDS["button"] else _DEFAULT_BOUNDS
         seed = None if measured_reference else self.target_world_m
         if seed is None:
             if seed_tcp_world_m is None and actual_tcp is not None:

@@ -24,7 +24,7 @@ from panda_deployment.reach_warnings import EventLog, ReachWarnings
 
 
 @contextmanager
-def gripper_guard(task):
+def gripper_guard(task, *, wrist_zero=False):
     import rospy
     from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as Input
     from panda_deployment import gripper
@@ -35,7 +35,9 @@ def gripper_guard(task):
 
     gripper.load_gripper_profile()
     rospy.init_node("panda_task_home", anonymous=True, disable_rostime=True, disable_signals=True)
-    endpoint, expected = ("open", gripper.lab_open) if task in DYNAMIC_TASKS else ("closed", gripper.lab_closed)
+    # Standalone zero retains its reviewed empty/open tool precondition.
+    opened = wrist_zero or task in DYNAMIC_TASKS
+    endpoint, expected = ("open", gripper.lab_open) if opened else ("closed", gripper.lab_closed)
     if stable_endpoint(rospy, Input)[0] != endpoint:
         raise RuntimeError("unexpected task gripper endpoint")
     latest = None
@@ -102,6 +104,7 @@ def main(argv=None):
     route = task_route(args.task)
     limits = Limits.lab_task(args.task)
     preview = dict(task=args.task, controller_startup=args.prepare_controller and not args.wrist_zero,
+                   required_gripper="open" if args.wrist_zero or args.task in DYNAMIC_TASKS else "closed",
                    wrist_zero=args.wrist_zero, home_id="ma-cartesian", target_ee_base_m=HOME,
                    target_xyzw=XYZW if args.wrist_zero else home_orientation(limits),
                    reference="Absolute", execution_disabled=not args.prepare_controller,
@@ -152,7 +155,7 @@ def main(argv=None):
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
-        with gripper_guard(args.task) as monitor:
+        with gripper_guard(args.task, wrist_zero=args.wrist_zero) as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task)
             run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
                      startup_confirm=confirm_startup, monitor=monitor,

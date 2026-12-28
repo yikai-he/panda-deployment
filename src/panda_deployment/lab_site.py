@@ -51,7 +51,7 @@ def site_environment(local):
 def episode_settings(task, path, *, task_stream=False):
     if path == task_path(task):
         from .lab_tasks import DYNAMIC_TOOL, WINDOW_FIXTURE
-        data = dict(task=task, success_frames=3)
+        data = dict(task=task, success_frames=1 if task == "button" else 3)
         if task != "reach":
             data.update(goal_world_m="auto", T_cad_task_object={})
         if task == "window_close":

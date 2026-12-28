@@ -4,4 +4,4 @@ gripper_mode: policy_controlled
 observation_targets: [window_handle_marker]
 goal: window_closed_endpoint
 success: handle_at_closed_endpoint
-training_goal: {stroke_m: 0.22, endpoint_m: 0}
+training_goal: {stroke_m: 0.205, endpoint_m: 0, initial_open_m: 0.080, success_opening_m: 0.025}

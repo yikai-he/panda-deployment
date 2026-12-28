@@ -201,7 +201,7 @@ def test_lab_start_pose_tolerance(rig, task, measured, commanded, rotation, cmd_
     from panda_deployment.lab_tasks import DYNAMIC_POLICIES
 
     assert MA_START.home_tolerance_m == .001
-    angle = {"hammer": -0.7853981633974483, "button": 1.5707963267948966}.get(task, 0.)
+    angle = {"hammer": -0.7853981633974483, "window_close": 1.5707963267948966}.get(task, 0.)
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)
     robot = SimpleNamespace(poll_motion=Mock(return_value=True))
     ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
@@ -262,9 +262,10 @@ def test_dynamic_tasks_require_open_feedback_and_correct_wrist(rig):
     ctrl.read()
     ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
                                registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=255))
-    for task in ("window_close", "push_cuboid"):
+    for task in ("push_cuboid",):
         assert ctrl.arm(policy=LAB_POLICY_IDS[task]) == "dynamic_start_requires_open_gripper"
     ctrl.gripper_sample["registers"].update(gPR=0, gPO=0)
     assert ctrl.arm(policy=HAMMER_POLICY) == "lab_reach_not_at_home"
-    assert ctrl.arm(policy=LAB_POLICY_IDS["button"]) == "lab_reach_not_at_home"
+    assert ctrl.arm(policy=LAB_POLICY_IDS["window_close"]) == "lab_reach_not_at_home"
+    assert ctrl.arm(policy=LAB_POLICY_IDS["button"]) == "lab_reach_gripper_not_closed"
     assert ctrl.status == "disarmed"

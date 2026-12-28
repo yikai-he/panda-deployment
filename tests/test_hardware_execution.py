@@ -41,15 +41,10 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
     *((task, "task_step_limit") for task in OBJECT_TASKS),
-    ("button_overshoot_endpoint", "task_step_limit"),
     *((task + "_endpoint", "task_step_limit") for task in DYNAMIC_TASKS),
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
     *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
-    ("button_final_moving", "task_step_limit"),
-    ("button_final_timeout", "robotiq_stop_unconfirmed"),
-    ("button_final_no_ack", "robotiq_target_not_acknowledged"),
-    ("button_final_cancel", "stop_requested"),
     ("hammer_final_stale", "robotiq_stop_unconfirmed"),
     ("hammer_final_no_ack", "robotiq_target_not_acknowledged"),
     ("hammer_final_cancel", "stop_requested"),
@@ -97,10 +92,9 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                                                            target_error_limit_m=.045))
         rig.site.write_text(json.dumps(config))
         limits = fm.Limits.load(rig.site, require_approved_dynamics=True, reach_only=True)
-    overshoot = case == "button_overshoot_endpoint"
     endpoint = case.endswith("_endpoint")
     if endpoint:
-        case = "button" if overshoot else case[:-len("_endpoint")]
+        case = case[:-len("_endpoint")]
         monkeypatch.setattr(gripper, "_closed_gpo", 228)
     trace = case == "push_cuboid_trace"
     if trace:
@@ -111,10 +105,6 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     delayed = case.endswith("_delayed")
     if delayed:
         case = case[:-len("_delayed")]
-    button_final = case.startswith("button_final_")
-    scenario = case
-    if button_final:
-        case = "button"
     hammer = case.startswith("hammer")
     dynamic = hammer or case in DYNAMIC_TASKS
     if case in OBJECT_TASKS or hammer:
@@ -158,7 +148,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     robot.join_motion.side_effect = join
 
     waiting_samples = []
-    final_case = button_final or case.startswith("hammer_final_")
+    final_case = case.startswith("hammer_final_")
 
     def state(_):
         # Independent gripper callbacks continue during synchronous arm braking.
@@ -169,11 +159,6 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                                 gPO=116, gOBJ=2, gCU=0)
                 if final_case:
                     feedback.update(gPO=69, gOBJ=0)
-                    if button_final and elapsed >= 750_000_000:
-                        if scenario == "button_final_moving":
-                            feedback.update(gOBJ=3)
-                        elif scenario == "button_final_cancel":
-                            grants.append(b"stop")
                     if elapsed >= 250_000_000:
                         if case == "hammer_final_cancel":
                             grants.append(b"stop")
@@ -183,11 +168,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                             feedback.update(gOBJ=1)
                         elif case == "hammer_final_fault":
                             feedback.update(gFLT=14)
-                if scenario.endswith("_final_no_ack"):
+                if case.endswith("_final_no_ack"):
                     feedback.update(gPR=67)
                 if case != "hammer_final_stale":
                     ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
-        raw = frame(0, angle=-math.pi/4 if hammer else (math.pi/2 if case == "button" else 0))
+        raw = frame(0, angle=-math.pi/4 if hammer else (math.pi/2 if case == "window_close" else 0))
         raw.time.to_msec = lambda: clock.ns // 10**6
         raw.robot_mode.name = "Move" if robot.active else "Idle"
         if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner", "cancel_wait"):
@@ -264,13 +249,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 feedback.update(gPR=commands[-1].rPR, gPO=116, gOBJ=1 if case == "hammer_open_contact" else 2)
                 if final_case:
                     feedback.update(gPO=commands[-1].rPR, gOBJ=0 if len(commands) == 2 else 3)
-                    if scenario.endswith("_final_no_ack"):
+                    if case.endswith("_final_no_ack"):
                         feedback.update(gPR=67)
                 if endpoint:
-                    if overshoot and commands[-1].rPR == 245:
-                        feedback.update(gPO=230, gOBJ=0, gCU=27)
-                    else:
-                        feedback.update(gPO=229 if commands[-1].rPR == 254 else 228, gOBJ=3)
+                    feedback.update(gPO=229 if commands[-1].rPR == 254 else 228, gOBJ=3)
                 if delayed and len(commands) == 1:
                     feedback.update(gPO=10, gOBJ=3)
                 if case in ("hammer_pause_motion", "hammer_pause_pending") and len(receipts) == 1:
@@ -327,7 +309,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             # with a synthetic 255 to exercise strict terminal confirmation.
             if commands and elapsed > 0:
                 assert s.measurement.gripper_width_m == 0.
-            target = (247, 245, 255)[min(len(receipts), 2)] if overshoot else min(253 + len(receipts), 255)
+            target = min(253 + len(receipts), 255)
             action = replace(action, action=[sign]*3 + [target*2/255 - 1])
         if trace:
             state_times.append((clock.ns, s.sequence))
@@ -414,16 +396,14 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["observed_action_acceptance_hz"] == pytest.approx(8)
         assert rows[0]["episode_id"] != rows[1]["episode_id"]
         assert not commands
+    if case == "button":
+        assert not commands
     if dynamic:
         if final_case:
             assert [c.rPR for c in commands[:2]] == [67, 69]
             assert 125_000_000 <= switches[0] - receipts[-1][1] < 150_000_000
             final = rows[0]["final_gripper"]
-            if scenario == "button_final_timeout":
-                assert 1500 <= final["elapsed_ms"] < 1525
-            elif scenario in ("button_final_cancel", "button_final_moving"):
-                assert 750 <= final["elapsed_ms"] < 775
-            elif scenario.endswith(("timeout", "no_ack")):
+            if case.endswith(("timeout", "no_ack")):
                 assert 500 <= final["elapsed_ms"] < 525
             elif case.endswith("stale"):
                 assert 300 <= final["elapsed_ms"] < 500
@@ -440,12 +420,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             assert [r["stop_step"] for r, _ in receipts] == [3]*3
             event = rows[0]["last_opening_event"]
             assert event["width_m"] == 0
-            if overshoot:
-                assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=0, gFLT=0, gPR=245, gPO=230, gCU=27)
-                assert [c.rPR for c in commands] == [247, 245, 255]
-            else:
-                assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=254, gPO=229, gCU=0)
-                assert [c.rPR for c in commands] == [253, 254, 255]
+            assert event["registers"] == dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=254, gPO=229, gCU=0)
+            assert [c.rPR for c in commands] == [253, 254, 255]
             assert len(receipts) == 3 and rows[0]["stop_confirmed"]
             assert results[-1].gripper_status == "at_target"
             assert rows[0]["dynamic_tcp"]["feedback_width"]["width_m"] == 0.

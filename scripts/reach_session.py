@@ -18,7 +18,7 @@ from scripts import ros_state_reader as reader
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC
 from panda_deployment.experiment_log import log_execution, print_summary
 from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, private_directory
-from panda_deployment.lab_tasks import CONTROL, HOME_TASKS, LAB_POLICY_IDS, session_grip
+from panda_deployment.lab_tasks import CONTROL, DYNAMIC_TASKS, HOME_TASKS, LAB_POLICY_IDS, session_grip
 
 
 def ready_topic(task):
@@ -40,7 +40,7 @@ def idle(state, task="reach"):
     return (state["controller_status"] == "disarmed" and state["valid"] and not state["fault_reason"]
             and m["valid"] and m["robot_mode"] == "Idle"
             and state.get("start_policy") == LAB_POLICY_IDS[task]
-            and m["gripper_width_m"] == (0. if task == "reach" else .08))
+            and m["gripper_width_m"] == (.08 if task in DYNAMIC_TASKS else 0.))
 
 
 def check_start(graph, state, sender, session, age, task="reach"):
@@ -187,7 +187,7 @@ def policy(ros, string, task="reach", *, review=False):
     if review and task != "window_close":
         raise ValueError("Review requires window_close")
     session_grip(task)
-    endpoint = "closed" if task == "reach" else "open"
+    endpoint = "open" if task in DYNAMIC_TASKS else "closed"
     label = task.upper()
     directory = Path(os.environ["ROS_STATE_DIR"])
     output = ROOT / "outputs" / (task + "_real_" + uuid.uuid4().hex)

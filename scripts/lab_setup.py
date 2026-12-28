@@ -8,7 +8,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from panda_deployment.lab_tasks import DYNAMIC_TASKS, TASKS, load_task, task_path, session_grip
+from panda_deployment.lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, TASKS, load_task, task_path, session_grip
 from panda_deployment.lab_site import site_environment, read, check_geometry, validate_camera
 
 CONFIG = ROOT / "configs"
@@ -22,7 +22,7 @@ def initialize(local, serial=None, ipc=None, sdk=None):
     for key in ("calibration", "nail_axis", "lab_measurements", "foundationpose"):
         files[key + ".yaml"] = read(CONFIG / (key + ".example.yaml"))
     for task in TASKS:
-        episode = dict(task=task, success_frames=3)
+        episode = dict(task=task, success_frames=1 if task == "button" else 3)
         if ipc:
             episode["ipc_directory"] = ipc
         files[f"episodes/{task}.yaml"] = episode
@@ -31,12 +31,14 @@ def initialize(local, serial=None, ipc=None, sdk=None):
         template = "lab_hammer_limits" if task in DYNAMIC_TASKS else "lab_object_limits"
         limits = read(CONFIG / (template + ".example.json"))
         episode.update(goal_world_m="auto", T_cad_task_object={})
-        if task.startswith("window_"):
+        if task == "window_close":
+            episode.update(goal_mode="capture", window_handle_offset_z_m=-.040)
+        elif task.startswith("window_"):
             episode.update(closed_marker_base_m=None, opening_axis_base=None)
         if task in DYNAMIC_TASKS:
             episode["pad_offsets_by_width_m"] = limits["pad_offsets_by_width_m"]
         else:
-            episode["tcp_offset_ee_m"] = limits["tcp_offset_ee_m"]
+            episode["tcp_offset_ee_m"] = CLOSED_OFFSET if task == "button" else limits["tcp_offset_ee_m"]
     created = []
     for name, value in files.items():
         path = local / name
@@ -102,7 +104,7 @@ def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
         check("extrinsic", check_calibration, LOCAL)
         check("FoundationPose", lambda: foundationpose_runtime(read(CONFIG / "lab_perception.yaml")))
     for task in tasks:
-        if task in DYNAMIC_TASKS:
+        if task in DYNAMIC_TASKS or task == "button":
             check(task + ".gripper", session_grip, task)
         if role != "controller":
             check(task + ".assets", assets, task)

@@ -1,9 +1,9 @@
 {
   "button": {
-    "variant": "maniskill_button_front_jaw90_4096",
+    "variant": "maniskill_button_r8_fixed_closed_x_4505k6",
     "training_seed": 0,
-    "transitions": 4096000,
-    "checkpoint_sha256": "3f0619eec6f1537471fc75e85bad577500b6956822782f4cdde8768200837f40"
+    "transitions": 4505600,
+    "checkpoint_sha256": "ee72190c20ff084ac7e6913efd755cefa65a67c9c9c67504c9522dbbff3d63ae"
   },
   "hammer": {
     "variant": "maniskill_hammer_r6_3072",
@@ -24,9 +24,9 @@
     "checkpoint_sha256": "142ba4abb9299c633fedd7b4342d7f55e38ac5eb8cdd0ec7f57131fe931003ad"
   },
   "window_close": {
-    "variant": "maniskill_sequence_r1_r4",
+    "variant": "maniskill_window_close_push_v3_jaw90_4096",
     "training_seed": 0,
-    "transitions": 3072000,
-    "checkpoint_sha256": "fcbdc85f336a2e778c7ce4a2aa7c3431116240aca550ccef5743c51ab3a603c2"
+    "transitions": 4096000,
+    "checkpoint_sha256": "e33fb18422ca4b80228185e3212e1f893b554d286b24577ea2e4ea4009b55e39"
   }
 }

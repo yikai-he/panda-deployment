@@ -219,14 +219,14 @@ def test_home_peak_and_persistent_motion_block_submission(rig, monkeypatch):
 
 
 @pytest.mark.parametrize("angle", [0, math.pi/4, math.pi/2, math.pi/2 + .0051])
-def test_button_home_only_local_return(rig, angle):
+def test_window_close_home_only_local_return(rig, angle):
     # 0.2 mrad in 20 ms, within the Home angular speed limit.
     states = iter([frame(i, angle) for i in range(4)] +
                   [frame(i, math.pi/2 + .0049) for i in range(4, 8)])
 
     type(rig.robot).state = property(lambda _: next(states))
     def run():
-        home.run_home(rig.sdk, rig.robot, Limits.lab_task("button"), home.LAB_TASK_START,
+        home.run_home(rig.sdk, rig.robot, Limits.lab_task("window_close"), home.LAB_TASK_START,
                       lambda e, **kw: rig.events.append(e))
     if angle < math.pi/2:
         with pytest.raises(RuntimeError, match="within 5 degrees"):

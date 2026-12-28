@@ -1,7 +1,8 @@
 """Reference actions from ManiSkill Actor.get_eval_action on CPU, seed 0.
 
 Frames 0, 55 and 176 of demonstration 0 from lab-v3-four and
-CPU development scene 2 for Button Jaw90. Reach uses hardware closed-pad widths in both frames.
+CPU development scene 2 for Button R8 and Window Close Push V3.
+Fixed tasks use hardware closed-pad widths in both frames.
 """
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 from panda_deployment.action_adapter import ActionAdapter
 from panda_deployment.control_protocol import RobotMeasurement
 from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.lab_tasks import ROOT
+from panda_deployment.lab_tasks import ROOT, CLOSED_OFFSET
 from scripts import lab_task
 
 
@@ -35,8 +36,8 @@ def test_bundled_expert(task, tmp_path, monkeypatch, capsys):
     assert report["source"] == "native_sac" and report["execution_disabled"]
     policy = LabPolicy(task, checkpoint=path)
     # Synthetic pad geometry for exercising the controller without site data.
-    adapter = ActionAdapter.lab_reach() if task == "reach" else ActionAdapter.lab_task(
-        task, pad_offsets_by_width_m=[[0, 0, 0, -.08], [.085, 0, 0, -.06]])
+    adapter = (ActionAdapter.lab_task(task, tcp_offset_ee_m=CLOSED_OFFSET) if policy.closed
+               else ActionAdapter.lab_task(task, pad_offsets_by_width_m=[[0, 0, 0, -.08], [.085, 0, 0, -.06]]))
     for case in CASES[task]:
         obs = np.array(case["observation"], dtype=np.float32)
         action = policy.act(obs)
@@ -50,7 +51,7 @@ def test_bundled_expert(task, tmp_path, monkeypatch, capsys):
         np.testing.assert_allclose(candidate.delta_policy_world_m, action[:3] * .020, atol=1e-8)
         assert candidate.candidate_robotiq_rpr == round(255 * (float(action[3]) + 1) / 2)
         assert candidate.execution_disabled
-    if task == "reach":
+    if policy.closed:
         obs[3] = 0.01
         with pytest.raises(ValueError, match="Opening"):
             policy.act(obs)

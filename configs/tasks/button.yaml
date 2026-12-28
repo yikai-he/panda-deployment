@@ -1,6 +1,6 @@
 task: button
 artifact: experts/button/best.pt
-gripper_mode: policy_controlled
+gripper_mode: fixed_closed
 observation_targets: [button_cap]
 goal: button_pressed
 success: button_depth_reached

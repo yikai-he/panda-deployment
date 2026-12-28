@@ -3,7 +3,6 @@ from pathlib import Path
 import time
 
 from .franky_motion import POLL_S
-from .lab_tasks import LAB_POLICY_IDS
 from .franky_readonly import read_robotiq_registers
 
 ROBOTIQ_INPUT = "/Robotiq2FGripperRobotInput"
@@ -51,11 +50,6 @@ def gripper_width(sample, now, *, dynamic=False, policy=None):
     if _closed_gpo is not None and r["gPO"] >= _closed_gpo:
         if dynamic:
             if r["gPO"] in (_closed_gpo, _closed_gpo + 1):
-                return 0.0
-            # One count past the linear zero during Button closure. Clamp
-            # the estimated width only, never the raw feedback.
-            if (policy == LAB_POLICY_IDS["button"] and r["gPO"] == 230
-                    and r["gGTO"] == 1 and r["gOBJ"] == 0 and r["gPR"] > r["gPO"]):
                 return 0.0
             return None
         return 0.0 if _at_target(r, 255) else None

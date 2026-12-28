@@ -43,8 +43,19 @@ def verify(training, mock_policy=False, episode_output=None):
         episode_output.mkdir(parents=True, exist_ok=False)
     meshes = set()
     for task in TASKS:
-        cfg = task_config(task)
         settings = load_task(task)
+        # Training defaults can change independently of the bundled experts.
+        checkpoint = Path(settings["artifact"])
+        if checkpoint.is_file():
+            from panda_deployment.lab_tasks import check_training
+            contract = torch.load(checkpoint, map_location="cpu", weights_only=True)["contract"]
+            check_training(settings, contract)
+            cfg = contract["layout"]
+        elif task == "window_open":
+            # Offline-only legacy window layout in this checkout.
+            cfg = json.loads(raw)
+        else:
+            cfg = task_config(task)
         if (settings["training_goal"] != training_goal(task, cfg)
                 or settings["gripper_mode"] != cfg["gripper_mode"][task]):
             raise ValueError(task)

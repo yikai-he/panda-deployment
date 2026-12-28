@@ -93,7 +93,7 @@ def test_endpoint_preflight_never_commands_gripper(monkeypatch, task):
     monkeypatch.setattr("panda_deployment.gripper._closed_gpo", None)
     for feedback in (opened, closed, dict(opened, gGTO=0), dict(opened, gOBJ=2), {}):
         ros = driver(monkeypatch, [feedback])
-        if feedback == (closed if task == "reach" else opened):
+        if feedback == (closed if task in ("reach", "button") else opened):
             assert init.run(ros, NS, NS, False, task) == 0
         else:
             with pytest.raises(RuntimeError, match="No command sent"):
@@ -118,7 +118,7 @@ def prepared_site(monkeypatch):
 
 @pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_close", "button", "hammer"])
 def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
-    ros = driver(monkeypatch, [CLOSED if task == "reach" else OPEN] * 3)
+    ros = driver(monkeypatch, [CLOSED if task in ("reach", "button") else OPEN] * 3)
     assert init.prepare(ros, NS, NS, task) == 0
     ros.Publisher.assert_not_called()
 
@@ -126,9 +126,8 @@ def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
 @pytest.mark.parametrize("task,old,new,answer", [
     ("reach", OPEN, CLOSED, "close"),
     ("push_cuboid", CLOSED, OPEN, "open"),
-    ("button", ACTIVATED, OPEN, "open"),
-    ("button", NEAR, OPEN, "open"),
-    ("button", MID, OPEN, "open"),
+    ("window_close", ACTIVATED, OPEN, "open"),
+    ("button", OPEN, CLOSED, "close"),
 ])
 def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer):
     confirm = Mock(return_value=answer)
@@ -226,12 +225,12 @@ def test_button_near_open_blocks_unsafe_submission(monkeypatch, prepared_site, s
     ros.Publisher.return_value.publish.assert_not_called()
 
 
-def test_button_near_open_requires_final_zero_echo(monkeypatch, prepared_site):
+def test_button_near_open_refuses_motion(monkeypatch, prepared_site):
     monkeypatch.setattr("builtins.input", lambda _: "open")
     ros = driver(monkeypatch, [NEAR] * 7 + [OPEN, NEAR])
     with pytest.raises(RuntimeError, match="near_open"):
         init.prepare(ros, NS, NS, "button")
-    ros.Publisher.return_value.publish.assert_called_once()
+    ros.Publisher.return_value.publish.assert_not_called()
 
 @pytest.mark.parametrize("states,answer", [
     ([MID] * 3, ""),

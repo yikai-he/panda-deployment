@@ -1529,13 +1529,13 @@ def test_dynamic_opti_width_does_not_confirm_command(opti_endpoint, target, obj,
     assert gripper.gripper_width(sample, now + gripper.ROBOTIQ_MAX_AGE_NS + 1, dynamic=True) is None
 
 
-def test_button_transient_230_is_width_only(opti_endpoint):
+def test_button_transient_230_is_not_closed(opti_endpoint):
     from panda_deployment.lab_tasks import LAB_POLICY_IDS
     registers = dict(opti_endpoint, gPR=245, gPO=230, gOBJ=0, gCU=27)
     sample = gripper.gripper_feedback(SimpleNamespace(**registers))
     now = sample["host_observed_monotonic_ns"]
     button = LAB_POLICY_IDS["button"]
-    assert gripper.gripper_width(sample, now, dynamic=True, policy=button) == 0.
+    assert gripper.gripper_width(sample, now, dynamic=True, policy=button) is None
     assert gripper.gripper_width(sample, now, dynamic=True, policy=LAB_POLICY_IDS["hammer"]) is None
     assert gripper.gripper_width(sample, now, policy=button) is None
     assert not gripper.lab_closed(sample, now)

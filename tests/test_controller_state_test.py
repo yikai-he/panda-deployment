@@ -27,8 +27,8 @@ def test_controller_only_reads(yaw):
     assert out["controller_samples"] == 6 and out["controller_status"] == "disarmed"
     assert out["execution_disabled"] and not out["motion_authorized"]
     assert out["wrist_factor"] == .05
-    assert out["task_home"] == bool(yaw)
-    assert out["preview_j7_delta_deg"] == (None if yaw else -90.)
+    assert out["task_home"] == (not yaw)
+    assert out["preview_j7_delta_deg"] == (90. if yaw else None)
 
 
 @pytest.mark.parametrize("change", [
@@ -66,12 +66,14 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     )
     report = json.loads(result.stdout)
     assert report["controller_status"] == "disarmed"
-    assert report["execution_disabled"] and report["preview_j7_delta_deg"] == -90.
+    assert report["execution_disabled"] and report["preview_j7_delta_deg"] is None
 
 
-@pytest.mark.parametrize("deg,action,delta", [(90, "none", None), (87, "home", None), (30, "wrist", -60)])
-def test_startup_preview_matches_controller(deg, action, delta):
-    result = inspect_states("button", data(math.radians(deg)))
+@pytest.mark.parametrize("task,deg,action,delta", [
+    ("window_close", 90, "none", None), ("window_close", 87, "home", None), ("window_close", 30, "wrist", -60),
+    ("button", 0, "none", None), ("button", 3, "home", None), ("button", 30, "wrist", 30)])
+def test_startup_preview_matches_controller(task, deg, action, delta):
+    result = inspect_states(task, data(math.radians(deg)))
     assert result["home_action"] == action
     assert result["preview_j7_delta_deg"] == pytest.approx(delta)
     assert result["execution_disabled"] and not result["motion_authorized"]
@@ -108,7 +110,7 @@ def test_diagnostic_only_allows_gaps_in_offline_report(tmp_path, index, dt):
     assert report["execution_disabled"] and not report["motion_authorized"]
     assert not report["sampling_continuous"] and not report["controller_checked"]
     assert report["gaps_after_index_ms"] == [[index, dt]] and report["missing_ms"] == dt-1
-    assert report["last_poses"]["O_T_EE"]["orientation_error_deg"] == pytest.approx(90)
+    assert report["last_poses"]["O_T_EE"]["orientation_error_deg"] == pytest.approx(0)
     assert report["peak_abs_measured_dq7_rad_s"] == .019
     assert report["peak_abs_desired_dq7_rad_s"] == .008
     assert report["current_errors"] == ["cartesian_reflex"]

@@ -154,7 +154,7 @@ class Initialization:
         self.ready_stream = None
         self.after = -1
         if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
-            print("WINDOW: start FULLY CLOSED (left in the reference photo). Hold still.", flush=True)
+            print("WINDOW: start FULLY CLOSED (+X endpoint). Hold still.", flush=True)
         print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
 
     @property
@@ -262,7 +262,7 @@ class Initialization:
             self.samples.clear()
             overlay(self.output / "goal.png", frame, self.base_camera, {"goal": primary["position_base_m"]})
             if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "capture":
-                print("WINDOW: open fully (right in reference photo), clear the area, then press Enter.", flush=True)
+                print("WINDOW: open 80 mm along Base -X (not fully open), clear the area, then press Enter.", flush=True)
             print("Goal Base [m]:", primary["position_base_m"],
                   "\nRestore the initial scene, then press Enter or create", self.output / "initial.ready", flush=True)
             return False

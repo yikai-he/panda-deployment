@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .lab_tasks import CONTROL, LAB_POLICY_IDS, TASKS, CLOSED_OFFSET, DYNAMIC_TASKS
+from .lab_tasks import CONTROL, HOME_TASKS, LAB_POLICY_IDS, TASKS, CLOSED_OFFSET, DYNAMIC_TASKS
 from .perception.interfaces import TrackingStatus
 from .perception.task_observation import vector3
 
@@ -185,7 +185,7 @@ class DecisionClock:
             policy = decisions.preview
             if (not policy or policy.task not in TASKS or policy.source not in ("bc", "native_sac")
                     or decisions.reader is None
-                    or (policy.task == "reach" and decisions.reader.tcp_offset_ee_m != CLOSED_OFFSET)
+                    or (policy.task in ("reach", "button") and decisions.reader.tcp_offset_ee_m != CLOSED_OFFSET)
                     or (policy.task == "hammer" and decisions.episode.axis is None)
                     or (policy.task in DYNAMIC_TASKS and (
                         decisions.pads is None or decisions.reader.tcp_offset_ee_m is not None))
@@ -199,7 +199,7 @@ class DecisionClock:
         fixed = os.getenv("PANDA_FIXED_HORIZON", "0") if task_stream else "1"
         if fixed not in ("0", "1"):
             raise ValueError("PANDA_FIXED_HORIZON must be 0 or 1")
-        shorten = task_stream and fixed == "0" and policy.task in ("reach", *DYNAMIC_TASKS)
+        shorten = task_stream and fixed == "0" and policy.task in HOME_TASKS
         self.post_success_steps = 10 if shorten else None
         self.confirmed_step = None
         self.step_limit = CONTROL["horizon"]

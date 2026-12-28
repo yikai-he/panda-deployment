@@ -16,8 +16,8 @@ from panda_deployment.window_fixture import first_prediction, placement
 
 TASK = "window_close"
 KEY = "window_handle_marker"
-CLOSED = np.array([.670, .125, .180])
-OPEN = CLOSED - .205 * np.array([np.cos(np.deg2rad(24)), np.sin(np.deg2rad(24)), 0.])
+CLOSED = np.array([.605, -.167, .180])
+OPEN = CLOSED - np.array([.080, 0., 0.])
 
 
 def test_real_marker():
@@ -35,7 +35,7 @@ def test_bad_travel_or_height(shift):
 
 
 def test_endpoint_guard():
-    assert "workspace" in placement(OPEN + [.03,0,0], CLOSED + [.03,0,0], -.04)["message"]
+    assert "workspace" in placement(OPEN + [.10,0,0], CLOSED + [.10,0,0], -.04)["message"]
     assert "direction" in placement(CLOSED, OPEN, -.04)["message"]
 
 
@@ -77,10 +77,10 @@ def test_two_stages_and_orientation_flip(tmp_path, reverse, review):
     f, pose = sample(61, CLOSED if reverse else OPEN)
     data = json.loads((tmp_path / "setup.json").read_text())
     assert data["setup_valid"] == (not reverse)
-    assert data["placement"]["stroke_m"] == pytest.approx(.205)
+    assert data["placement"]["stroke_m"] == pytest.approx(.080)
     if not reverse:
         np.testing.assert_allclose(data["goal_base_m"], CLOSED)
-        assert data["placement"]["closing_yaw_deg"] == pytest.approx(24.)
+        assert data["placement"]["closing_yaw_deg"] == pytest.approx(0.)
     model = LabPolicy(TASK, mock=True)
     report = first_prediction(data, model)
     assert not report["requests_sent"] and report["prediction"]["execution_disabled"]
@@ -109,3 +109,18 @@ def test_review_with_bundled_expert(tmp_path, monkeypatch):
     assert len(report["observation"]) == 39
     assert len(report["prediction"]["masked_action"]) == 4
     assert np.isfinite(report["first_delta_along_close_mm"])
+
+
+@pytest.mark.parametrize("opening,valid", [(.064, False), (.065, True), (.095, True), (.096, False), (.205, False)])
+def test_close_initial_range(opening, valid):
+    result = placement(CLOSED - [opening, 0, 0], CLOSED, -.040)
+    assert (not result["issues"]) == valid
+
+
+def test_close_threshold_tracks_current_position():
+    from panda_deployment.lab_episode import Episode
+    episode = Episode(TASK, dict(goal_world_m=[0., 0., 0.]), np.eye(4))
+    obs = np.zeros(39, dtype=np.float32)
+    for remaining, inside in [(.026, False), (.025, True), (.030, False)]:
+        obs[5] = -remaining
+        assert episode.evaluate(obs)["geometry_reached"] == inside

@@ -26,7 +26,7 @@ class Episode:
     def __init__(self, task, data, world_camera, nail=None):
         self.task = task
         self.spec = load_task(task)["training_goal"]
-        self.radius = .008 if task.startswith("window_") else self.spec.get("radius_m")
+        self.radius = .008 if task == "window_open" else self.spec.get("success_opening_m", self.spec.get("radius_m"))
         self.push_delta = self.spec.get("delta_base_m")
         self.goal = None
         self.axis = None

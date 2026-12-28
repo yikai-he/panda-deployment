@@ -17,6 +17,6 @@ success_frames: 3  # Consecutive valid decisions. Use 1 for a momentary button e
 T_cad_task_object: {}
 # Live diagnostics with the existing ROS Reader. Use only one offset source.
 ipc_directory: null
-tcp_offset_ee_m: null
-# Live push_cuboid, button, window_close and hammer. Measured rows [width, dx, dy, dz] in EE, metres, increasing width.
+tcp_offset_ee_m: null  # Button uses the fixed CLOSED_OFFSET from the built-in episode.
+# Live push_cuboid, window_open, window_close and hammer. Measured rows [width, dx, dy, dz] in EE, metres, increasing width.
 pad_offsets_by_width_m: null

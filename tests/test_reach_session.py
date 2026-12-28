@@ -77,7 +77,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
     monkeypatch.setattr(session, "graph", lambda ros: ([], [], []))
     snap = dict(session_id="reader", controller_state=state())
     snap["controller_state"].update(start_policy=session.LAB_POLICY_IDS[task], timestamp_ns=123)
-    if task != "reach":
+    if task in DYNAMIC_TASKS:
         snap["controller_state"]["measurement"]["gripper_width_m"] = .08
     armed = dict(session_id="reader", controller_state=dict(snap["controller_state"], controller_status="armed"))
     if changed:
@@ -199,11 +199,11 @@ def test_missing_or_excessive_gripper_settings(monkeypatch):
     from panda_deployment import lab_tasks
     monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", {})
     with pytest.raises(ValueError):
-        session.run(Mock(), str, "button")
+        session.run(Mock(), str, "window_close")
     configure_grip(monkeypatch)
     lab_tasks.DYNAMIC_TOOL["robotiq_force"] = 11
     with pytest.raises(ValueError):
-        session.run(Mock(), str, "button")
+        session.run(Mock(), str, "window_close")
 
 
 @pytest.mark.parametrize("case", [
@@ -233,7 +233,7 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
         t = tick[0]
         s = state()
         s.update(start_policy=session.LAB_POLICY_IDS["button"], timestamp_ns=session.time.time_ns())
-        s["measurement"]["gripper_width_m"] = .08
+        s["measurement"]["gripper_width_m"] = 0.
         if t >= 2:
             if case == "controller_changed":
                 s["session_id"] = "other"
@@ -274,7 +274,7 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
         session.button_once(ros, str, preview=case == "preview")
         assert tick[0] == 3
         if case == "start":
-            channel.send.assert_called_once_with(b"180000000 200 20 5")
+            channel.send.assert_called_once_with(b"180000000 200 255 5")
             return
         socket.assert_not_called()
     else:
@@ -298,3 +298,18 @@ def test_button_wait_cli_is_explicit_and_button_only(tmp_path):
     assert subprocess.check_output(cmd + flags).strip() == b"run_when_ready button"
     for args in (cmd + ["--when-ready"], cmd + flags + flags, [scripts / "lab", "reach", "run"] + flags):
         assert subprocess.run(args).returncode != 0
+
+
+@pytest.mark.parametrize("task,width,legacy", [
+    ("button", 0., "panda-button-lab-v3-sim-jaw90"),
+    ("window_close", .08, "panda-window-close-lab-v3-sim"),
+])
+def test_new_expert_requires_correct_controller_and_endpoint(task, width, legacy):
+    s = state()
+    s["measurement"]["gripper_width_m"] = width
+    s["start_policy"] = legacy
+    assert not session.idle(s, task)
+    s["start_policy"] = session.LAB_POLICY_IDS[task]
+    assert session.idle(s, task)
+    s["measurement"]["gripper_width_m"] = .08 - width
+    assert not session.idle(s, task)

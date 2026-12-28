@@ -10,11 +10,11 @@
 | --- | --- | --- | --- |
 | `reach` | 闭合 | 固定闭合 | 40 mm 方块 |
 | `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
-| `button` | 张开 | 策略控制 | 按钮释放，开合轴沿 Base Y，EE 相对 MA Home 绕 Base Z 转 +90° |
-| `window_close` | 张开 | 策略控制 | [先关后开采集两端](WINDOW_CLOSE_CN.md) |
+| `button` | 闭合 | 固定闭合 | 按钮释放，开合轴沿 Base X，MA Home 0° |
+| `window_close` | 张开 | 策略控制 | [先采集关闭端，再打开 80 mm](WINDOW_CLOSE_CN.md)，EE +90° |
 | `hammer` | 张开 | 策略控制 | 钉盘自动采零、专用 −45° Home 和往返路线 |
 
-**首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
+**首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。三个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
 
 **启动前**　此前发生过非预期多关节运动。确认使用经实验室复核的修补版 Franky 及相同的工具、负载、碰撞设置和现场停止方案。项目只接受通过指纹校验的 `.runtime/franky-091-review1`。不回退到系统安装。以下以 Button 为例，先在 Opti 检查环境和状态。
 
@@ -30,11 +30,9 @@
 
 统一入口 `./scripts/lab TASK controller --reviewed-home --confirm-fci-and-collision-settings` 依次检查内置参数、修补版 SDK、夹爪端点和任务 Home。只有准备成功才启动 ROS 控制器。单独只读查看用 `./scripts/lab TASK gripper`。
 
-- Reach 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Button、Window 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
+- Reach 和 Button 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Window Close 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
 - 连续三帧已到位时直接继续，不发指令。处于另一端点或刚激活张开但缺少指令回显时，核对空载、净空、独占控制和所示参数，按提示输入 `open` 或 `close`。若从复位状态开始，同一次确认还包含激活的全行程开合。确认后重新读取反馈，到位后才启动控制器。
-- Button 上轮可能结束在 `near_open`（如 gPR=2、gPO=3）。只读检查仍会失败。仅当 gPR 为 1–3、gPO≤3、gCU=0 且反馈稳定、无运动、接触或故障时，Button 启动准备允许现场确认 `open`，重新请求 rPR=0。必须收到 gPR=0 并确认张开才可继续。
-- Button 若在上一轮停止后留在中间位置（如 gGTO=0、gPR=174、gPO=154），只读检查仍会报告 `active_not_open`。确认旧控制器已退出、机械臂和夹爪均已停稳、夹爪空载且开合路径无障碍后，使用原有 controller 入口。仅对已激活、无故障、gGTO=gOBJ=gCU=0 且位置在两端容差之外的反馈提供 `intermediate` 提示。gGTO=0 时不能靠 gOBJ 判断是否夹持物体。现场无法确认空载时取消操作。
-- 输入 `open` 前后各检查至少三帧，发令前再次核对位置和目标回显。确认后会实际张开夹爪，只有 gPR=0 且通过完整张开检查才进入 Home。这个流程不清除控制器故障，也不自动重试。
+- 确认前后各检查至少三帧，发令前再次核对位置和目标回显。Button 必须确认闭合，`near_open` 和中间位置均不能进入 Home。
 - 反馈过期、接触、正在运动、未知中间位置、其他发布者占用或取消确认都会中止启动。不要自动释放可能夹持的物体。每轮 run 再检查起始端点。若需重新准备，先确认停稳并退出旧控制器，再运行 controller 命令。
 
 每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
@@ -43,7 +41,7 @@
 
 保留上述手动流程。单轮预授权把本轮授权提前到启动 4090 策略之前，首次符合条件的 READY 会直接触发实机运动。手动确认夹爪、Home 和转腕的流程不变。READY 不能检查人员、工装或线缆。此前发生过受控停车失败，在查明原因、完成现场停车复核及自动启动验收前只使用预演。预演本身不发送运动授权，启动控制器时的初始化仍可能运动。
 
-1. 两端同步版本，退出旧策略。Opti 完成原有控制器初始化，确认当前 Button 控制器处于 disarmed/Idle，夹爪已张开。
+1. 两端同步版本，退出旧策略。Opti 完成原有控制器初始化，确认当前 Button 控制器处于 disarmed/Idle，夹爪已确认闭合。
 2. Opti 第二终端运行 `./scripts/lab button run --preview-ready`，等待显示 `Waiting up to 60 s`。
 3. 在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab button policy`。预演通过后 Opti 打印 `No authorization sent` 并退出。检查 4090 的 setup.png 和摆放提示，再用 Ctrl+C 退出该策略。预演不会转为实机授权。
 4. 通过现场复核后，若选择自动模式，重新从第 1 步开始，第 2 步换成 `./scripts/lab button run --reviewed-home --when-ready`。仅在 Opti 前台终端执行。运行此命令即授权下一次有效 READY 自动启动一轮，最多 200 步。保持现场监护，不要另开手动 run。授权发送后等待进程退出，控制器继续运行。
@@ -52,7 +50,7 @@
 
 ## 控制器启动时的任务 Home
 
-所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Button +90°、Hammer −45°、Reach / Push Cuboid / Window 0°，以当前部署任务定义为准。Window 沿用默认姿态，尚未根据新训练模型重新标定。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
+所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Window Close +90°、Hammer −45°、Reach / Push Cuboid / Button 0°。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
 
 - 实测及指令均在目标 3 mm 和 0.005 rad 内时跳过运动。任务接纳时仍会复查。
 - 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立直线执行入口已移除。
@@ -61,9 +59,9 @@
 
 ### Button 固定转腕与独立回零
 
-初始化目标为 +90°，独立回零目标为 0°，均相对于 MA Home 的 Base Z。回零不会把 J7 的关节角设为 0。两个方向共用 `src/panda_deployment/cartesian_home.py` 中的 `BUTTON_START`。升级前移除旧转腕试验变量，旧的低速试验命令也将使用固定配置。
+Button 控制器初始化要求闭爪，独立回零维持原有空载张开检查。两者的目标均为 0°，均相对于 MA Home 的 Base Z。回零不会把 J7 的关节角设为 0。两种入口共用 `src/panda_deployment/cartesian_home.py` 中的 `BUTTON_START`。升级前移除旧转腕试验变量，旧的低速试验命令也将使用固定配置。
 
-| 转腕参数 | Button 双向 | 其他实机任务 |
+| 转腕参数 | Button | 其他实机任务 |
 |---|---:|---:|
 | 速度、加速度、加加速度因子 | 0.05 | 0.003 |
 | J7 实测速度上限 (rad/s) | 2 | 0.0165 |
@@ -78,7 +76,7 @@ J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度上限 0
 ./scripts/panda_wrist_zero --reviewed-home --confirm-fci-and-collision-settings
 ```
 
-核对 J7 方向、行程、线缆和工装净空。从 +90° 回零时 J7 预计约 +90°。无需复位时输出 `already_home`。运动完成后输出 `completed` 并退出。该脚本不发送夹爪指令，不做 XYZ 直线回位，不启动控制器或策略。回零后 `./scripts/lab button controller --state-only` 对照 +90° 目标，应看到 `task_home=false` 和 `home_action=wrist`。下一次启动 Button 时再按上文流程复核反向转腕。
+核对 J7 方向、行程、线缆和工装净空。从 +90° 回零时 J7 预计约 +90°。无需复位时输出 `already_home`。运动完成后输出 `completed` 并退出。该脚本不发送夹爪指令，不做 XYZ 直线回位，不启动控制器或策略。回零后核对 0° 目标。只有位置、姿态和静止状态均符合要求，才能进入后续流程。Window Close 使用其他任务的转腕参数。
 
 ### 转腕日志
 
@@ -90,13 +88,13 @@ J1–J6 目标位置固定，位置偏移限制 0.005 rad，期望速度上限 0
 
 ## Button 摆放与启动检查
 
-Button Jaw90 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm 按钮帽。释放时帽中心高 220 mm，顶面高 230 mm。按压目标由初始帽中心沿 Base Z 下移 15 mm 得到。旧版 R7 摆放图仅适用于旧模型。
+Button R8 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm 按钮帽。释放时帽中心高 220 mm，顶面高 230 mm。按压目标由初始帽中心沿 Base Z 下移 15 mm 得到。旧版 R7 摆放图仅适用于旧模型。
 
-本版采用 4,096,000 步最终权重，未做多权重选优。CPU 仿真开发集触发 50/50，独立测试集触发 98/100。独立测试中 50 回合过压，2 回合满足轻柔成功指标，最大压深约 30 mm。以上为 200 步仿真统计，实机接触表现尚未验证。
+本版采用 4,505,600 步权重。CPU 测试 100/100 局触发，其中 93 局在触发后达到 25 mm 过压阈值。平均峰值约 28.64 mm。成功判定不保证松开按钮，软件不提供按压深度保护。首次接触前须单独评估行程和受力。
 
-**两台主机必须同时更新并重启相应进程。** Button 的策略标识增加 `-jaw90`，旧版与新版不能混用。部署采用实机 MA Home 时两指连线沿 Base X 的现场描述，选取绕 Base Z 正转 90° 的解。仿真初始安装有 45° 偏角，权重内 EE 的 +45° 仅用于校验仿真模型。两者的开合轴均沿 Base Y。TCP 偏移仍由开度决定，沿 EE 的 Z 轴，动作坐标转换不变。
+**两机同步更新并重启。** Button 策略标识以 `-r8-closed-x` 结尾，关窗以 `-push-v3-jaw90` 结尾。旧控制器不能混用。Button 使用 MA Home，开合轴沿 Base +X。仿真 EE 的 −45° 用于补偿模型安装角，实机不额外旋转。先确认闭爪反馈，两个观测帧使用实测闭合端对应的零开度，第四维固定 +1。Home 指垫中心标称高度 74.868 mm。
 
-在 Opti 用 `./scripts/panda_reset --cartesian-home --task button` 离线核对目标，EE XYZ 为 (435, −38, 149) mm，XYZW 为 (0, 0, 0.707107, 0.707107)。该命令仅预览。启动时的专用转腕流程见上文。不得从仿真成绩推断实机接触安全性。
+在 Opti 用 `./scripts/panda_reset --cartesian-home --task button --dry-run` 离线核对目标，EE XYZ 为 (435, −38, 149) mm，XYZW 为 (0, 0, 0, 1)。
 
 按钮释放后，将按钮帽中心放在 Base X 610 mm、Y −38 mm 附近，边缘与基座坐标轴对齐。训练范围为 X 590 至 630 mm、Y −158 至 82 mm、偏航 ±8°。稳定采样后，终端和 setup.json 的 placement 给出实际位置、校正后的偏航角、回到训练中心的有符号偏移量及目标在 TCP 范围内的各轴余量。
 
@@ -114,13 +112,13 @@ Button Jaw90 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm �
 ./scripts/panda_controller --task hammer --action 0.5 0 -0.5 -1
 ```
 
-预览显示 `execution_disabled: true`。最后两条命令的 Base 请求增量都是 [0, −10, −10] mm。Button 和 Hammer 均保留第四维 −1。预览只转换动作，未进行 IK、轨迹、接触、制动距离或净空验证。
+预览显示 `execution_disabled: true`。最后两条命令的 Base 请求增量都是 [0, −10, −10] mm。Button 第四维强制为 +1，Hammer 保留 −1。预览只转换动作，未进行 IK、轨迹、接触、制动距离或净空验证。
 
 <a id="七任务固定时域评估"></a>
 
 ## 实机步数上限与固定时域评估
 
-七个 Lab-v3 任务的频率为 8 Hz，最多接纳 200 步。Reach、Push Cuboid、Button、Window Close 和 Hammer 实机默认在首次连续达标后最多再接纳 10 步。成功确认使用 success_frames，默认连续 3 个有效决策帧。初始观测和等待启动的帧不计入。以首次确认时的控制器步数为准，例如第 51 步确认，上限为 61，第 196 步确认则仍为 200。后续离开目标、重复达标或暂停恢复均不延长。人工停止、故障及其他保护可以更早结束回合。
+七个 Lab-v3 任务的频率为 8 Hz，最多接纳 200 步。Reach、Push Cuboid、Button、Window Close 和 Hammer 实机默认在首次连续达标后最多再接纳 10 步。成功确认使用 success_frames，Button 使用 1 个有效帧，其他任务默认连续 3 个有效决策帧。初始观测和等待启动的帧不计入。以首次确认时的控制器步数为准，例如第 51 步确认，上限为 61，第 196 步确认则仍为 200。后续离开目标、重复达标或暂停恢复均不延长。人工停止、故障及其他保护可以更早结束回合。
 
 需要固定 200 步对比时，在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`，例如 `PANDA_FIXED_HORIZON=1 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy`。两种模式应分开统计。旧任务 push_cube 和 window_open、离线回放及 Mock 保持原有时域。
 
@@ -247,9 +245,9 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 | [reach](../configs/tasks/reach.yaml) | Cube | 初始方块上方，半径 50 mm | 固定闭合 |
 | [push_cube](../configs/tasks/push_cube.yaml) | Push Cube | Base +Y 110 mm，半径 35 mm | 固定闭合 |
 | [push_cuboid](../configs/tasks/push_cuboid.yaml) | 长方体 | Base +X 200 mm，半径 60 mm | 策略控制 |
-| [button](../configs/tasks/button.yaml) | 按钮帽 | 激活深度 15 mm | 策略控制 |
+| [button](../configs/tasks/button.yaml) | 按钮帽 | 激活深度 15 mm | 固定闭合 |
 | [window_open](../configs/tasks/window_open.yaml) | 把手标记 | 滑轨坐标从 0 到 220 mm | 固定闭合 |
-| [window_close](../configs/tasks/window_close.yaml) | 把手中心 | 实测开端到关闭端（训练行程 220 mm） | 策略控制 |
+| [window_close](../configs/tasks/window_close.yaml) | 把手中心 | 初始开度 80 mm，距关闭端 ≤25 mm（总行程 205 mm） | 策略控制 |
 | [hammer](../configs/tasks/hammer.yaml) | 锤体、钉盘 | 钉子目标行程 34 mm | 策略控制 |
 
 表中参数来自训练环境，不能直接用作机械臂位移指令。各 YAML 的 `success` 记录训练判据类别。七任务的可观测状态判定见[回合管理](LAB_PERCEPTION_CN.md#回合管理与实测反馈)。
@@ -288,22 +286,22 @@ Reach 实机使用[五任务启动入口](#五个-expert-共用的启动入口)�
 
 ## Hammer 动态夹爪
 
-本节的动态夹爪要求适用于 **push_cuboid、button、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 和 Window Close 保持 MA Home 的 EE 姿态。Button 使用上文的专用 Home。Hammer 启动时自动采集钉盘零位，仍需下述手腕对齐。
+本节的动态夹爪要求适用于 **push_cuboid、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 保持 MA Home 的 EE 姿态。Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，仍需下述手腕对齐。
 
 **Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器启动时按上文流程准备转腕。未指定任务时 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
 
-**旧配置迁移** 两台机器同步更新。四项任务的协议标识增加 `-sim` 后缀，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
+**旧配置迁移** 两台机器同步更新。三项动态任务的协议标识包含 `-sim`，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 
-四项任务与其他物体任务共用 8 Hz 决策、单回合授权、任务发送端、超时保护和受控停机。第四维由策略控制，映射到 Robotiq 目标字节 0 至 255。统一控制器入口会按需提示准备夹爪。策略结束时不会自动释放。硬件接触和碰撞联锁仍然有效。
+三项任务与其他物体任务共用 8 Hz 决策、单回合授权、任务发送端、超时保护和受控停机。第四维由策略控制，映射到 Robotiq 目标字节 0 至 255。统一控制器入口会按需提示准备夹爪。策略结束时不会自动释放。硬件接触和碰撞联锁仍然有效。
 
 ### 动态夹爪指令确认
 
-启用 Opti 的 `opti-2f85-228` 配置后，四个动态任务按位置反馈估算指垫间距。有效、新鲜的 gPO 为 228 或 229 时动态 TCP 估算采用 0 m。229 是线性开度模型的零点，未单独标定为闭合端点。控制器事件 robotiq_opening 和摘要 last_opening_event 记录 229、230 及不可用开度的寄存器、采样时间和开度估计。仅 Button 在 gPO=230、gGTO=1、gOBJ=0 且 gPR>230 的闭合运动中，将动态 TCP 估计值截到 0 m，保留原始寄存器。230 未标定为闭合端点，需现场核验这一估计。其他 gPO≥230 的反馈、过期反馈或驱动报错时开度仍不可用。零开度不会代替回显、接触、暂停恢复或末步到位确认。Reach 仍按固定闭爪条件检查。
+启用 Opti 的 `opti-2f85-228` 配置后，三个动态任务按位置反馈估算指垫间距。有效、新鲜的 gPO 为 228 或 229 时动态 TCP 估算采用 0 m。229 是线性开度模型的零点，未单独标定为闭合端点。控制器事件 robotiq_opening 和摘要 last_opening_event 记录 229、230 及不可用开度的寄存器、采样时间和开度估计。Button 必须确认闭合端点，动态开度估算不适用。零开度不会代替回显、接触、暂停恢复或末步到位确认。Reach 仍按固定闭爪条件检查。
 
 每个新 rPR 只发送一次。控制器逐次轮询，要求发送后的新反馈满足 gGTO=1 且 gPR 等于请求值。gPO 是实际位置，夹爪收到目标时可能仍在运动。末步到位及接触判定单独执行。
 
-- 四个动态任务按 8 Hz 请求动作。非末步在等待夹爪回显时仍可接纳新鲜 XYZ，使用最新实测位姿和开度计算目标。控制器要求动作引用的机器人样本年龄不超过 200 ms。夹爪每次只允许一条未确认指令。回显等待期间或延迟回显后引用旧状态时，跳过本次夹爪分量，不缓存补发。机械臂可能在夹爪尚未到位时运动。
-- 末步须等待上一条回显，延迟回显后还要等引用新状态的决策。最后一个动作被接纳后，机械臂在一个动作周期结束时按原计划受控停车。即使夹爪尚未回显，也不延迟机械臂制动。确认停稳后保持机械臂静止监督，单独等待夹爪到位或有效闭合接触。Button 的到位反馈须在末步接纳后 1.5 s 内取得，其他动态任务仍为 500 ms，制动时间计入该预算。原指令回显时限单独从发送时刻计算。故障、人工停止、张开接触、断连、反馈失效和超时仍按保护流程结束。
+- 三个动态任务按 8 Hz 请求动作。非末步在等待夹爪回显时仍可接纳新鲜 XYZ，使用最新实测位姿和开度计算目标。控制器要求动作引用的机器人样本年龄不超过 200 ms。夹爪每次只允许一条未确认指令。回显等待期间或延迟回显后引用旧状态时，跳过本次夹爪分量，不缓存补发。机械臂可能在夹爪尚未到位时运动。
+- 末步须等待上一条回显，延迟回显后还要等引用新状态的决策。最后一个动作被接纳后，机械臂在一个动作周期结束时按原计划受控停车。即使夹爪尚未回显，也不延迟机械臂制动。确认停稳后保持机械臂静止监督，单独等待夹爪到位或有效闭合接触。动态任务的到位反馈须在末步接纳后 500 ms 内取得，制动时间计入该预算。原指令回显时限单独从发送时刻计算。故障、人工停止、张开接触、断连、反馈失效和超时仍按保护流程结束。
 - 控制器事件 robotiq_final 记录末步指令、寄存器反馈、发送与采样时刻、经过时间及异常。控制器摘要 final_gripper 保留最后一次检查。仅 gPO 等于目标且 gOBJ 仍为 0 时不能判定到位。
 - 4090 遇到跟踪帧时间晚于最近机器人状态时，最多等 25 ms 补齐右端样本。仍要求同一段有效历史、原有的采样间隔和新鲜度，无法插值则跳过。可查看 `episode.json` 中的 `timing_ms.alignment_wait` 与 `scheduler.unaligned`。
 - 每个目标的指令回显上限为 500 ms。反馈失效、断连、故障、人工停止和原运动监督继续生效。机器人采样间隔上限仍为 100 ms，夹爪反馈最大年龄为 300 ms。发送端 500 ms 动作看门狗独立运行，等待回显不会重置它。迟到的回显不解除已锁定的故障。
@@ -335,7 +333,7 @@ PANDA_PUSH_DISTANCE_MM=200 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
 
 ### 动态任务的目标余量与复盘
 
-四项任务共用 `DYNAMIC_TCP_TARGET_MARGIN_M`。以竖直姿态为例，EE 的 Z 硬下界约为 97.37 mm，常规目标下界约为 101.37 mm。硬件 TCP 下限仍为 23 mm，所有开度节点均须通过实测、指令和目标检查。
+三项任务共用 `DYNAMIC_TCP_TARGET_MARGIN_M`。以竖直姿态为例，EE 的 Z 硬下界约为 97.37 mm，常规目标下界约为 101.37 mm。硬件 TCP 下限仍为 23 mm，所有开度节点均须通过实测、指令和目标检查。
 
 动态目标按 Base 各轴独立裁剪。若上一条已接纳的目标在 4 mm 余量区内侧，实测位置进入余量区后，目标仍限在内侧。例如竖直姿态下，上一目标高度 101.37 mm、实测高度 99 mm 时，向前且向下的请求保留前进分量，目标高度仍为 101.37 mm。若回合第一条指令的实测位置已经处于余量区，该轴先保持实测位置，之后只允许保持或增加目标净余量，直至回到内侧。丢弃的预览不改变限制，重置时清空上一目标。实测或保持姿态下的当前点越过硬边界时，控制器仍拒绝请求。
 

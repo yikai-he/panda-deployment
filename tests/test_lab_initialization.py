@@ -1,6 +1,6 @@
 """Pre-authorization checks with synthetic camera and controller timestamps."""
 import json
-from panda_deployment.lab_tasks import DYNAMIC_TASKS
+from panda_deployment.lab_tasks import DYNAMIC_TASKS, CLOSED_OFFSET
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -43,6 +43,8 @@ class Scene:
         nail = None
         if task == "reach":
             del config["tcp_offset_ee_m"]
+        if task == "button":
+            config["tcp_offset_ee_m"] = CLOSED_OFFSET
         if task == "hammer":
             nail = SimpleNamespace(camera="camera", zero=T(1))
         if task in DYNAMIC_TASKS:
@@ -314,7 +316,7 @@ def test_success_budget(tmp_path, monkeypatch, fixed, confirmed, limit):
     assert report["evaluation_complete"] and report["episode_success"] and not report["final_success"]
 
 
-@pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
+@pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
 def test_live_success_cap_ignores_pre_action_frames(tmp_path, monkeypatch, task):
     monkeypatch.delenv("PANDA_FIXED_HORIZON", raising=False)
     s = Scene(tmp_path, task)

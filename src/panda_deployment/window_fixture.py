@@ -18,17 +18,19 @@ def placement(opened, closed, offset_z):
     low, high = np.array(DYNAMIC_TCP_BOUNDS)
     margins = np.minimum(np.minimum(opened, closed) - low, high - np.maximum(opened, closed))
     issues = []
-    # Fixture plausibility checks, separate from the 8 mm success criterion.
-    if abs(stroke - .205) > .015 + 1e-8:
-        issues.append("Expected full travel 205 +/-15 mm")
+    # Fixture plausibility checks, separate from the 25 mm success criterion.
+    if abs(stroke - .080) > .015 + 1e-8:
+        issues.append("Expected initial opening 80 +/-15 mm")
     if abs(delta[2]) > .008 + 1e-8 or np.max(abs(markers[:, 2] - .220)) > .015 + 1e-8:
         issues.append("Check red marker height (220 +/-15 mm, endpoint difference <=8 mm)")
-    if abs(yaw - 24.) > 5. + 1e-8:
-        issues.append("Closing direction outside training range +19..+29 deg from Base +X")
+    if abs(yaw) > 5. + 1e-8:
+        issues.append("Expected closing direction along Base +X (+/-5 deg)")
+    if abs(closed[0] - .605) > .027 or abs(closed[1] + .167) > .014:
+        issues.append("Check closed handle near Base (605, -167) mm")
     if np.min(margins) < DYNAMIC_TCP_TARGET_MARGIN_M - 1e-8:
         issues.append("Handle endpoint outside buffered TCP workspace")
     message = (f"Window close: travel {stroke*1000:.1f} mm, Base yaw {yaw:+.1f} deg, "
-               f"handle Z {opened[2]*1000:.1f} mm (training 150 mm). "
+               f"handle Z {opened[2]*1000:.1f} mm (training 180 mm). "
                + (" | ".join(issues) if issues else "Endpoint checks passed."))
     return dict(message=message, issues=issues, stroke_m=stroke, closing_yaw_deg=yaw,
                 opening_axis_base=(-direction).tolist(), closing_axis_base=direction.tolist(),

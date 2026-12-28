@@ -18,7 +18,7 @@ from helpers.perception import frame, poses, state, CAL, GOAL, session
 from scripts import lab_perception as cli
 
 SID = "a"*32
-OFFSET = [0,0,-.074]
+OFFSET = [0,0,.07486837 - .149]
 TABLE = [[0,0,0,-.08], [.04,0,0,-.07], [.08,0,0,-.06]]
 
 
@@ -86,7 +86,7 @@ def test_decision_to_task_transport(task, source, tmp_path, monkeypatch, fixed):
     reached = tick(4, "moving", 1)
     assert reached["episode"]["episode_success"] and reached["policy"]["action_valid"]
     assert reached["policy_ms"] >= 0
-    cap = 11 if dynamic and not fixed else None
+    cap = 11 if (dynamic or task == "button") and not fixed else None
     limit = cap or 200
     assert reached["policy"].get("stop_step") == cap
     assert "policy" in tick(5, "moving", limit - 1)

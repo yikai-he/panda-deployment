@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import os
-from threading import Condition, Event, Lock
+from threading import Condition, Event
 import time
 
 import numpy as np
@@ -137,7 +137,7 @@ class Latest:
     """Keep discontinuities even when a failed pose is overwritten between ticks."""
     def __init__(self, targets):
         self.targets = set(targets)
-        self.lock = Lock()
+        self.lock = Condition()
         self.packet = None
         self.count = self.tracked = self.generation = 0
 
@@ -159,6 +159,18 @@ class Latest:
                 self.tracked = 0
                 self.generation += 1
             self.packet = Packet(frame, poses, self.generation, self.tracked, elapsed_ms)
+            self.lock.notify_all()
+
+    def wait_tick(self, previous, due, stop, *, waiting_for_arm):
+        timeout = max(0, due - time.monotonic_ns()) / 1e9
+        if not waiting_for_arm:
+            stop.wait(timeout)
+            return due
+        # While disarmed refresh READY on perception arrivals. Keep the deadline
+        # for stalls and anchor the first action's next tick to its actual start.
+        with self.lock:
+            self.lock.wait_for(lambda: self.packet is not previous, timeout=timeout)
+        return time.monotonic_ns()
 
     def read(self):
         with self.lock:
@@ -416,8 +428,10 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
             longest = 0
             last_decision = first_decision = None
             paused = False
+            packet = None
             while True:
-                stop.wait(max(0, due - time.monotonic_ns()) / 1e9)
+                waiting = task_stream and setup.phase == "ready" and clock.session is None
+                due = latest.wait_tick(packet, due, stop, waiting_for_arm=waiting)
                 if reader.done():
                     reader.result()
                 done = worker.done()

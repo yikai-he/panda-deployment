@@ -317,14 +317,25 @@ def policy(ros, string, task="reach", *, review=False):
             nonlocal once
             # Drain idle records continuously. Never replay a backlog after a long wait.
             last_ready = None
+            ready = None
+
+            def cancel_once(reason):
+                nonlocal once
+                if once is not None:
+                    once.unregister()
+                    once = None
+                    print(f"{label} automatic start cancelled ({reason}).", flush=True)
 
             def observe(row):
                 nonlocal last_ready
-                last_ready = row.get("acquisition_monotonic_ns") if row.get("scheduler") == "setup_ready" else None
+                scheduler = row.get("scheduler")
+                last_ready = row.get("acquisition_monotonic_ns") if scheduler == "setup_ready" else None
+                # A later valid row in the same read must not hide a loss.
+                if ready is not None and last_ready is None and not row.get("policy"):
+                    cancel_once(scheduler)
 
             rows = reader.live_policy_rows(log, latest=True, on_record=observe)
             next(rows)
-            ready = None
             try:
                 while not ros.is_shutdown():
                     if model.poll() is not None or any(e.get_num_connections() != 1 for e in endpoints):
@@ -347,11 +358,10 @@ def policy(ros, string, task="reach", *, review=False):
                                 or snap["controller_state"]["session_id"] != session):
                             raise RuntimeError("Unexpected decision before start")
                         return snap, chain([decision], rows)
-                    if last_ready is None or not 0 <= time.monotonic_ns() - last_ready <= 200_000_000:
+                    age = time.monotonic_ns() - last_ready if last_ready is not None else None
+                    if age is None or not 0 <= age <= 200_000_000:
                         if ready is not None:
-                            if once is not None:
-                                once.unregister()
-                                once = None
+                            cancel_once("no READY" if age is None else f"frame age {age / 1e6:.1f} ms")
                             ready.unregister()
                             ready = None
                             print(f"{label} paused. Waiting for fresh aligned tracking.", flush=True)

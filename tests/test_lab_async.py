@@ -173,3 +173,32 @@ def test_alignment_timeout_never_reuses_old_state_or_crosses_session():
     assert not h.wait_for_bracket(20, 35)
     with pytest.raises(ValueError):
         h.aligned(20, 35)
+
+def test_ready_refresh_precedes_action_tick_and_keeps_action_period(monkeypatch):
+    from unittest.mock import Mock
+    from panda_deployment.lab_async import MAX_AGE, PERIOD
+
+    latest = Latest(["hammer_body", "nail_disk"])
+    latest.publish(replace(frame(1), acquisition_monotonic_ns=0), poses("hammer", 1), 38.)
+    first = latest.read()
+    # An 83 ms old sample expires before the next 125 ms action tick.
+    due = 83_000_000 + PERIOD
+    assert due > MAX_AGE
+    now = [83_000_000]
+    monkeypatch.setattr(time, "monotonic_ns", lambda: now[0])
+    stop = Mock()
+
+    def arrive(predicate, timeout):
+        assert not predicate() and timeout == .125
+        now[0] += 40_000_000
+        latest.publish(replace(frame(2), acquisition_monotonic_ns=80_000_000), poses("hammer", 2), 43.)
+        assert predicate()
+
+    monkeypatch.setattr(latest.lock, "wait_for", arrive)
+    refreshed = latest.wait_tick(first, due, stop, waiting_for_arm=True)
+    assert refreshed == 123_000_000
+    assert refreshed - latest.read().frame.acquisition_monotonic_ns == 43_000_000
+    stop.wait.assert_not_called()
+    # After arming, new perception frames must not advance policy execution.
+    assert latest.wait_tick(first, refreshed + PERIOD, stop, waiting_for_arm=False) == refreshed + PERIOD
+    stop.wait.assert_called_once_with(.125)

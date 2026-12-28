@@ -67,7 +67,8 @@ def test_refuse_start(reason):
 
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("task", HOME_TASKS)
-def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
+@pytest.mark.parametrize("gap", ["lost", "burst", "expired"])
+def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, gap):
     configure_grip(monkeypatch)
     monkeypatch.setattr(session, "ROOT", tmp_path)
     monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
@@ -97,7 +98,14 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
             return armed
         now[0] += 200
         with next(tmp_path.glob("outputs/*/frames.jsonl")).open("a") as out:
-            print(json.dumps(dict(scheduler=event, acquisition_monotonic_ns=session.time.monotonic_ns())), file=out)
+            stamp = session.time.monotonic_ns()
+            if event == "lost" and gap == "burst":
+                print(json.dumps(dict(scheduler="lost")), file=out)
+                event = "setup_ready"
+            elif event == "lost" and gap == "expired":
+                event = "setup_ready"
+                stamp -= 200_000_001
+            print(json.dumps(dict(scheduler=event, acquisition_monotonic_ns=stamp)), file=out)
         return snap
 
     monkeypatch.setattr(session.reader, "fresh_controller_snapshot", snapshot)
@@ -134,7 +142,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
         send.assert_called_once()
     grant.assert_not_called()
     assert now[0] == 600
-    assert manual.publish.call_count == 2
+    assert manual.publish.call_count == (3 if gap == "burst" else 2)
     blocked = changed and task in ("button", "push_cuboid")
     once.publish.assert_called_once_with("cancel" if blocked else "controller 123")
     once.unregister.assert_called_once()

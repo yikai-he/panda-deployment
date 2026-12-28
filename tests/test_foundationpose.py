@@ -149,7 +149,7 @@ def test_hammer_registration_persists_visual_direction_in_tracking(adapter):
     camera = RGBDFrame(np.zeros((480, 640, 3), np.uint8), np.ones((480, 640), np.float32),
                        np.array([[800.,0.,320.],[0.,800.,240.],[0.,0.,1.]]), 0, None, "camera")
     offset = np.eye(4)
-    offset[:3, 3] = [.00345951, .005, 0.]
+    offset[:3, 3] = [.00345951, 0., 0.]
     centered = np.array([[0.,1.,0.,0.], [1.,0.,0.,0.], [0.,0.,-1.,.7], [0.,0.,0.,1.]])
     original = centered @ np.linalg.inv(offset)
     opposite = centered @ np.diag([-1.,-1.,1.,1.]) @ np.linalg.inv(offset)

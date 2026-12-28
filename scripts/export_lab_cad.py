@@ -22,7 +22,8 @@ def vertices(part):
 
 
 def write_obj(path, parts, origin, rotation, front_color=None):
-    lines = ["# Lab-v3 simulation geometry, metres, task reference origin"]
+    lines = (["# Lab hammer, metres, red grip center at policy grasp origin"]
+             if path.stem == "hammer_body" else ["# Lab-v3 simulation geometry, metres, task reference origin"])
     start = 1
     for part in parts:
         points = vertices(part) @ rotation(part.yaw).T + np.asarray(part.pos) - origin
@@ -50,6 +51,15 @@ def export(training, output):
     # Real marker is 50 mm tall. Leave the training contract unchanged.
     cfg["unconfirmed"]["window"]["mark"] = .050
     window = Layout("window_open", cfg)
+    # The expert grasps at the body origin. Put the measured red band there
+    # directly, so the CAD-to-policy transform stays identity in every pose.
+    h = cfg["unconfirmed"]["hammer"]
+    if not np.isclose(h["grip_y"] + h["grasp_shift"], 0.):
+        raise ValueError("Review Hammer policy grasp origin before exporting")
+    h["grip_y"] = 0.
+    h["head_y"] = .075
+    h["end_y"] = h["head_y"] + h["head_block"][1] / 2 - .190 + h["end_length"] / 2
+    cfg["estimated"]["red_length"] = .048
     hammer = Layout("hammer", cfg)
     objects = {
         "cube": (Layout("reach", cfg).free, np.zeros(3)),

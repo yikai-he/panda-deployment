@@ -183,7 +183,7 @@
       "class_id": 0,
       "class_name": "hammer_body",
       "cad": "configs/lab_cad/hammer_body.obj",
-      "cad_sha256": "e68eb8baf77631dd21934dc4b3fdefce5c99ce6e0d8998f9dc501b6c64dd04bc",
+      "cad_sha256": "efdbe9d3bf266c4a4bb6be6b429e3ab16c6036d63160c0ceed43cf81b6863829",
       "tasks": [
         "hammer"
       ],

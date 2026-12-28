@@ -87,6 +87,10 @@ def draw_hammer(image, pose, K):
     outline = silhouette(pose, K, image.shape[:2])
     edges, _ = cv2.findContours(outline, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(image, edges, -1, (255, 215, 0), 2)
+    grip = project_object_points(parts()["red"], pose, K)
+    if grip is not None:
+        band = cv2.convexHull(np.rint(grip).astype(np.int32))
+        cv2.polylines(image, [band], True, (0, 220, 255), 2)
     for key, label in (("head", "HEAD"), ("end", "HANDLE")):
         uv = project_object_points([parts()[key].mean(0)], pose, K)
         if uv is not None:

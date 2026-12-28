@@ -37,6 +37,24 @@ def test_contract_and_cad(task):
         builder.observe(frame(1), poses(task, 1), [0, 0, 0], 0)
 
 
+def test_measured_hammer_grip_is_the_expert_origin():
+    from panda_deployment.perception.hammer_pose import parts
+
+    model = parts()
+    np.testing.assert_allclose(np.ptp(np.concatenate(list(model.values()))[:, 1]), .190)
+    np.testing.assert_allclose(np.ptp(model["red"][:, 1]), .048)
+    grip = model["red"].mean(axis=0)
+    np.testing.assert_allclose(grip, np.zeros(3), atol=1e-9)
+    np.testing.assert_allclose(model["head"].mean(axis=0) - grip, [0., .075, 0.], atol=1e-9)
+    builder = TaskObservationBuilder("hammer", CAL, GOAL)
+    objects = poses("hammer")
+    cad = objects["hammer_body"].T_frame_object
+    cad[:2, :2] = [[0., -1.], [1., 0.]]
+    expected = builder.world_camera @ cad @ np.r_[grip, 1.]
+    obs = builder.observe(frame(), objects, [0]*3, 0)
+    np.testing.assert_allclose(obs[4:7], expected[:3], atol=1e-7)
+
+
 def test_offset_and_symmetry():
     off = np.eye(4)
     off[0, 3] = 0.012

@@ -269,3 +269,25 @@ def test_dynamic_tasks_require_open_feedback_and_correct_wrist(rig):
     assert ctrl.arm(policy=LAB_POLICY_IDS["window_close"]) == "lab_reach_not_at_home"
     assert ctrl.arm(policy=LAB_POLICY_IDS["button"]) == "lab_reach_gripper_not_closed"
     assert ctrl.status == "disarmed"
+
+
+@pytest.mark.parametrize("task,stream,degrees,allowed", [
+    ("button", True, 1.5, True), ("button", True, 3., True),
+    ("button", True, 3.001, False), ("button", False, 1.5, False),
+    ("window_close", True, 1.5, False), ("reach", True, 1.5, False),
+    ("hammer", True, 1.5, False), ("push_cuboid", True, 1.5, False),
+])
+def test_button_stream_orientation(task, stream, degrees, allowed):
+    import math
+    limits = fm.Limits.lab_task(task)
+    def pose(deg):
+        half = math.radians(deg) / 2
+        return SimpleNamespace(ee_position_base_m=fm.LAB_HOME_EE,
+                               ee_quaternion_base_xyzw=(math.sin(half), 0., 0., math.cos(half)))
+    args = pose(10 + degrees), pose(10), fm.LAB_HOME_EE, limits
+    if allowed:
+        assert fm.check_motion_envelope(*args, stream=stream) == 0.
+    else:
+        bound = 3 if task == "button" and stream else 1
+        with pytest.raises(ValueError, match=rf"orientation deviation from start {degrees:.6f} deg exceeds {bound} deg"):
+            fm.check_motion_envelope(*args, stream=stream)

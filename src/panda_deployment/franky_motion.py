@@ -180,6 +180,7 @@ class Limits:
     pad_offsets_by_width_m: Optional[tuple] = None
     dynamic_tcp_workspace: Optional[tuple] = None
     robotiq_caps: Optional[tuple] = None
+    stream_orientation_limit_rad: float = ORIENTATION_TOLERANCE_RAD
 
     @cached_property
     def tcp_workspace(self):
@@ -297,6 +298,8 @@ class Limits:
         limits = cls._parse(config, f"builtin://lab-v3/{task}", "hardware_explicit",
                             require_approved_dynamics=True, reach_only=True)
         limits = replace(limits, measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S)
+        if task == "button":
+            limits = replace(limits, stream_orientation_limit_rad=math.radians(3))
         if task in DYNAMIC_TASKS:
             if not DYNAMIC_TOOL:
                 raise ValueError("Missing built-in Robotiq pad calibration, TCP workspace and speed/force caps")
@@ -526,10 +529,14 @@ def check_motion_envelope(sample, start, target, limits, *, stream):
     error = math.dist(actual, target)
     if error > limits.target_error_limit_m:
         raise ActiveTargetError("measured EE exceeded the motion bounds")
-    if ((not stream and math.dist(actual, start.ee_position_base_m) > limits.motion_displacement_limit_m)
-            or orientation_error(sample.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw)
-            > ORIENTATION_TOLERANCE_RAD):
+    if not stream and math.dist(actual, start.ee_position_base_m) > limits.motion_displacement_limit_m:
         raise ValueError("measured EE exceeded the motion bounds")
+    limit = limits.stream_orientation_limit_rad if stream else ORIENTATION_TOLERANCE_RAD
+    angle = orientation_error(sample.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw)
+    # acos can round the exact boundary a few ulps above the threshold.
+    if angle > limit + 1e-12:
+        raise ValueError(f"EE orientation deviation from start {math.degrees(angle):.6f} deg "
+                         f"exceeds {math.degrees(limit):g} deg")
     return error
 
 

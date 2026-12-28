@@ -90,6 +90,7 @@ episodes/
 *.mcap
 *.db3
 *.zip
+!/native/final_brake/opti.zip
 *.tar
 *.tar.gz
 *.tar.bz2

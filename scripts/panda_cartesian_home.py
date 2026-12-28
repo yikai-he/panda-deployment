@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import signal
@@ -132,6 +133,7 @@ def main(argv=None):
             from panda_deployment.final_brake import install
             install(franky, limits)
             preview["final_brake_checked"] = True
+            preview["stream_orientation_limit_deg"] = round(math.degrees(limits.stream_orientation_limit_rad), 6)
         from panda_deployment.task_wrist import WristTransfer
         # Exercise the actual binding and read back a synthetic absolute pose.
         # This object is discarded in this SDK-only process.

@@ -32,6 +32,8 @@ def configuration_summary(limits, execution_mode):
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
         relative_dynamics_factor=d.factors, theoretical_planner_axis_limits_si=d.planner_axis_limits,
     )
+    if execution_mode == "action-task":
+        values["stream_orientation_limit_deg"] = round(math.degrees(limits.stream_orientation_limit_rad), 6)
     if getattr(limits, "dynamic_tcp_workspace", None) is not None:
         values["dynamic_tcp_target_margin_m"] = DYNAMIC_TCP_TARGET_MARGIN_M
     if limits.tcp_workspace is not None:

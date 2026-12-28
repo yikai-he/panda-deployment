@@ -36,11 +36,13 @@
 六个实机任务都可以只用两个终端。以 Window Open 为例，切换任务时两机使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前不要使用单轮预授权。
 
 1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings --when-ready`。这条命令同时允许初始化运动和下一轮策略运动。只读状态和 SDK 检查通过后，程序自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
-2. 等 Opti 显示 `Waiting up to 60 s` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
+2. 等 Opti 显示 `Waiting for a new window_open policy` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
 初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。恢复显示 READY 不会恢复已取消的自动授权。排除原因后先退出旧策略，再用 Opti 的 `run --preview-ready` 配合新启动的 4090 策略复查握手。
 
-等待限时 60 秒。Ctrl+C、超时、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消等待，合并模式会请求关闭本次启动的控制器，不自动重试。授权发出后，Opti 终端继续运行控制器，不再自动授权。此后软件停止使用 `./scripts/lab window_open stop`。再次使用两终端流程前，确认已停稳并退出旧控制器、旧策略。
+**等待新策略及首个有效 READY 不设总时限。** 预授权只对本次前台等待和同一控制器会话有效。等待期间须有人值守，离场前用 Ctrl+C 取消并确认已退出。控制器必须持续提供新鲜的 disarmed、Idle 状态和正确夹爪端点。Ctrl+C、ROS 关闭、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消等待，合并模式会请求关闭本次启动的控制器，不自动重试。授权发出后，Opti 终端继续运行控制器，不再自动授权。此后软件停止使用 `./scripts/lab window_open stop`。再次使用两终端流程前，确认已停稳并退出旧控制器、旧策略。
+
+控制器进程仍运行不代表已再次预授权。等待不计入 60 秒运动时限。详见[静态与动态阈值](LAB_THRESHOLDS_CN.md)。
 
 所有实机任务启动控制器时均自动初始化。旧参数 `--auto-init` 仍兼容。省略 `--when-ready` 时，初始化后保持未授权。只读预演需在未启用单轮预授权的控制器上，先运行 `./scripts/lab window_open run --preview-ready` 再启动新策略，预演不会发送授权。窗口任务的 `review` 也不触发自动启动。保留独立的 `run --reviewed-home --when-ready` 供已在运行的未授权控制器使用。
 

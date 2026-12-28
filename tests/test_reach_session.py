@@ -216,7 +216,7 @@ def test_missing_or_excessive_gripper_settings(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
-    "combined", "child_exit", "start", "preview", "timeout", "old_policy", "fault", "stop", "controller_changed",
+    "combined", "child_exit", "start", "preview", "late_policy", "late_ready", "late_preview", "late_stop", "old_policy", "fault", "stop", "controller_changed",
     "stale", "delayed", "lost", "cancel", "sender_changed", "latched", "wrong_session", "shutdown",
 ])
 @pytest.mark.parametrize("task", HOME_TASKS)
@@ -235,7 +235,7 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
     ros = Mock()
     tick = [0]
     controller = None
-    if case in ("combined", "child_exit"):
+    if case in ("combined", "child_exit", "late_policy", "late_stop"):
         controller = Mock()
         controller.poll.side_effect = lambda: 1 if case == "child_exit" and tick[0] == 2 else None
         session.XYZ_SOCKET.touch()
@@ -243,6 +243,11 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
     monkeypatch.setattr(session.time, "monotonic", lambda: tick[0] * .06)
     monkeypatch.setattr(session.time, "time_ns", lambda: tick[0] * 60_000_000)
     monkeypatch.setattr(session.time, "monotonic_ns", lambda: tick[0] * 60_000_000)
+
+    # Each tick publishes fresh controller feedback. Delay either the policy
+    # itself or its first READY beyond the former 60-second cutoff.
+    policy_tick = 1050 if case in ("late_policy", "late_preview", "late_stop") else 1 + int(controller is not None)
+    ready_tick = 1050 if case == "late_ready" else policy_tick
 
     def publish():
         t = tick[0]
@@ -254,6 +259,8 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
                 s["session_id"] = "other"
             if case in ("fault", "stop"):
                 s["controller_status"] = "fault" if case == "fault" else "stopped"
+            if case == "late_stop" and t == 1040:
+                s["controller_status"] = "stopped"
             if case == "stale":
                 s["timestamp_ns"] -= 150_000_000
         callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
@@ -262,7 +269,7 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
             s["start_policy"] = None
             callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
                 data=json.dumps(dict(payload=s)), _connection_header=dict(callerid=session.CONTROLLER)))
-        if t > int(controller is not None) and case != "timeout" and not (case == "lost" and t > 1):
+        if t >= ready_tick and not (case == "lost" and t > 1):
             callbacks[session.ready_topic(task) + "_once"](SimpleNamespace(
                 data=(case if case in ("cancel", "wrong_session") else
                       "controller " + str(999999999 if case == "delayed" else session.time.time_ns())),
@@ -276,11 +283,12 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
 
     def advance(_):
         tick[0] += 1
+        assert tick[0] <= 1053
         publish()
 
     def topology(_):
         pubs = [(session.HARDWARE_STATE_TOPIC, [session.CONTROLLER])]
-        if case == "old_policy" or (tick[0] > int(controller is not None) and case != "timeout"):
+        if case == "old_policy" or tick[0] >= policy_tick:
             name = sender + "other" if case == "sender_changed" and tick[0] >= 2 else sender
             pubs += [(t, [name]) for t in (session.ready_topic(task) + "_once", session.ready_topic(task),
                                            session.ACTION_PREVIEW_TOPIC)]
@@ -289,6 +297,14 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
     ros.Subscriber.side_effect = subscribe
     monkeypatch.setattr(session, "graph", topology)
     monkeypatch.setattr(session.time, "sleep", advance)
+    if case in ("late_policy", "late_ready", "late_preview"):
+        session.run_once(ros, str, task, preview=case == "late_preview", controller=controller)
+        assert tick[0] == 1052
+        if case == "late_preview":
+            socket.assert_not_called()
+        else:
+            channel.send.assert_called_once()
+        return
     if case == "combined":
         session.run_once(ros, str, task, preview=False, controller=controller)
         channel.send.assert_called_once()
@@ -305,6 +321,8 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
     else:
         with pytest.raises(RuntimeError):
             session.run_once(ros, str, task, preview=False, controller=controller)
+    if case == "late_stop":
+        assert tick[0] == 1040
     channel.send.assert_not_called()
 
 
@@ -353,7 +371,7 @@ def test_auto_requires_freshly_initialized_goal_and_valid_placement(task):
         assert not session.auto_eligible(task, dict(data, placement=dict(data["placement"],
                                          in_training_range=False, issues=["bad"])))
 
-@pytest.mark.parametrize("event", ["grant", "ctrl_c", "timeout", "old_policy"])
+@pytest.mark.parametrize("event", ["grant", "ctrl_c", "disconnect", "old_policy"])
 def test_foreground_controller_lifetime(monkeypatch, tmp_path, event):
     ros, process = Mock(), Mock()
     process.poll.return_value = None
@@ -365,7 +383,7 @@ def test_foreground_controller_lifetime(monkeypatch, tmp_path, event):
     monkeypatch.setattr(session, "graph", lambda _: (pubs, [], []))
     spawn = Mock(return_value=process)
     monkeypatch.setattr(session.subprocess, "Popen", spawn)
-    run = Mock(side_effect={"ctrl_c": KeyboardInterrupt, "timeout": RuntimeError}.get(event))
+    run = Mock(side_effect={"ctrl_c": KeyboardInterrupt, "disconnect": RuntimeError}.get(event))
     monkeypatch.setattr(session, "run_once", run)
     if event == "grant":
         assert session.launch_when_ready(["roslaunch"], "reach") == 0

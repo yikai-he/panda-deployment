@@ -80,7 +80,6 @@ def run(ros, string, task="reach"):
 
 def wait_ready(ros, string, task, *, grant=None, controller=None):
     """Pin one controller and one new policy. Never reuse a recovered READY."""
-    deadline = time.monotonic() + 60
     states, signals = deque(maxlen=32), deque(maxlen=1)
     session = sender = None
     waiting = False
@@ -90,7 +89,7 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
                                 queue_size=1)
     try:
         startup = time.monotonic() + (15 if controller is not None else 2)
-        while not ros.is_shutdown() and time.monotonic() < deadline:
+        while not ros.is_shutdown():
             if controller is not None and controller.poll() is not None:
                 raise RuntimeError("Controller exited before READY")
             if not states and latest is None:
@@ -130,8 +129,8 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
                 raise RuntimeError(f"Stale {task} controller")
             if not waiting:
                 waiting = True
-                deadline = time.monotonic() + 60
-                print(f"Waiting up to 60 s for a new {task} policy. Ctrl+C cancels.", flush=True)
+                mode = "PREVIEW ONLY" if grant is None else "LIVE: one automatic start on READY"
+                print(f"Waiting for a new {task} policy. {mode}. No wait timeout. Ctrl+C cancels.", flush=True)
             if sender is None and owners:
                 sender = owners[0]
             if sender and (owners != [sender] or not sender.startswith(f"/{task}_policy_")):
@@ -155,12 +154,12 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
                 check_start(current, latest, sender, session, age, task)
                 if first is None:
                     first = received
-                elif received - first >= .1 and time.monotonic() < deadline and not ros.is_shutdown():
+                elif received - first >= .1 and not ros.is_shutdown():
                     if grant is not None:
                         grant()
                     return
             time.sleep(.05)
-        raise RuntimeError(f"{task} wait expired or ROS stopped")
+        raise RuntimeError(f"ROS stopped while waiting for {task} READY")
     finally:
         signal_sub.unregister()
         state_sub.unregister()

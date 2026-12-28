@@ -53,7 +53,7 @@
 
 仅在没有其他发送端、授权或自动等待进程时进行。**本节不授权策略运动。** 复核结束后退出策略，不接着执行第 5 节的授权命令。
 
-- **Button 或其他任务的 READY 预演**　Opti 终端 B 运行 `./scripts/lab button run --preview-ready`，看到等待提示后，60 秒内在 4090 启动 `PANDA_VIDEO=overlay ./scripts/lab button policy`。核对 `No authorization sent`、`setup.png` 和 `setup.json`。Button R8 仿真留出集有 93/100 局达到 25 mm 过压阈值。15 mm 激活判据不提供按压深度保护，接触前须单独评估行程和受力。
+- **Button 或其他任务的 READY 预演**　Opti 终端 B 运行 `./scripts/lab button run --preview-ready`，看到等待提示后，在 4090 启动 `PANDA_VIDEO=overlay ./scripts/lab button policy`。核对 `No authorization sent`、`setup.png` 和 `setup.json`。Button R8 仿真留出集有 93/100 局达到 25 mm 过压阈值。15 mm 激活判据不提供按压深度保护，接触前须单独评估行程和受力。
 - **窗口首步复核**　[开窗](WINDOW_OPEN_CN.md)保持全关，在 4090 运行 `./scripts/lab window_open review`。[关窗](WINDOW_CLOSE_CN.md)从全关沿 Base −X 打开 80 mm，运行 `./scripts/lab window_close review`。每次只检查一项，取 10 帧核对起点、目标和 `review.json`。此时不要启动 policy 或 run。
 
 记录两端提交、控制器会话和输出目录。此前有 576 ms 决策间隔触发 500 ms 看门狗，READY 通过不能验证运动中持续出帧或停车表现。

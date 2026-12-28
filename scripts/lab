@@ -8,7 +8,7 @@ usage() {
     echo 'Opti: controller --state-only | gripper | stop'
     echo 'LIVE: reviewed controller startup automatically prepares the gripper and Home. Motion may begin without prompts.'
     echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--when-ready] | run --reviewed-home'
-    echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, 60s)'
+    echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, no policy wait timeout)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy | review (windows only, metaworld)'
 }

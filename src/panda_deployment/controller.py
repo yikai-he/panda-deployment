@@ -122,6 +122,7 @@ class Controller:
         self.pause_heartbeat = self.pause_anchor = 0
         self.pause_grip_ready = True
         self.resetting = False
+        self.contact_trace = None
         self.diagnostics = EpisodeDiagnostics()
         self.commanded_position = None
         self.rest_samples = deque(maxlen=LAB_REST_SAMPLES)
@@ -134,6 +135,12 @@ class Controller:
 
     def _read_native(self):
         self.raw = self.robot.state
+        if self.contact_trace is not None:
+            try:
+                self.contact_trace.capture(self, time.monotonic_ns(), time.time_ns())
+            except Exception:
+                self.contact_trace = None
+                self.log.exception("Contact trace disabled")
         return self.raw
 
     def receive_gripper(self, message):
@@ -601,6 +608,12 @@ class Controller:
         if snapshot is None:
             snapshot = (time.monotonic_ns(), time.time_ns(), self.raw, self.gripper_sample)
         now, stamp, raw, gripper = snapshot
+        if self.contact_trace is not None:
+            try:
+                self.contact_trace.finish(self, now, stage, reason, requested, confirmed)
+            except Exception:
+                self.contact_trace = None
+                self.log.exception("Contact trace disabled")
         self.diagnostics.emit(self.log, now=now, timestamp=stamp, sample=self.sample, raw=raw,
                               commanded=self.commanded_position, gripper=gripper, limits=self.limits,
                               submitted_target=self.submitted_target_ee_base_m,
@@ -939,6 +952,8 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
             actual = measurement.ee_position_base_m
             velocity = measurement.cartesian_velocity_base
             arm_submitted = receipt.accepted and advance
+            if arm_submitted and getattr(controller, "contact_trace", None) is not None:
+                controller.contact_trace.target = candidate.candidate_target_base_m
             reply.update(accepted=receipt.accepted, rejection_reason=receipt.reason, command_sequence=command.sequence,
                          target_ee_position_base_m=command.target_ee_position_base_m,
                          target_tcp_world_m=candidate.accumulated_target_world_m, arm_submitted=arm_submitted,

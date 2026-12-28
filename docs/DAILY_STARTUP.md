@@ -74,3 +74,18 @@
 - **控制器已运行**　同一用户在 Opti 另一终端执行 `./scripts/lab button stop`，向本机当前控制器请求软件停止。发送成功不等于已停稳。准备阶段和独立回零不受此命令控制。
 - **正常结束**　核对停稳回执、Idle 和现场静止状态，保持相机与 Reader 工作直至终态记录完成。检查 `outputs/<任务>_real_<id>/` 下的 `summary.txt`、`episode.json` 和 `execution.jsonl`，核对 `step_limit`、`executed_steps` 和 `evaluation_complete`。
 - **异常**　出现超时、反射、故障或 `STOP UNCONFIRMED` 时按[现场停机与交接流程](REAL_DEPLOYMENT_CN.md#7-停止与交接)处理，保留两端日志，不自动重试。
+
+## 7. Opti 接触记录
+
+Lab 实机任务在一轮结束后自动保存 `outputs/contact_<session>_<start_ns>.json`。在 Opti 仓库根目录查看最新文件，和 4090 上同一轮的实验目录一起归档。
+
+```bash
+ls -t outputs/contact_*.json | head -1
+```
+
+记录复用控制器已读取的状态，保留最近 512 帧，包含停车过程读到的状态。故障后后台写入线程最多再等 250 ms 收集 10 帧。断连或控制器退出时可能没有后续帧。记录不发起额外采样，不参与停止判定。
+
+- `relative_ms` 以进入停止流程的时刻为零，负值表示此前。未走停止流程时以本轮总结时刻为零。`summary_index` 是总结前保留的帧数。`robot_ms` 是设备时间，`max_host_gap_ms` 是主机读取的最大间隔。
+- `O_F_ext_hat_K` 和 `K_F_ext_hat_K` 分别用基座系和刚度系表示外力估计，前三项为 XYZ 力（N），后三项为 XYZ 力矩（N·m）。`tau_ext_hat_filtered` 按 J1 至 J7 排列（N·m）。`peak_abs` 是各通道采到的绝对值峰值，短时冲击可能落在两帧之间。判断触发原因还要看同一时段的接触、碰撞标志和错误名。
+- `tilt_deg` 是实测末端 Z 轴与基座 +Z 的夹角。结合 `ee_z_axis_base` 判断倾斜方向。它只能反映机械臂末端姿态，无法直接测量锤子相对夹爪的滑动。
+- `tcp_z_error_mm` 为实测 TCP 高度减去最近提交给机械臂的目标 TCP 高度。正值表示实测位置偏高，运动滞后也可能导致正值。动态夹爪任务缺少新鲜开度反馈时，TCP 相关测量记为 `null`。结合 `accepted_steps` 和 `command_sequence` 对照策略记录。

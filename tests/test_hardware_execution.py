@@ -189,6 +189,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if (case == "contact" and len(receipts) == 2) or (
                 case == "hammer_echo_contact" and receipts and clock.ns - receipts[0][1] >= 160_000_000):
             raw.cartesian_contact[0] = 1
+            raw.O_F_ext_hat_K = [-21, 0, 0, 0, 0, 0]
         return raw
     type(robot).state = property(state)
     ros.get_name = lambda: "/fake"
@@ -360,7 +361,15 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=wire))
     ros.Subscriber(hc.STATE, str, publish, 1)
     hc.run_controller(ros, str, object, object, rig.sdk, robot, limits, robotiq_message_type=NS,
-                      preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS)
+                      preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS,
+                      trace_dir=tmp_path if case == "hammer_echo_contact" else None)
+    if case == "hammer_echo_contact":
+        report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
+        assert report["status"] == "fault" and report["reason"] == reason
+        assert report["peak_abs"]["O_F_ext_hat_K"][0] == 21
+        hit = next(s for s in report["samples"] if s["cartesian_contact"][0])
+        assert hit["relative_ms"] <= 0 and hit["accepted_steps"] >= 1
+        assert hit["target_tcp_base_m"] and hit["tcp_z_error_mm"] is not None
     if case == "cancel_wait":
         assert not robot.move.called and not receipts and not results and not commands
         assert rows[0]["final_controller_state"] == "stopped"

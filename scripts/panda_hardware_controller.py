@@ -31,6 +31,7 @@ from panda_deployment.lab_site import check_ros_transport
 from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
 from panda_deployment.cartesian_home import HOME
 from panda_deployment.reach_warnings import EventLog
+from panda_deployment.contact_trace import ContactTrace
 from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
@@ -228,7 +229,7 @@ def validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, 
 
 def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
                    state_only=True, robotiq_message_type=None, preview_adapter=None, execute_xyz=False,
-                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None):
+                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None, trace_dir=None):
     check_names(ros)
     execute_task = robotiq_output_type is not None
     mode = validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
@@ -635,6 +636,13 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
 
         controller = Controller(sdk, robot, limits, publish_result, mode=mode,
                                 stop_gripper=stop_gripper if execute_task else None)
+
+        if windowed and trace_dir is not None:
+            try:
+                controller.contact_trace = ContactTrace(trace_dir, preview_adapter)
+                resources.append(controller.contact_trace.close)
+            except Exception:
+                controller.log.exception("Contact trace unavailable")
 
         if policy_task in MEASURED_POLICIES:
             diag = controller.diagnostics
@@ -1218,12 +1226,14 @@ def main(argv=None):
                 sdk, robot = open_robot(limits, address, reviewed_task=args.reviewed_home)
             else:
                 sdk, robot = open_robot(limits, address)
-            reset_options = {} if reset_plan is None else dict(reset_plan=reset_plan, reset_output_type=robotiq_output_type)
+            serve_options = {} if reset_plan is None else dict(reset_plan=reset_plan, reset_output_type=robotiq_output_type)
+            if execute_task:
+                serve_options["trace_dir"] = Path(__file__).resolve().parents[1] / "outputs"
             run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
                            state_only=networked, robotiq_message_type=robotiq_message_type,
                            preview_adapter=preview_adapter, execute_xyz=execute_xyz,
                            robotiq_output_type=robotiq_output_type if execute_task else None, policy_hz=args.policy_hz,
-                           **reset_options)
+                           **serve_options)
         else:
             request_arm = None
             if args.arm:

@@ -50,7 +50,8 @@ def run(rig, task, rows, confirm, monitor=lambda: None, trace=None):
 
 
 @pytest.mark.parametrize("task,source,target", [
-    ("window_open", 0., math.pi/2), ("window_close", 0., math.pi/2), ("button", math.pi/2, 0.), ("hammer", math.pi/2, -math.pi/4),
+    ("window_open", 0., math.pi/2), ("window_close", 0., math.pi/2), ("button", math.pi/2, 0.), ("hammer", math.pi/2, 0.),
+    ("hammer", -math.pi/4, 0.),
     ("reach", -math.pi/4, 0.), ("push_cuboid", math.pi/2, 0.)])
 def test_transfer(rig, task, source, target):
     # Cancel at preview. The absolute waypoint may be built but never submitted.
@@ -89,7 +90,7 @@ def test_startup_requires_local_terminal(monkeypatch):
 
 
 @pytest.mark.parametrize("task,zero,opened", [
-    ("button", False, False), ("button", True, True), ("window_close", False, True)])
+    ("button", False, False), ("button", True, True), ("window_close", False, True), ("hammer", False, True)])
 def test_guard_latches_feedback_loss(monkeypatch, task, zero, opened):
     from types import SimpleNamespace
     import sys
@@ -243,7 +244,7 @@ def test_task_pairs_offline(source, target):
     sdk.JointPositionStopMotion.assert_not_called()
 
 
-@pytest.mark.parametrize("source,target", [("reach","window_close"), ("window_close","hammer"), ("hammer","reach")])
+@pytest.mark.parametrize("source,target", [("reach","window_close"), ("window_close","hammer"), ("hammer","window_open")])
 def test_full_synthetic_handoff(rig, monkeypatch, source, target):
     start = 2 * math.atan2(*start_xyzw(source)[2:])
     end = 2 * math.atan2(*start_xyzw(target)[2:])
@@ -753,3 +754,9 @@ def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task):
     with pytest.raises(SystemExit):
         lab_task.main("controller", args)
     assert launch.call_count == 8
+
+def test_hammer_open_x_home_rejects_legacy_policy_id():
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS, TASK_BY_POLICY
+    assert start_xyzw("hammer") == start_xyzw("button") == (0., 0., 0., 1.)
+    assert LAB_POLICY_IDS["hammer"] == "panda-hammer-lab-v3-sim-open-x"
+    assert "panda-hammer-lab-v3-sim" not in TASK_BY_POLICY

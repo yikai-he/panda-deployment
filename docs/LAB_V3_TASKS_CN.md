@@ -17,7 +17,7 @@
 | `button` | 闭合 | 固定闭合 | 按钮释放，开合轴沿 Base X，MA Home 0° |
 | `window_open` | 张开 | 策略控制 | [全关单点采集，沿 Base +X 开窗](WINDOW_OPEN_CN.md)，EE +90° |
 | `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](WINDOW_CLOSE_CN.md)，EE +90° |
-| `hammer` | 张开 | 策略控制 | 钉盘自动采零、专用 −45° Home 和往返路线 |
+| `hammer` | 张开 | 策略控制 | 钉盘自动采零、MA Home 0°，开合轴沿 Base X |
 
 **首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
 
@@ -60,7 +60,7 @@
 
 ## 控制器启动时的任务 Home
 
-所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Window Open / Close +90°、Hammer −45°、Reach / Push Cuboid / Button 0°。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
+所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Window Open / Close +90°、Hammer / Reach / Push Cuboid / Button 0°。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
 
 - 实测及指令均在目标 3 mm 和 0.5° 内时跳过运动。任务接纳时仍会复查。
 - 姿态偏差在 5° 内时显示直线回位预览。现场确认整个路径后输入 `home`。独立直线执行入口已移除。
@@ -165,7 +165,7 @@ Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已
 
 ## 授权前初始化
 
-七个 Lab-v3 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限为 0.5°。Hammer 沿用专用起始姿态。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
+七个 Lab-v3 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限为 0.5°。Hammer 使用 MA Home 0°，夹爪张开。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
 
 正式 `panda_policy --inference-only` 对七任务自动执行初始化。先启动现场控制器和 ROS Reader，保持控制器为 `disarmed`。启动推理后等到终端显示 **SETUP READY**，核对本回合的 `setup.png` 和目标坐标，再启动独立发送端并按现场流程授权。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
 
@@ -301,9 +301,9 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 
 ## Hammer 动态夹爪
 
-本节的动态夹爪要求适用于 **push_cuboid、window_open、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 保持 MA Home 的 EE 姿态。Window Open 和 Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，仍需下述手腕对齐。
+本节的动态夹爪要求适用于 **push_cuboid、window_open、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 保持 MA Home 的 EE 姿态。Window Open 和 Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，使用下述实机姿态。
 
-**Hammer 起始姿态** 以默认仿真首步前的姿态为准。相对 MA Home 绕 Base Z 轴 −45°，EE 姿态 XYZW 约为 [0, 0, −0.38268343, 0.92387953]。控制器检查测量和指令姿态，保留原来的 Home 位置和容差。此换算假定现场工具安装方向与 MA 坐标定义一致，需现场核验 EE、指垫中心和工装净空。控制器启动时按上文流程准备转腕。未指定任务时 Cartesian Home 仍使用单位姿态。未验收起始姿态及到达和返回路径时只做离线检查。
+**Hammer 起始姿态** 实机使用 MA Home 0°，EE 姿态 XYZW 为 [0, 0, 0, 1]。夹爪张开，两指垫中心连线沿 Base X。仿真在首步前旋转 −45° 补偿安装角，实机无需重复补偿。新策略标识为 `panda-hammer-lab-v3-sim-open-x`，两端须同步更新并重启。若当前仍在旧 −45° 姿态，初始化可能转腕回到 0°。先核验现场安装方向、夹爪及往返路线净空。
 
 **旧配置迁移** 两台机器同步更新。四项动态任务的协议标识包含 `-sim`，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 

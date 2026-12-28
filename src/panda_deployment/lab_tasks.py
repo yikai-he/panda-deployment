@@ -8,13 +8,11 @@ DYNAMIC_TASKS = ("push_cuboid", *WINDOW_TASKS, "hammer")
 # Reject mixed controller/sender revisions, especially the previous Hammer Home.
 LAB_POLICY_IDS = {
     task: "panda-" + task.replace("_", "-") + "-lab-v3" + ("-sim" if task in DYNAMIC_TASKS else "")
-          + {"button": "-r8-closed-x", **dict.fromkeys(WINDOW_TASKS, "-push-v3-jaw90")}.get(task, "")
+          + {"button": "-r8-closed-x", "hammer": "-open-x", **dict.fromkeys(WINDOW_TASKS, "-push-v3-jaw90")}.get(task, "")
     for task in TASKS
 }
 TASK_BY_POLICY = {pid: task for task, pid in LAB_POLICY_IDS.items()}
 DYNAMIC_POLICIES = tuple(LAB_POLICY_IDS[t] for t in DYNAMIC_TASKS)
-# World and Base share Z. A -45 degree world yaw left-multiplies the MA EE Home.
-HAMMER_START_XYZW = (0., 0., -.3826834323650898, .9238795325112867)
 OBJECT_TASKS = ("push_cube", "push_cuboid", "button", "window_open", "window_close")
 OBJECT_POLICIES = tuple(LAB_POLICY_IDS[t] for t in OBJECT_TASKS)
 FIXED_POLICIES = tuple(LAB_POLICY_IDS[t] for t in TASKS if t not in DYNAMIC_TASKS)
@@ -61,8 +59,7 @@ WINDOW_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
 def start_xyzw(task):
     if task in WINDOW_TASKS:
         return WINDOW_START_XYZW
-    if task == "hammer":
-        return HAMMER_START_XYZW
+    # Hammer already compensates its simulated mount before policy step zero.
     return (0., 0., 0., 1.)
 
 

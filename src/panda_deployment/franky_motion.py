@@ -297,9 +297,8 @@ class Limits:
                       relative_dynamics_factor=LAB_REACH_FACTOR)
         limits = cls._parse(config, f"builtin://lab-v3/{task}", "hardware_explicit",
                             require_approved_dynamics=True, reach_only=True)
-        limits = replace(limits, measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S)
-        if task == "button":
-            limits = replace(limits, stream_orientation_limit_rad=math.radians(3))
+        limits = replace(limits, measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S,
+                         stream_orientation_limit_rad=math.radians(3))
         if task in DYNAMIC_TASKS:
             if not DYNAMIC_TOOL:
                 raise ValueError("Missing built-in Robotiq pad calibration, TCP workspace and speed/force caps")

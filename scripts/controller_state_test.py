@@ -12,7 +12,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from panda_deployment.state_review import capture, summarize
-from panda_deployment.cartesian_home import HOME, task_route, check_pose, home_orientation, needs_wrist
+from panda_deployment.cartesian_home import HOME, LAB_TASK_START, check_pose, home_orientation, needs_wrist
 from panda_deployment.controller import Controller, ExecutionMode, load_lab_controller
 from panda_deployment.franky_motion import check_motion_safety, orientation_error, planner_at_rest, stationary_issue
 from panda_deployment.franky_sdk import check_sdk
@@ -66,7 +66,7 @@ def inspect_states(task, data):
         problems.append(f"invalid_bottom_rows={invalid}")
     if problems:
         raise ValueError(" | ".join(problems))
-    route = task_route(task)
+    route = LAB_TASK_START
     adapter, limits = load_lab_controller(task, None)
     source = SimpleNamespace()
     controller = Controller(None, source, limits, None, mode=ExecutionMode.STATE_ONLY)

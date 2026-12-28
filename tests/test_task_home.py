@@ -192,7 +192,7 @@ def mock_wrist_move(rig, monkeypatch, rows, task="window_close", polls=None, tra
 @pytest.mark.parametrize("field", ["dq", "dq_d", "q", "q_d"])
 def test_isolated_axis_violation(rig, monkeypatch, field, joint):
     rows = [wrist_frame(i, 0.) for i in range(9)]
-    getattr(rows[6], field)[joint] += .006
+    getattr(rows[6], field)[joint] += .501 if field == "dq" else .006
     with pytest.raises(RuntimeError, match=f"J{joint+1} "):
         mock_wrist_move(rig, monkeypatch, rows)
     rig.robot.stop.assert_called_once()
@@ -398,20 +398,20 @@ def test_waypoint_readback_refuses_zeroed_joint_target():
     point.reference_type = sdk.ReferenceType.Absolute
     point.target.position = point.target.velocity = [0.] * 7
     q = (0., 0., 0., -2., 0., 2., .7)
-    plan = home.WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q)
+    plan = home.WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q, home.LAB_TASK_START.wrist_factor)
     with pytest.raises(RuntimeError, match="disagrees with preview"):
         plan.motion(sdk)
     sdk.JointWaypointMotion.assert_not_called()
 
 
-@pytest.mark.parametrize("measured,desired", [(-.017, -.008), (.008, .017), (-.017, -.018)])
+@pytest.mark.parametrize("measured,desired", [(-2.01, -.008), (.008, 2.01), (-2.01, -2.02)])
 def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, measured, desired):
     rows = [wrist_frame(i, 0.) for i in range(9)]
     rows[6].dq[6], rows[6].dq_d[6] = measured, desired
     with pytest.raises(RuntimeError, match="task wrist velocity exceeded") as fault:
         mock_wrist_move(rig, monkeypatch, rows)
     assert "robot_time_ms=420" in str(fault.value)
-    assert f"measured_dq7={measured} desired_dq7={desired} desired_limit_rad_s=0.016 measured_limit_rad_s=0.0165" in str(fault.value)
+    assert f"measured_dq7={measured} desired_dq7={desired} desired_limit_rad_s=2.0 measured_limit_rad_s=2.0" in str(fault.value)
     rig.robot.stop.assert_called_once()
     assert "stop_confirmed" in rig.events and "completed" not in rig.events
 
@@ -419,7 +419,7 @@ def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, meas
 def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed):
     trace = HomeTrace("window_close", home.LAB_TASK_START)
     rows = [wrist_frame(i, 0.) for i in range(10)]
-    rows[7].dq[6] = -.019
+    rows[7].dq[6] = -2.019
     rows[7].dq_d[6] = -.008
     if not confirmed:
         rows[9].robot_mode.name = "Reflex"
@@ -432,9 +432,9 @@ def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed
     samples = [r for r in records if r["event"] == "sample"]
     assert [r["phase"] for r in samples] == ["precheck"]*6 + ["motion"]*2 + ["stop"]*2
     assert all(len(r[key]) == 7 for r in samples for key in ("q", "q_d", "dq", "dq_d"))
-    assert samples[7]["dq"][6] == -.019 and samples[7]["robot_time_ms"] == 490
+    assert samples[7]["dq"][6] == -2.019 and samples[7]["robot_time_ms"] == 490
     assert samples[-1]["robot_mode"] == ("Idle" if confirmed else "Reflex")
-    assert summary["first_j7_exceedance"] == dict(robot_time_ms=490, measured_rad_s=-.019, desired_rad_s=-.008)
+    assert summary["first_j7_exceedance"] == dict(robot_time_ms=490, measured_rad_s=-2.019, desired_rad_s=-.008)
     assert summary["max_motion_interval_ms"] == 70
     assert summary["stop_confirmed"] is confirmed and not summary["completed"]
     assert ("STOP UNCONFIRMED" in summary["error"]) != confirmed
@@ -453,7 +453,7 @@ def test_trace_bounded_and_no_report_for_non_wrist(tmp_path):
 
 @pytest.mark.parametrize("measured,desired,trip", [
     (-.016182211499492463, -.006298352110301053, False),
-    (.0165, .016, False), (-.016501, 0., True), (0., -.016001, True),
+    (2., 2., False), (-2.00001, 0., True), (0., -2.00001, True),
 ])
 def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip):
     from panda_deployment.franky_readonly import FrankyReadOnlyBackend
@@ -475,21 +475,19 @@ def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip)
     trace.observe(raw)
     summary = trace.save(tmp_path)
     assert (summary["first_j7_exceedance"] is not None) == trip
-    assert summary["limit_rad_s"] == .0165 and summary["desired_limit_rad_s"] == .016
+    assert summary["limit_rad_s"] == summary["desired_limit_rad_s"] == 2.
 
 
 @pytest.mark.parametrize("joint", range(6))
-def test_button_all_joints_feedback_only(joint):
+def test_lab_all_joints_feedback_only(joint):
     from panda_deployment.franky_readonly import FrankyReadOnlyBackend
-    route = home.BUTTON_START
+    route = home.LAB_TASK_START
     raw = wrist_frame(0, 0.)
     reader = FrankyReadOnlyBackend(lambda: raw)
     plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),
                                    start_xyzw("window_close"), route)
     raw.dq[joint] = -.0061951
     plan.check_axes(reader.read_state(), raw, route)
-    with pytest.raises(RuntimeError, match="corridor"):
-        plan.check_axes(reader.read_state(), raw, home.LAB_TASK_START)
     with pytest.raises(RuntimeError, match="corridor"):
         plan.check_axes(reader.read_state(), raw, route, resting=True)
     raw.dq[joint] = .5
@@ -511,7 +509,7 @@ def test_button_all_joints_feedback_only(joint):
     (0., 0., "already_home"), (.04, 0., "cancelled"),
     (math.pi/2, 0., "cancelled"), (math.pi/2, .01, "Home XYZ")])
 def test_zero_no_cartesian_fallback(rig, yaw, dx, expected):
-    route = home.BUTTON_START
+    route = home.LAB_TASK_START
     states = iter(wrist_frame(i, yaw, dx=dx) for i in range(3))
     type(rig.robot).state = property(lambda _: next(states))
     waypoint_mock(rig.sdk)
@@ -537,7 +535,7 @@ def test_zero_no_cartesian_fallback(rig, yaw, dx, expected):
 
 @pytest.mark.parametrize("zero", [False, True])
 def test_button_start_and_explicit_zero(rig, zero):
-    route = home.BUTTON_START
+    route = home.LAB_TASK_START
     start, end = math.pi/2, 0.
     n = 280
     def rows():
@@ -565,7 +563,7 @@ def test_button_start_and_explicit_zero(rig, zero):
 
 def test_lab_wrist_guards_and_rest():
     from panda_deployment.franky_readonly import FrankyReadOnlyBackend
-    route = home.BUTTON_START
+    route = home.LAB_TASK_START
     raw = wrist_frame(0, 0.)
     reader = FrankyReadOnlyBackend(lambda: raw)
     plan = home.WristTransfer.plan(reader.read_state(), raw, home.HOME, start_xyzw("reach"),

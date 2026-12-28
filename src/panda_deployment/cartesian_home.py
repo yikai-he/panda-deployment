@@ -42,14 +42,8 @@ MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, h
 
 # Shared by Lab-v3 task admission and independent Cartesian Home.
 LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=.005,
-                         measured_j7_limit_rad_s=.0165)
-# Button startup and the reverse zero-yaw return share the tested motion profile.
-BUTTON_START = replace(LAB_TASK_START, wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.,
-                       measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
-
-
-def task_route(task):
-    return BUTTON_START if task == "button" else LAB_TASK_START
+                         wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.,
+                         measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
 
 
 LAB_REST_SAMPLES = 3

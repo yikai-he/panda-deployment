@@ -241,14 +241,17 @@ def test_window_close_home_only_local_return(rig, angle):
     rig.sdk.Affine.assert_called_once_with(translation=home.HOME, quaternion=(0, 0, 2**-.5, 2**-.5))
 
 
-@pytest.mark.parametrize("task", ["reach", "push_cuboid", "window_close", "hammer"])
-def test_other_home_routes_unchanged(task, capsys):
+@pytest.mark.parametrize("task", cli.HOME_TASKS)
+def test_shared_lab_motion_profile(task, capsys):
     assert cli.main(["--task", task]) == 0
-    route = json.loads(capsys.readouterr().out)["route"]
-    assert route["wrist_factor"] == .003
-    assert route["measured_j1_j6_limit_rad_s"] == .005
-    assert route["measured_j7_limit_rad_s"] == .0165
-    assert route["wrist_angular_limit_rad_s"] == .016
+    data = json.loads(capsys.readouterr().out)
+    assert data["dynamics_factors"] == [.05] * 3
+    assert data["route"] == dict(wrist_factor=.05, measured_j1_j6_limit_rad_s=.5,
+                                 measured_j7_limit_rad_s=2., wrist_angular_limit_rad_s=2.,
+                                 max_angular_speed_rad_s=.016, home_tolerance_m=.003,
+                                 home_tolerance_rad=.005, start_orientation_limit_deg=5,
+                                 workspace_min_base_m=[.235, -.238, .089],
+                                 workspace_max_base_m=[.735, .162, .449])
 
 
 def test_zero_wrapper_lab_profile(capsys):

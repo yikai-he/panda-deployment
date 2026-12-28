@@ -15,7 +15,7 @@ from dataclasses import asdict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.cartesian_home import (
-    DIRECT_HOME_START_LIMIT_DEG, HOME, task_route, XYZW, home_orientation, factors, home_motion, run_home,
+    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, XYZW, home_orientation, factors, home_motion, run_home,
 )
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
@@ -102,7 +102,7 @@ def main(argv=None):
     args.task = args.task or "reach"
     if args.wrist_zero and args.task != "button":
         parser.error("--wrist-zero requires --task button")
-    route = task_route(args.task)
+    route = LAB_TASK_START
     limits = Limits.lab_task(args.task)
     preview = dict(task=args.task, controller_startup=args.prepare_controller and not args.wrist_zero,
                    required_gripper="open" if args.wrist_zero or args.task in DYNAMIC_TASKS else "closed",

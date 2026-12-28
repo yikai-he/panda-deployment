@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from panda_deployment import franky_motion as fm
+from panda_deployment.lab_tasks import TASKS
 from panda_deployment.control_protocol import ActionPreview, LAB_REACH_TASK, REACH_TASK, decode, encode
 from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary
 from panda_deployment.policy import reach_environment, task_control, verify_artifact_contract
@@ -271,13 +272,11 @@ def test_dynamic_tasks_require_open_feedback_and_correct_wrist(rig):
     assert ctrl.status == "disarmed"
 
 
-@pytest.mark.parametrize("task,stream,degrees,allowed", [
-    ("button", True, 1.5, True), ("button", True, 3., True),
-    ("button", True, 3.001, False), ("button", False, 1.5, False),
-    ("window_close", True, 1.5, False), ("reach", True, 1.5, False),
-    ("hammer", True, 1.5, False), ("push_cuboid", True, 1.5, False),
+@pytest.mark.parametrize("task", TASKS)
+@pytest.mark.parametrize("stream,degrees,allowed", [
+    (True, 1.5, True), (True, 3., True), (True, 3.001, False), (False, 1.5, False),
 ])
-def test_button_stream_orientation(task, stream, degrees, allowed):
+def test_lab_stream_orientation(task, stream, degrees, allowed):
     import math
     limits = fm.Limits.lab_task(task)
     def pose(deg):
@@ -288,6 +287,6 @@ def test_button_stream_orientation(task, stream, degrees, allowed):
     if allowed:
         assert fm.check_motion_envelope(*args, stream=stream) == 0.
     else:
-        bound = 3 if task == "button" and stream else 1
+        bound = 3 if stream else 1
         with pytest.raises(ValueError, match=rf"orientation deviation from start {degrees:.6f} deg exceeds {bound} deg"):
             fm.check_motion_envelope(*args, stream=stream)

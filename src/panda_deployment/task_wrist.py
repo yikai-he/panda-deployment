@@ -18,7 +18,7 @@ class WristTransfer:
     end: tuple
     source_xyzw: tuple
     measured_start: tuple
-    factor: float = .003
+    factor: float
 
     @classmethod
     def plan(cls, sample, raw, cmd, quat, target, route):
@@ -96,7 +96,7 @@ class WristTransfer:
 
     @property
     def timeout(self):
-        # Preserve the reviewed deadline for both wrist profiles.
+        # Keep the supervision deadline independent of the planning factor.
         return 15 + abs(self.end[6] - self.start[6]) / .006
 
     def motion(self, sdk):

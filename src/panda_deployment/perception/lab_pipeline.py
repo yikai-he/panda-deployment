@@ -167,6 +167,7 @@ class LabPipeline:
                 repository=repository, weights=weights,
                 mesh=mesh, debug_dir=Path(output) / "debug" / key))
             pose = PoseValidationConfig(max_translation_step_m=0.10,
+                                        max_rotation_step_deg=90. if key == "hammer_body" else None,
                                         register_mask_center_max_m=0.15 if key == "hammer_body" else 0.07)
             pipelines[key] = PerceptionPipeline(
                 key, detector, estimator, PipelineConfig(mask=mask, pose=pose,

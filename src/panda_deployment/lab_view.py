@@ -36,6 +36,9 @@ def render(builder, episode, rgb, K, objects, tcp, goal, status, progress, sampl
             rgb = draw_cad_overlay(rgb, pose, K, corners[key], box_color=ORANGE[::-1] if boxes else None,
                                    show_axes=debug)
     image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    if boxes and "hammer_body" in poses:
+        from .perception.hammer_pose import draw_hammer
+        draw_hammer(image, poses["hammer_body"], K)
     camera_world = invert(builder.world_camera)
     task = episode.task
 

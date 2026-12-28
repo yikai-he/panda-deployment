@@ -319,6 +319,7 @@ def test_hammer_build_uses_one_foundationpose(monkeypatch, tmp_path):
     monkeypatch.setattr(lab, "FoundationPoseEstimator", fake_estimator)
     pipeline = lab.LabPipeline.build("hammer", None, tmp_path)
     assert calls == ["hammer_body"]
+    assert pipeline.pipelines["hammer_body"].config.pose.max_rotation_step_deg == 90.
     assert isinstance(pipeline.pipelines["nail_disk"], lab.NailTracker)
     pipeline.pipelines["nail_disk"].axis.estimate()
     pipeline.pipelines["hammer_body"].estimator.track()

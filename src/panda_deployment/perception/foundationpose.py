@@ -182,6 +182,15 @@ class FoundationPoseEstimator:
             if state is None or tuple(state.shape) != (4, 4):
                 raise ValueError("registration did not initialize FoundationPose tracking state")
             result = self._pose_result(pose)
+            if self.config.mesh.name == "hammer_body.obj":
+                from .hammer_pose import resolve_registration
+                centered = state.detach().cpu().numpy() if hasattr(state, "detach") else state
+                result, flipped = resolve_registration(result, centered, frame.K, mask)
+                if flipped:
+                    # track_one consumes pose_last in centered mesh coordinates.
+                    updated = state.clone() if hasattr(state, "clone") else state.copy()
+                    updated[:3, :2] *= -1
+                    self._estimator.pose_last = updated
             self._registered = True
             return result
         except Exception as exc:

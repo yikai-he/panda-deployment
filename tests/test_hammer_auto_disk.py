@@ -55,10 +55,12 @@ def test_freeze_and_track(tmp_path,decisions,center):
     f,mask = synthetic(center)
     tracker = NailTracker(SimpleNamespace(detect=lambda _: SimpleNamespace(confidence=.97,mask=mask)), d.nail)
 
-    def sample(i):
+    def sample(i, reversed_head=False):
         stamp = i*125000000
         img = replace(f,frame_number=i,timestamp_ns=stamp,acquisition_monotonic_ns=stamp)
         obj = poses("hammer",i)
+        rotation = np.diag([-1,-1,1]) if reversed_head else np.eye(3)
+        obj["hammer_body"].T_frame_object[:3,:3] = XFORM[:3,:3].T @ rotation
         obj["hammer_body"].T_frame_object[:3,3] = [0.,0.,.6]
         obj["nail_disk"] = tracker.process_frame(img)
         assert obj["nail_disk"].valid
@@ -73,6 +75,10 @@ def test_freeze_and_track(tmp_path,decisions,center):
     np.testing.assert_allclose(data["goal_base_m"], center-[.034,0,0],atol=.001)
     np.testing.assert_allclose(data["nail_initialization"]["zero_base_m"],center,atol=.001)
     np.testing.assert_allclose(d.episode.axis,[0.,-1.,0.])
+    assert data["hammer_orientation"]["initial_angle_deg"] < .1
+    with pytest.raises(ValueError, match="Hammer orientation"):
+        sample(11, reversed_head=True)
+    assert not json.loads((tmp_path/"setup.json").read_text())["setup_valid"]
     frozen = d.nail.zero.copy()
     goal = d.episode.goal.copy()
     for travel in (.0,.034,.05):

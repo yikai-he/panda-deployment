@@ -9,6 +9,7 @@ import numpy as np
 from .experiment_log import write_json
 from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M
 from .perception.cube_symmetry import upright_button_rotation, upright_cuboid_rotation
+from .perception.hammer_pose import MAX_INITIAL_ANGLE_DEG, draw_hammer, initial_angle
 from .perception.task_observation import vector3
 from .perception.transforms import invert, transform_point
 
@@ -114,10 +115,12 @@ def button_placement(primary, goal, layout=None):
                 goal_tcp_margins_mm=gaps.tolist(), goal_in_target_workspace=usable, message=message)
 
 
-def overlay(path, frame, base_camera, positions):
+def overlay(path, frame, base_camera, positions, *, hammer_pose=None):
     """Save an RGB preview without needing a display on the GPU host."""
     import cv2
     image = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR)
+    if hammer_pose is not None:
+        draw_hammer(image, hammer_pose, frame.K)
     camera_base = invert(base_camera)
     for i, (name, xyz) in enumerate(positions.items()):
         color = (0, 255, 0) if name == "goal" else (0, 180, 255)
@@ -207,6 +210,17 @@ class Initialization:
         poses = {key: self.base_world @ self.builder.object_world(frame, packet.poses, key)
                  for key in self.builder.targets}
         positions = {key: pose[:3, 3] for key, pose in poses.items()}
+        hammer_pose = None
+        if self.episode.task == "hammer":
+            hammer_pose = packet.poses["hammer_body"].T_frame_object
+            rotation = poses["hammer_body"][:3, :3]
+            angle = initial_angle(rotation)
+            if not angle <= MAX_INITIAL_ANGLE_DEG:
+                overlay(self.output / "setup.png", frame, self.base_camera, positions, hammer_pose=hammer_pose)
+                message = (f"Hammer orientation error {angle:.1f} deg exceeds {MAX_INITIAL_ANGLE_DEG:g} deg. "
+                           "Check HEAD along Base +Y and striking face along -X in setup.png.")
+                write_json(self.output / "setup.json", dict(task="hammer", setup_valid=False, error=message))
+                raise ValueError(message)
         if self.phase in ("ready", "rechecking"):
             if generation[1] != self.generation[1] or self.ready_stream != (frame.frame_id, frame.stream_epoch):
                 raise RuntimeError("Tracking or robot session changed after setup")
@@ -302,12 +316,16 @@ class Initialization:
             if np.linalg.norm(zero - disk) > .003:
                 raise ValueError("Restore the nail disk to its calibrated zero")
         overlay(self.output / "setup.png", frame, self.base_camera,
-                dict(goal=goal, **{k: v["position_base_m"] for k, v in estimates.items()}))
+                dict(goal=goal, **{k: v["position_base_m"] for k, v in estimates.items()}),
+                hammer_pose=hammer_pose)
         data = dict(task=self.episode.task, geometry=self.geometry, initial=estimates,
                     goal_base_m=goal.tolist(), goal_world_m=self.episode.goal.tolist(),
                     goal_source="reference" if self.reference else self.episode.mode,
                     captured_goal=self.captured, frame_number=frame.frame_number, timestamp_ns=frame.timestamp_ns,
                     tcp_base_m=vector3(row["tcp_base_m"]).tolist(), width_m=row["width_m"], setup_valid=True)
+        if hammer_pose is not None:
+            data["hammer_orientation"] = dict(initial_angle_deg=angle, head_axis_base=rotation[:, 1].tolist(),
+                                              striking_axis_base=(-rotation[:, 0]).tolist())
         if self.episode.task == "push_cuboid":
             if self.episode.mode == "auto":
                 distance = round(self.episode.push_delta[0] * 1000)

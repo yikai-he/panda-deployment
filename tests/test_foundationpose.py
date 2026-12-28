@@ -139,3 +139,41 @@ def test_configured_weights_must_match_files_seen_by_pinned_backend(tmp_path):
     model_files = foundationpose_model_files(repository, supplied)
     assert len(model_files) == 4
     assert all(path.is_relative_to(supplied) for path in model_files)
+
+
+def test_hammer_registration_persists_visual_direction_in_tracking(adapter):
+    from dataclasses import replace
+    from panda_deployment.perception import hammer_pose as hp
+
+    adapter.config = replace(adapter.config, mesh=hp.ROOT / "configs/lab_cad/hammer_body.obj")
+    camera = RGBDFrame(np.zeros((480, 640, 3), np.uint8), np.ones((480, 640), np.float32),
+                       np.array([[800.,0.,320.],[0.,800.,240.],[0.,0.,1.]]), 0, None, "camera")
+    offset = np.eye(4)
+    offset[:3, 3] = [.00345951, .005, 0.]
+    centered = np.array([[0.,1.,0.,0.], [1.,0.,0.,0.], [0.,0.,-1.,.7], [0.,0.,0.,1.]])
+    original = centered @ np.linalg.inv(offset)
+    opposite = centered @ np.diag([-1.,-1.,1.,1.]) @ np.linalg.inv(offset)
+    backend = adapter._estimator
+
+    def register(**kwargs):
+        backend.pose_last = centered.copy()
+        return original.copy()
+
+    backend.register = register
+    backend.track_one = lambda **kwargs: backend.pose_last @ np.linalg.inv(offset)
+    for expected in (original, opposite):
+        mask = hp.silhouette(expected, camera.K, camera.depth_m.shape).astype(bool)
+        np.testing.assert_allclose(adapter.register(camera, mask), expected, atol=1e-6)
+        np.testing.assert_allclose(adapter.track(camera), expected, atol=1e-6)
+        image = camera.rgb.copy()
+        hp.draw_hammer(image, expected, camera.K)
+        assert image.any()
+    ambiguous = mask | hp.silhouette(original, camera.K, mask.shape).astype(bool)
+    with pytest.raises(RuntimeError, match="Uncertain hammer head"):
+        adapter.register(camera, ambiguous)
+    with pytest.raises(RuntimeError, match="Uncertain hammer head"):
+        adapter.register(camera, np.roll(mask, 180, axis=0))
+    with pytest.raises(RuntimeError, match="requires successful registration"):
+        adapter.track(camera)
+    with pytest.raises(ValueError, match="mesh center"):
+        hp.resolve_registration(original, original, camera.K, mask)

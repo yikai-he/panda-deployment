@@ -32,6 +32,7 @@ def test_history_and_reflex_tail(tmp_path):
     trace.capture(ctrl, 516*20_000_000, 516)
     trace.close()
     report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
+    assert "hammer_shadow" not in report
     rows = report["samples"]
     assert report["summary_index"] == 512 and len(rows) == 514
     assert rows[0]["robot_ms"] == 60 and report["max_host_gap_ms"] == 20
@@ -53,3 +54,51 @@ def test_trace_failure_does_not_change_read(caplog):
     ctrl.contact_trace = NS()
     assert ctrl._read_native() is raw
     assert ctrl.contact_trace is None and "Contact trace disabled" in caplog.text
+
+
+def test_hammer_shadow_warns_once_and_never_issues_commands(tmp_path):
+    import time
+    from unittest.mock import Mock
+
+    adapter, limits = load_lab_controller("hammer", None)
+    robot = NS(move=Mock(), stop=Mock())
+    ctrl = Controller(None, robot, limits, Mock())
+    diag = ctrl.diagnostics
+    diag.event = Mock()
+    trace = ctrl.contact_trace = ContactTrace(tmp_path, adapter)
+    ctrl.status = "moving"
+    ctrl.command = NS(sequence=966)
+    ctrl.submitted_target_ee_base_m = (.43, -.04, .11)
+    try:
+        for episode in (1, 2):
+            diag.begin("test", episode, "action-task", adapter.policy_task, 200, (.43, -.04, .149))
+            diag.accepted = 38
+            trace.target = (.43, -.04, .04)
+            for i in range(7):
+                ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
+                                           registers=dict(gPR=226, gPO=128, gOBJ=2))
+                robot.state = frame(i+episode*10, robot_mode=NS(name="Move"),
+                                    O_F_ext_hat_K=[0,0,-12 if episode == 1 else 0,0,0,0],
+                                    current_errors=["cartesian_reflex"] if episode == 1 and i == 6 else [])
+                ctrl.read()
+                assert not ctrl.read_failed and ctrl.status == "moving"
+            trace.finish(ctrl, time.monotonic_ns(), "moving", "test", False, None)
+            diag.open = False
+    finally:
+        trace.close()
+    robot.move.assert_not_called()
+    robot.stop.assert_not_called()
+    ctrl.publish_result.assert_not_called()
+    warnings = [call for call in diag.event.call_args_list if call.args[1] == "hammer_descent_shadow"]
+    assert len(warnings) == 1 and warnings[0].args[0] == "WARNING"
+    report = json.loads((tmp_path / "contact_test_1.json").read_text())
+    shadow = report["hammer_shadow"]
+    hit = shadow["first_warning"]
+    assert hit["command_sequence"] == 966 and hit["accepted_steps"] == 38
+    assert hit["fz_n"] == -12 and hit["vz_mm_s"] == 0
+    assert hit["gap_mm"] == pytest.approx(report["samples"][3]["tcp_z_error_mm"])
+    assert shadow["reflex_observed"] and shadow["device_lead_ms"] == 60
+    assert shadow["host_lead_ms"] > 0
+    later = json.loads((tmp_path / "contact_test_2.json").read_text())["hammer_shadow"]
+    assert later["first_warning"] is None and not later["reflex_observed"]
+    assert later["device_lead_ms"] is None

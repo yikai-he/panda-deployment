@@ -11,6 +11,8 @@ import numpy as np
 
 from .franky_readonly import _error_names
 from .gripper import gripper_width
+from .hammer_shadow import DescentScreen, summarize
+from .lab_tasks import HAMMER_POLICY
 from .perception.transforms import rotation_xyzw, validate_transform
 
 LOG = logging.getLogger("rosout.panda_hardware")
@@ -76,6 +78,8 @@ class ContactTrace:
         self.directory, self.adapter = directory, adapter
         self.history = deque(maxlen=512)
         self.target = self.tail = None
+        self.screen = DescentScreen()
+        self.warning = None
         self.queue = Queue(maxsize=2)
         self.worker = Thread(target=self._write, name="contact-trace", daemon=True)
         self.worker.start()
@@ -97,6 +101,34 @@ class ContactTrace:
             if len(samples) == 10 or ready.is_set():
                 self._end_tail()
 
+    def observe_hammer(self, sample, diag):
+        """Use the validated pose and the same raw snapshot retained for the trace."""
+        if self.warning is not None or not self.history:
+            return
+        try:
+            now, _, raw, grip, step, sequence, target = self.history[-1]
+            width = gripper_width(grip, now, dynamic=True, policy=diag.policy)
+            gap = None
+            if target is not None and width is not None:
+                tcp = self.adapter.tcp_position_base(sample.ee_position_base_m,
+                                                     sample.ee_quaternion_base_xyzw, width=width)
+                gap = (tcp[2] - target[2]) * 1000
+            wrench = getattr(raw, "O_F_ext_hat_K", None)
+            if wrench is not None:
+                wrench = tuple(map(float, wrench))
+            vz = self.screen.observe(dict(robot_ms=sample.robot_time_ms, robot_mode=sample.robot_mode,
+                                          current_errors=sample.current_errors, command_sequence=sequence,
+                                          joint_collision=raw.joint_collision, cartesian_collision=raw.cartesian_collision,
+                                          ee_base_m=sample.ee_position_base_m, tcp_z_error_mm=gap,
+                                          O_F_ext_hat_K=wrench))
+            if vz is not None:
+                self.warning = dict(monotonic_ns=now, robot_ms=sample.robot_time_ms, accepted_steps=step,
+                                    command_sequence=sequence, fz_n=float(wrench[2]), gap_mm=gap, vz_mm_s=vz)
+                diag.event("WARNING", "hammer_descent_shadow", advisory_only=True, **self.warning)
+        except Exception:
+            self.screen.reset_window()
+            diag.diagnostic_errors += 1
+
     def _end_tail(self):
         if self.tail is not None:
             self.tail[1].set()
@@ -105,6 +137,8 @@ class ContactTrace:
     def finish(self, controller, end, stage, reason, requested, confirmed):
         diag = controller.diagnostics
         self.target = None
+        warning, self.warning = self.warning, None
+        self.screen = DescentScreen()
         feedback = list(getattr(diag, "gripper_feedback", ()))
         if not self.history and not feedback:
             return
@@ -114,6 +148,8 @@ class ContactTrace:
                     force_threshold=controller.limits.force_threshold, torque_threshold=controller.limits.torque_threshold)
         self.tail = ([], Event()) if controller.status == "fault" else None
         try:
+            if diag.policy == HAMMER_POLICY:
+                meta["hammer_shadow"] = warning
             meta["gripper_events"] = list(getattr(diag, "gripper_events", ()))
             self.queue.put_nowait((meta, list(self.history), self.tail, feedback))
         except Full:
@@ -140,6 +176,8 @@ class ContactTrace:
                     ready.set()
                     samples.extend(extra)
                 rows = [_row(s, meta["end_ns"], self.adapter) for s in samples]
+                if "hammer_shadow" in meta:
+                    meta["hammer_shadow"] = summarize(meta["hammer_shadow"], rows)
                 if self.adapter.pads is not None:
                     meta["gripper_feedback"] = list(_feedback_rows(feedback, meta["policy"]))
                 meta["max_host_gap_ms"] = max(((b[0]-a[0])/1e6 for a, b in zip(samples, samples[1:])), default=None)

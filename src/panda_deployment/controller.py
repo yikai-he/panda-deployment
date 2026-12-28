@@ -203,6 +203,9 @@ class Controller:
                     self.log.exception("Franky state read failed in controller status %s (%s)", status, reason)
         else:
             self.read_failed = False
+            if (self.contact_trace is not None and self.diagnostics.open
+                    and self.diagnostics.policy == LAB_POLICY_IDS["hammer"]):
+                self.contact_trace.observe_hammer(sample, self.diagnostics)
 
     def state(self):
         self.sequence += 1

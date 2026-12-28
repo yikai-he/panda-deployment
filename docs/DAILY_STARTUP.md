@@ -101,3 +101,13 @@ ls -t outputs/contact_*.json | head -1
 - 4090 和 Opti 各自使用本机单调时钟。只在同一主机内计算时间差。
 
 等待 gPR 回显时，控制器仍可接纳新鲜 XYZ，跳过新夹爪分量（`awaiting_echo`）。若延迟回显后收到的决策引用了回显前的状态，仍跳过该夹爪分量（`pre_echo_state`）。跳过的分量不排队补发。末步、暂停及 500 ms 回显超时保护维持原规则。
+
+### Hammer 下降受阻预警（只读）
+
+Opti 在每轮 Hammer 任务中最多发出一次 `hammer_descent_shadow` 英文警告。它只记录一次候选事件，不会触发制动、改变策略指令或替代原有碰撞保护。
+
+当 TCP 比已提交的目标高至少 5 mm、实测 EE 垂直速度绝对值不超过 5 mm/s、基座系 Fz ≤ −8 N，且三个条件同时保持至少 20 ms 时记录。速度采用至少 40 ms 的设备时间窗口。开度缺失、时间戳重复、倒退或间隔超过 50 ms 会重置检测窗口。碰撞或错误样本不能产生预警。
+
+在本轮 `outputs/contact_*.json` 中查找 `hammer_shadow`。首次匹配的指令、步数、设备时间、主机时间、Fz、高度差与垂直速度保存在 `first_warning`。无匹配时为 `null`。`reflex_observed` 表示保留的样本中是否记录到当前错误 `cartesian_reflex`。如果预警之后记录到该错误，`device_lead_ms` 和 `host_lead_ms` 分别给出两种时钟上的样本间隔。该间隔不代表实际停车时间或可用制动余量。
+
+[离线回放说明](../offline_experiments/hammer_contact/README.md)包含不同外力条件和缺帧情况下的比较方法。

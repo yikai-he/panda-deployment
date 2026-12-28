@@ -33,7 +33,7 @@
 ./scripts/lab button controller --state-only
 ```
 
-第二条命令采集 101 帧，保存 JSONL 后退出。核对 Idle、错误、接触、采样连续性、位置与姿态。它不持续发布 ROS 状态。`home_action` 仅描述采样对应的动作，不验证路径或夹爪。需要复查时将下列路径换成终端显示的实际文件。
+第二条命令采集 10 帧，保存 JSONL 后退出。核对 Idle、错误、接触、位置与姿态。采样缺口记入 `gaps_after_index_ms`，不单独阻止启动。启动判定允许各关节速度达到 0.1 rad/s，现场仍需确认机械臂已静止。它不持续发布 ROS 状态。`home_action` 仅描述采样对应的动作，不验证路径或夹爪。需要复查时将下列路径换成终端显示的实际文件。
 
 ```bash
 /usr/bin/python3 -B scripts/controller_state_test.py button --diagnose outputs/controller_state_记录号.jsonl

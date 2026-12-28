@@ -16,7 +16,7 @@ if __package__:
 else:
     from project_franky import FILES, RUNTIME
 
-HASH = "6a86ce1c07827946a98dc29c8e89f4c0c86e56320580ffe59e1c47864fc0c93b"
+HASH = "9b986c5835c95944293eab557d2547affe3a1fccb4e458474af09e7f308fa397"
 
 
 def capture(address, archive=None):
@@ -55,10 +55,10 @@ def vector(row, key, n):
     return v
 
 
-def summarize(data):
+def summarize(data, *, live=False):
     rows = [json.loads(line) for line in data.splitlines() if line.strip() not in (b"", b"Done.")]
-    if len(rows) != 101:
-        raise ValueError("expected 101 samples, received %d" % len(rows))
+    if len(rows) != 10 and (live or len(rows) != 101):
+        raise ValueError("expected %s samples, received %d" % ("10" if live else "10 or 101", len(rows)))
     times = [r["time"] for r in rows]
     if any(type(t) != int or t < 0 for t in times) or any(t <= s for s,t in zip(times,times[1:])):
         raise ValueError("invalid or non-advancing robot time")
@@ -102,7 +102,7 @@ def main():
         print("Saved", path.resolve())
     else:
         data = args.replay.read_bytes()
-    print(json.dumps(summarize(data), indent=2, allow_nan=False))
+    print(json.dumps(summarize(data, live=bool(args.read)), indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

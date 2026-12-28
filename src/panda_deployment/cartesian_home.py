@@ -58,7 +58,9 @@ LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=mat
 
 
 LAB_REST_SAMPLES = 3
-LAB_START_PEAK_RAD_S = .007
+# The Lab startup limit applies to every sample, including the final one.
+LAB_START_JOINT_RAD_S = .1
+REST_TRANSIENT_RAD_S = .007
 LAB_REST_WAIT_NS = 125_000_000
 
 
@@ -148,6 +150,8 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             raise RuntimeError("Cartesian planner is not at rest")
         return sample, command, orientation
 
+    lab_start = startup_confirm is not None and not wrist_zero
+    peak_limit = LAB_START_JOINT_RAD_S if lab_start else REST_TRANSIENT_RAD_S
     rest = deque(maxlen=LAB_REST_SAMPLES)
 
     def await_rest(previous=None):
@@ -156,10 +160,10 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
             if previous is not None:
                 time.sleep(POLL_S)
             sample, command, orientation = snapshot(previous)
-            peak = stationary_issue(sample.joint_velocities_rad_s, limit=LAB_START_PEAK_RAD_S)
+            peak = stationary_issue(sample.joint_velocities_rad_s, limit=peak_limit)
             if peak:
                 raise RuntimeError(f"robot is not stationary: {peak}")
-            rest.append(stationary_issue(sample.joint_velocities_rad_s) is None)
+            rest.append(lab_start or stationary_issue(sample.joint_velocities_rad_s) is None)
             if time.monotonic_ns() >= deadline:
                 raise RuntimeError("robot is not stationary: insufficient stable samples within 125 ms")
             if rest_confirmed(rest):

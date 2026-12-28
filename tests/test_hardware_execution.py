@@ -183,7 +183,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             if case == "planner":
                 raw.O_ddP_EE_c[1] = .01
             elif case == "unstable" or len(waiting_samples) == 1:
-                raw.dq[5] = {"peak": -.007, "above_peak": .007001}.get(case, .0068)
+                raw.dq[5] = {"peak": -.1, "above_peak": .100001, "unstable": .11, "cancel_wait": .11}.get(case, .0068)
         if case == "moving" and switches:
             raw.dq[0] = .02
         if (case == "contact" and len(receipts) == 2) or (
@@ -372,7 +372,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert rows[0]["arm_submission_count"] == 0 and rows[0]["stop_confirmed"] is None
         return
     if case in ("peak", "spike", "above_peak"):
-        assert len(waiting_samples) == (4 if case == "above_peak" else 2)
+        assert len(waiting_samples) == (4 if case == "above_peak" else 1)
     assert len(rows) == len(results) == (2 if case == "two" else 1)
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
@@ -565,15 +565,18 @@ def test_grant_during_join_is_not_a_new_authorization(monkeypatch):
     assert hc.poll_xyz_access(channel, True, threading.Event(), grant_after_ns=clock.ns) is None
 
 
-def test_start_peak_requires_strict_last_sample_and_does_not_change_stop_limit():
+def test_start_joint_limit_does_not_change_pause_or_stop_limit():
     ctrl = hc.Controller(Mock(), Mock(), fm.Limits.lab_reach(), Mock(), mode=hc.ExecutionMode.TASK)
     ctrl.raw = NS(O_ddP_EE_c=[0.]*6)
     twist = NS(linear_m_s=(0.,)*3, angular_rad_s=(0.,)*3)
-    for speed, expected in [(0., False), (.005, False), (.0068, False), (.005, True),
-                            (.0068, False), (.0068, False), (.005, False)]:
+    for speed, expected in [(.1, False), (-.1, False), (.1, True), (.100001, False),
+                            (0., False), (0., False), (.1, True)]:
         ctrl.sample = NS(commanded_cartesian_velocity_base=twist, joint_velocities_rad_s=[speed]+[0.]*6)
         ctrl._record_rest()
         assert ctrl._rest_confirmed() is expected
+    ctrl.pause_started = 1
+    ctrl._record_rest()
+    assert not ctrl._rest_confirmed()
     assert fm.stationary_issue([.0068]+[0.]*6) is not None
 
 

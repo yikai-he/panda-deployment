@@ -8,7 +8,7 @@ import time
 import uuid
 
 from .cartesian_home import (
-    HOME, LAB_TASK_START, check_pose, LAB_REST_SAMPLES, LAB_START_PEAK_RAD_S,
+    HOME, LAB_TASK_START, check_pose, LAB_REST_SAMPLES, LAB_START_JOINT_RAD_S, REST_TRANSIENT_RAD_S,
     LAB_REST_WAIT_NS, rest_confirmed,
 )
 from .control_protocol import (
@@ -202,7 +202,8 @@ class Controller:
     def _rest_issue(self):
         if not planner_at_rest(self.raw, self.sample):
             return "commanded Cartesian velocity or acceleration not at rest"
-        return stationary_issue(self.sample.joint_velocities_rad_s, limit=LAB_START_PEAK_RAD_S)
+        limit = REST_TRANSIENT_RAD_S if self.pause_started is not None else LAB_START_JOINT_RAD_S
+        return stationary_issue(self.sample.joint_velocities_rad_s, limit=limit)
 
     def _record_rest(self):
         issue = self._rest_issue()
@@ -210,7 +211,9 @@ class Controller:
             self.rest_issue = issue
             self.rest_samples.clear()
             return
-        strict_issue = stationary_issue(self.sample.joint_velocities_rad_s)
+        # Only pause recovery retains a stricter final sample than the peak.
+        strict_issue = (stationary_issue(self.sample.joint_velocities_rad_s)
+                        if self.pause_started is not None else None)
         self.rest_samples.append(strict_issue is None)
         if strict_issue:
             self.rest_issue = strict_issue

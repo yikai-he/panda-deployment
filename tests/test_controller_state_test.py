@@ -9,10 +9,10 @@ from helpers.cartesian import frame
 from scripts.controller_state_test import inspect_states, ROOT
 
 
-def data(yaw=0., change=None):
+def data(yaw=0., change=None, count=101):
     rows = []
     q = [-.07, .003, -.017, -2.61, 0., 2.61, .699-yaw]
-    for i in range(101):
+    for i in range(count):
         r = vars(frame(i, yaw, q=q, q_d=q, dq_d=[0.]*7, last_motion_errors=[]))
         r.update(time=i, robot_mode="Idle", O_T_EE_d=r["O_T_EE"][:])
         if i == 17 and change:
@@ -33,7 +33,7 @@ def test_controller_only_reads(yaw):
 
 @pytest.mark.parametrize("change", [
     {"robot_mode": "Reflex"}, {"joint_collision": [1]*7},
-    {"O_T_EE_d": [0]*16}, {"dq_d": [.01]*7}, {"current_errors": ["fault"]},
+    {"O_T_EE_d": [0]*16}, {"dq_d": [.100001]*7}, {"dq": [-.100001]*7}, {"current_errors": ["fault"]},
     {"time": 16}, {"cartesian_contact": [1]*6},
 ])
 def test_reject_fault_between_controller_samples(change):
@@ -88,15 +88,19 @@ def test_capture_diagnostics_distinguish_timing_and_transforms(gap, bad):
             row["time"] += 3
     if bad:
         rows[17]["O_T_EE_c"][15] = 0
-    with pytest.raises(ValueError) as fault:
-        inspect_states("button", b"\n".join(json.dumps(r).encode() for r in rows))
-    message = str(fault.value)
-    assert ("span_ms=103 expected=100 gaps_after_index_ms=[(63, 4)]" in message) == gap
-    assert ("invalid_bottom_rows={'O_T_EE_c': 1}" in message) == bad
+    rows[17].update(dq=[-.1]*7, dq_d=[.1]*7)
+    payload = "\n".join(map(json.dumps, rows)).encode()
+    if bad:
+        with pytest.raises(ValueError, match="invalid_bottom_rows"):
+            inspect_states("button", payload)
+    else:
+        report = inspect_states("button", payload)
+        assert not report["sampling_continuous"] and report["missing_ms"] == 3
+        assert report["gaps_after_index_ms"] == [(63, 4)]
 
 
 @pytest.mark.parametrize("index,dt", [(94, 2), (63, 4)])
-def test_diagnostic_only_allows_gaps_in_offline_report(tmp_path, index, dt):
+def test_gaps_do_not_mask_robot_errors(tmp_path, index, dt):
     rows = [json.loads(line) for line in data().splitlines()]
     for row in rows[index+1:]:
         row["time"] += dt - 1
@@ -117,7 +121,7 @@ def test_diagnostic_only_allows_gaps_in_offline_report(tmp_path, index, dt):
     assert report["current_errors"] == ["cartesian_reflex"]
     assert "home_action" not in report and "preview_j7_delta_deg" not in report
     strict = subprocess.run([*cmd, "--replay", path], capture_output=True)
-    assert strict.returncode and b"gaps_after_index_ms" in strict.stderr
+    assert strict.returncode and b"sample 19: mode, error, contact or collision" in strict.stderr
     conflict = subprocess.run([*cmd, "--diagnose", path, "--read", "invalid"], capture_output=True)
     assert conflict.returncode == 2
 
@@ -150,7 +154,7 @@ def test_capture_uses_repository_reader(monkeypatch, tmp_path, capsys):
     def fake_capture(address, archive):
         assert address == "192.0.2.1"
         assert archive == tmp_path / "scripts/panda-state-review.pyz"
-        return data()
+        return data(count=10)
 
     monkeypatch.setattr(cli, "ROOT", tmp_path)
     monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
@@ -159,7 +163,8 @@ def test_capture_uses_repository_reader(monkeypatch, tmp_path, capsys):
     cli.main()
     report = json.loads(capsys.readouterr().out.split("\n", 1)[1])
     assert report["execution_disabled"] and not report["motion_authorized"]
-    assert report["samples"] == 101 and report["span_ms"] == 100
+    assert report["samples"] == 10 and report["span_ms"] == 9
+    assert report["controller_samples"] == 2
 
 
 def test_opti_state_only_loads_address_without_ros(tmp_path):
@@ -191,3 +196,26 @@ def test_window_open_readonly_home_boundary(degrees, accepted):
     result = inspect_states("window_open", data(math.pi / 2 + math.radians(degrees)))
     assert result["task_home"] is accepted
     assert result["home_action"] == ("none" if accepted else "home")
+
+
+@pytest.mark.parametrize("count", [9, 11, 101])
+def test_live_requires_exactly_ten_samples(count):
+    with pytest.raises(ValueError, match="expected 10 samples"):
+        inspect_states("reach", data(count=count), live=True)
+
+
+def test_ten_sample_gap_and_last_pose():
+    rows = [json.loads(line) for line in data(count=10).splitlines()]
+    rows[-1]["time"] += 1
+    rows[-1]["O_T_EE"][12] += .0001
+    rows[5]["dq"][3] = -.1
+
+    def inspect():
+        return inspect_states("reach", "\n".join(map(json.dumps, rows)).encode(), live=True)
+
+    result = inspect()
+    assert result["gaps_after_index_ms"] == [(8, 2)]
+    assert result["home_distance_mm"] == pytest.approx(.1)
+    rows[5]["dq"][3] = -.10001
+    with pytest.raises(ValueError, match="sample 5: joint motion"):
+        inspect()

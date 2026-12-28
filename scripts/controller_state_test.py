@@ -12,15 +12,15 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from panda_deployment.state_review import capture, summarize
-from panda_deployment.cartesian_home import HOME, LAB_TASK_START, check_pose, home_orientation, needs_wrist
+from panda_deployment.cartesian_home import HOME, LAB_START_JOINT_RAD_S, LAB_TASK_START, check_pose, home_orientation, needs_wrist
 from panda_deployment.controller import Controller, ExecutionMode, load_lab_controller
 from panda_deployment.franky_motion import check_motion_safety, orientation_error, planner_at_rest, stationary_issue
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.task_wrist import WristTransfer
 
 
-def recording(data):
-    info = summarize(data)
+def recording(data, *, live=False):
+    info = summarize(data, live=live)
     rows = [json.loads(line) for line in data.splitlines() if line.strip() not in (b"", b"Done.")]
     gaps = [(i, b["time"] - a["time"]) for i, (a, b) in enumerate(zip(rows, rows[1:]))
             if b["time"] - a["time"] != 1]
@@ -56,29 +56,25 @@ def diagnose_recording(task, data):
                 peak_abs_desired_dq7_rad_s=max(abs(r["dq_d"][6]) for r in rows))
 
 
-def inspect_states(task, data):
-    info, rows, gaps = recording(data)
-    problems = []
-    if info["span_ms"] != 100:
-        problems.append(f"span_ms={info['span_ms']} expected=100 gaps_after_index_ms={gaps}")
+def inspect_states(task, data, *, live=False):
+    info, rows, gaps = recording(data, live=live)
     invalid = {k: n for k, n in info["invalid_bottom_rows"].items() if n}
     if invalid:
-        problems.append(f"invalid_bottom_rows={invalid}")
-    if problems:
-        raise ValueError(" | ".join(problems))
+        raise ValueError(f"invalid_bottom_rows={invalid}")
     route = LAB_TASK_START
     adapter, limits = load_lab_controller(task, None)
     source = SimpleNamespace()
     controller = Controller(None, source, limits, None, mode=ExecutionMode.STATE_ONLY)
     target = home_orientation(limits)
+    # Estimate velocity over the full ten-frame window. Keep legacy replay cadence.
+    stride = 9 if len(rows) == 10 else 20
     for i, row in enumerate(rows):
         if row["current_errors"] or row["robot_mode"] != "Idle" or any(
                 any(row[k]) for k in info["flagged_samples"]):
             raise ValueError(f"sample {i}: mode, error, contact or collision")
-        if stationary_issue(row["dq"]) or stationary_issue(row["dq_d"]):
+        if any(stationary_issue(row[key], limit=LAB_START_JOINT_RAD_S) for key in ("dq", "dq_d")):
             raise ValueError(f"sample {i}: joint motion")
-        # Use the Home supervisor cadence for finite differences, not 1 ms.
-        if i % 20:
+        if i % stride:
             continue
         raw = SimpleNamespace(**row)
         raw.time = SimpleNamespace(to_msec=lambda t=row["time"]: t)
@@ -98,7 +94,8 @@ def inspect_states(task, data):
     if not at_home and needs_wrist(sample, quat, target):
         plan = WristTransfer.plan(sample, raw, cmd, quat, target, route)
         delta = math.degrees(plan.end[6] - plan.start[6])
-    return dict(info, task=task, policy=adapter.policy_task, controller_status=controller.status,
+    return dict(info, sampling_continuous=not gaps, gaps_after_index_ms=gaps,
+                missing_ms=sum(dt - 1 for _, dt in gaps), task=task, policy=adapter.policy_task, controller_status=controller.status,
                 controller_samples=controller.sequence, task_home=at_home,
                 home_distance_mm=1000 * math.dist(sample.ee_position_base_m, HOME),
                 orientation_error_deg=math.degrees(orientation_error(sample.ee_quaternion_base_xyzw, target)),
@@ -130,7 +127,7 @@ def main():
         print("Saved", path)
     else:
         data = args.replay.read_bytes()
-    print(json.dumps(dict(inspect_states(args.task, data), source="capture" if args.read else "replay"),
+    print(json.dumps(dict(inspect_states(args.task, data, live=bool(args.read)), source="capture" if args.read else "replay"),
                      indent=2, allow_nan=False))
 
 

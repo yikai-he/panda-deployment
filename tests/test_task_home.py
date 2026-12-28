@@ -68,7 +68,7 @@ def test_transfer(rig, task, source, target):
 def test_already_home(rig, task):
     q = start_xyzw(task)
     confirm = Mock()
-    run(rig, task, [frame(i, 2*math.atan2(q[2], q[3])) for i in range(3)], confirm)
+    run(rig, task, [frame(i, 2*math.atan2(q[2], q[3]), dq=[-.1]*7) for i in range(3)], confirm)
     assert rig.events[-1] == "already_home"
     confirm.assert_not_called()
     rig.robot.move.assert_not_called()

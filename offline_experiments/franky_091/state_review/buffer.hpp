@@ -24,6 +24,6 @@ class StateBuffer {
   }
 
  private:
-  std::array<franka::RobotState, 101> states_{};
+  std::array<franka::RobotState, 10> states_{};
   std::size_t count_ = 0;
 };

@@ -47,7 +47,10 @@ def test_wrapper_and_no_unattended_execution(rig, monkeypatch, capsys):
         cli.main(args + ["--check-sdk"])
     rig.sdk.RobotState = frame(0)
     waypoint_mock(rig.sdk)
+    install = Mock()
+    monkeypatch.setattr("panda_deployment.final_brake.install", install)
     assert cli.main(["--check-sdk"]) == 0
+    install.assert_called_once()
     rig.sdk.CartesianPoseStopMotion.assert_called_once()
     backend.assert_not_called()
 

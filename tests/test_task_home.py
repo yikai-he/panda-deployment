@@ -372,6 +372,8 @@ def test_reviewed_connection_requires_pinned_sdk_and_matching_limits(monkeypatch
     from panda_deployment import franky_motion as motion
     import sys
     sdk = Mock()
+    install = Mock()
+    monkeypatch.setattr("panda_deployment.final_brake.install", install)
     monkeypatch.setitem(sys.modules, "franky", sdk)
     check = Mock(return_value={"matches_target_python_abi_and_versions": False})
     monkeypatch.setattr(motion, "check_sdk", check)
@@ -384,6 +386,7 @@ def test_reviewed_connection_requires_pinned_sdk_and_matching_limits(monkeypatch
     sdk.Robot.assert_not_called()
     check.return_value["matches_target_python_abi_and_versions"] = True
     motion.open_robot(limits, "mock", reviewed_task="window_close")
+    install.assert_called_once_with(sdk, limits)
     sdk.Robot.assert_called_once_with("mock", default_torque_threshold=limits.torque_threshold,
                                       default_force_threshold=limits.force_threshold,
                                       realtime_config=sdk.RealtimeConfig.Enforce)

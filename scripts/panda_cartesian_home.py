@@ -128,6 +128,10 @@ def main(argv=None):
                 raise RuntimeError(f"missing Franky RobotState.{field}")
         home_motion(franky, limits)
         franky.CartesianPoseStopMotion()
+        if not args.wrist_zero:
+            from panda_deployment.final_brake import install
+            install(franky, limits)
+            preview["final_brake_checked"] = True
         from panda_deployment.task_wrist import WristTransfer
         # Exercise the actual binding and read back a synthetic absolute pose.
         # This object is discarded in this SDK-only process.
@@ -156,7 +160,7 @@ def main(argv=None):
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
         with gripper_guard(args.task, wrist_zero=args.wrist_zero) as monitor:
-            sdk, robot = open_robot(limits, address, reviewed_task=args.task)
+            sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True)
             run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
                      startup_confirm=confirm_startup, monitor=monitor,
                      wrist_zero=args.wrist_zero)

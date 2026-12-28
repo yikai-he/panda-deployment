@@ -27,7 +27,7 @@ def rig(tmp_path, monkeypatch):
     route = home.HomePoseLimits(1., .00005, .001)
     sdk = SimpleNamespace(Affine=Mock(), ReferenceType=SimpleNamespace(Absolute="absolute"),
                           RelativeDynamicsFactor=Mock(), CartesianMotion=Mock(return_value="home"),
-                          CartesianPoseStopMotion=Mock(return_value="stop"))
+                          FinalBrake=Mock(return_value="stop"), CartesianPoseStopMotion=Mock(return_value="stop"))
     robot = Mock()
     robot.poll_motion.return_value = True
     robot.join_motion.return_value = True

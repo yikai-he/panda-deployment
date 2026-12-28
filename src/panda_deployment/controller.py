@@ -22,6 +22,7 @@ from .franky_motion import (
     commanded_pose, ee_distances, landing_tolerance_m, planner_at_rest, stationary_issue,
     stop_motion, validate_cartesian_target,
 )
+from .final_brake import make_brake
 from .franky_readonly import FrankyReadOnlyBackend
 from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_width, lab_open, lab_closed
 from .lab_tasks import DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS, TASK_BY_POLICY, start_xyzw
@@ -603,7 +604,18 @@ class Controller:
                               stage=stage, reason=reason, status=self.status,
                               stop_requested=requested, stop_confirmed=confirmed)
 
-    def _interrupt_motion(self, fault, task_finished, *, window=False):
+    def _brake_sample(self, previous):
+        sample = self.reader.read_state()
+        check_sample_timing(sample, previous, self.limits)
+        check_motion_safety(sample, self.raw, self.limits, active=True)
+        commanded, _ = commanded_pose(self.raw)
+        if math.dist(sample.ee_position_base_m, commanded) > self.limits.tracking_error_limit_m:
+            raise RuntimeError("tracking error during final stop")
+        check_motion_envelope(sample, self.start, self.command.target_ee_position_base_m,
+                              self.limits, stream=True)
+        return sample
+
+    def _interrupt_motion(self, fault, task_finished, *, window_check=None):
         """Poll before interrupting a stream. Stationarity is checked separately."""
         if self.streaming and self.command is not None and not self.joined and not task_finished:
             try:
@@ -611,11 +623,25 @@ class Controller:
             except Exception:
                 self.fault_reason = self.fault_reason or "motion_supervision_failed"
         if self.command is not None and not self.joined:
-            self.log_termination("interrupt", level=logging.WARNING, reason=fault or "stop_requested")
             # A finite last target or a hardware fault goes directly to StopMove when interrupted.
             smooth = self.streaming and not self.finishing_task and self.fault_reason is None
+            window = window_check is not None
+            normal_end = smooth and window and self.pause_started is None
+            self.log_termination("interrupt", level=logging.WARNING,
+                                 reason="final_brake" if normal_end else fault or "stop_requested")
+            previous = self.sample
+
+            def supervise():
+                nonlocal previous
+                previous = self._brake_sample(previous)
+                issue = window_check()
+                if issue and issue != "gripper_pending":
+                    raise RuntimeError(issue)
+
             self.joined, sdk_error = stop_motion(
                 self.robot, lambda event, **fields: self.log_termination(event, level=logging.WARNING, **fields),
+                final_brake=(lambda: make_brake(self.sdk, self.limits)) if normal_end else None,
+                supervise=supervise if normal_end else None,
                 sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2,
                 smooth_pending=smooth and self.pause_started is not None,
                 fail_on_smooth_timeout=window or self.pause_started is not None,
@@ -662,7 +688,7 @@ class Controller:
         if diag.open and diag.warnings and self.finishing_task:
             diag.final_joined = self.joined if diag.final_submitted else None
             diag.final_idle = self.final_idle_confirmed
-        interrupt_failed = self._interrupt_motion(fault, task_finished, window=window) is False
+        interrupt_failed = self._interrupt_motion(fault, task_finished, window_check=window_check) is False
         if interrupt_failed:
             confirmed = False
         if task_finished:
@@ -672,16 +698,11 @@ class Controller:
             previous_ms = self.sample.robot_time_ms if self.sample is not None else -1
             try:
                 while time.monotonic() < deadline:
-                    sample = self.reader.read_state()
-                    check_sample_timing(sample, None, self.limits)
                     if window:
-                        check_motion_safety(sample, self.raw, self.limits, active=True)
-                        commanded, _ = commanded_pose(self.raw)
-                        if math.dist(sample.ee_position_base_m, commanded) > self.limits.tracking_error_limit_m:
-                            raise RuntimeError("tracking error during final stop")
-                        check_motion_envelope(sample, self.start, self.command.target_ee_position_base_m,
-                                              self.limits, stream=True)
+                        sample = self._brake_sample(None)
                     else:
+                        sample = self.reader.read_state()
+                        check_sample_timing(sample, None, self.limits)
                         check_robot_interlocks(sample, self.raw, self.limits, active=True)
                     if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
                             and stationary_issue(sample.joint_velocities_rad_s) is None):

@@ -602,7 +602,7 @@ def cartesian_motion(sdk, target, orientation, dynamics: ResolvedDynamics, *, ho
 
 
 def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
-                fail_on_smooth_timeout=False, smooth_pending=False):
+                fail_on_smooth_timeout=False, smooth_pending=False, final_brake=None, supervise=None):
     """Return whether the control thread exited and any unexpected SDK error."""
     failure = None
     # Never submit a replacement joint trajectory for a stop (Franky v0.9.1).
@@ -612,11 +612,23 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
             # A manual cancellation during registration joins the existing
             # brake. Faults still take the immediate StopMove path below.
             if not submitted:
-                stop = sdk.CartesianPoseStopMotion()
+                stop = final_brake() if final_brake else sdk.CartesianPoseStopMotion()
                 robot.move(stop, asynchronous=True)
                 submitted = True
-            if robot.join_motion(timeout=STOP_WAIT_S):
-                return True, None
+            if supervise is None:
+                if robot.join_motion(timeout=STOP_WAIT_S):
+                    return True, None
+            else:
+                deadline = time.monotonic() + STOP_WAIT_S
+                while time.monotonic() < deadline:
+                    if robot.join_motion(timeout=POLL_S):
+                        return True, None
+                    try:
+                        supervise()
+                    except Exception as exc:
+                        # The motion is still live. Force the existing StopMove fallback.
+                        failure = exc
+                        break
         except Exception as exc:
             failure = exc
             emit("controlled_stop_failed", error=repr(exc))
@@ -629,10 +641,12 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
                 emit("controlled_stop_motion_error", error=repr(poll_error))
                 return True, poll_error
         else:
-            if fail_on_smooth_timeout:
-                # Still perform StopMove below, but preserve failure of the requested stop.
-                failure = TimeoutError("controlled_stop_timeout")
-            emit("controlled_stop_timeout")
+            if failure is not None:
+                emit("final_brake_interrupted", error=repr(failure))
+            else:
+                if fail_on_smooth_timeout:
+                    failure = TimeoutError("controlled_stop_timeout")
+                emit("controlled_stop_timeout")
     # libfranka StopMove preempts the control loop and may yield a ControlException.
     for attempt in range(1, attempts + 1):
         stop_error = join_error = None
@@ -661,7 +675,7 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
     return False, failure
 
 
-def open_robot(limits, address, *, reviewed_task=None):
+def open_robot(limits, address, *, reviewed_task=None, home_only=False):
     if limits.configuration_source != "hardware_explicit":
         raise ValueError("offline limits cannot open a hardware connection")
     from .lab_tasks import HOME_TASKS
@@ -670,6 +684,9 @@ def open_robot(limits, address, *, reviewed_task=None):
     if not check_sdk()["matches_target_python_abi_and_versions"]:
         raise RuntimeError("Reviewed project SDK mismatch")
     import franky
+    if not home_only:
+        from .final_brake import install
+        install(franky, limits)
     return franky, franky.Robot(
         address, default_torque_threshold=limits.torque_threshold,
         default_force_threshold=limits.force_threshold,

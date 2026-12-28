@@ -134,6 +134,9 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                 grants.append(b"stop")
     robot.move.side_effect = move
     def join(*, timeout):
+        if case == "window_close" and delayed and not robot.stop.called:
+            clock.sleep(timeout)
+            return clock.ns - switches[0] >= 460_000_000
         if case in ("fallback", "pause_cancel_timeout") and not robot.stop.called:
             clock.sleep(timeout)
             return False
@@ -374,6 +377,13 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
+    if case in ("button", "window_close") and not (endpoint or stream or delayed):
+        rig.sdk.FinalBrake.assert_called_once()
+        rig.sdk.CartesianPoseStopMotion.assert_not_called()
+        assert rig.sdk.FinalBrake.call_args.args[0] == limits.dynamics.factors
+        assert rig.sdk.FinalBrake.call_args.args[-1] == limits.max_speed
+    if case in ("manual", "contact", "pause_cancel_braking", "pause_cancel_timeout"):
+        rig.sdk.FinalBrake.assert_not_called()
     if case == "contact":
         assert "contact" in results[-1].detail
     if case == "pause_cancel_braking":
@@ -600,3 +610,36 @@ def test_dynamic_echo_deadline_and_timing_log(delay_ms):
     assert observe(delay_ms + 102, 10) is None
     assert observe(delay_ms + 204, 0) == "robotiq_target_not_acknowledged"
     assert events[-1][0] == "robotiq_echo_lost"
+
+
+@pytest.mark.parametrize("event", ["settled", "contact", "reflex", "construction", "timeout"])
+def test_supervised_final_brake(rig, monkeypatch, event):
+    clock = Clock()
+    monkeypatch.setattr(fm, "time", clock)
+    robot = rig.robot
+    robot.poll_motion.return_value = False
+    if event == "construction":
+        rig.sdk.FinalBrake.side_effect = ValueError("invalid limits")
+
+    def join(*, timeout):
+        if robot.stop.called:
+            return True
+        assert timeout == fm.POLL_S
+        clock.sleep(timeout)
+        if event == "reflex":
+            raise RuntimeError("reflex")
+        return event == "settled" and clock.ns - start >= 440_000_000
+
+    robot.join_motion.side_effect = join
+    guard = Mock(side_effect=RuntimeError("contact") if event == "contact" else None)
+    start = clock.ns
+    joined, error = fm.stop_motion(robot, Mock(), sdk=rig.sdk, smooth=True, attempts=1,
+                                   fail_on_smooth_timeout=True, final_brake=rig.sdk.FinalBrake,
+                                   supervise=guard)
+    assert joined
+    assert (error is None) == (event == "settled")
+    assert robot.stop.called == (event in ("contact", "construction", "timeout"))
+    assert guard.call_count == dict(settled=21, contact=1, reflex=0, construction=0, timeout=100)[event]
+    rig.sdk.CartesianPoseStopMotion.assert_not_called()
+    if event == "timeout":
+        assert isinstance(error, TimeoutError)

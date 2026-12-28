@@ -265,6 +265,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     task_settings = grip_pending = grip_sent = None
     grip_sent_ns = 0
     grip_echo = None
+    final_grip_arrived = False
 
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
@@ -505,6 +506,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         controller.diagnostics.final_gripper = entry
 
     def window_check(last_grip):
+        nonlocal final_grip_arrived
         poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
         sample = controller.gripper_sample
         now = time.monotonic_ns()
@@ -525,14 +527,19 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     issue = "robotiq_opening_contact"
                 elif now >= controller.deadline_ns:
                     issue = "motion_completion_timeout"
-                elif (grip_echo.ack_ns is None or outcome not in ("at_target", "closing_contact")
-                      or sample["host_observed_monotonic_ns"] > final_deadline):
-                    issue = ("gripper_pending" if now < final_deadline
-                             else "robotiq_stop_unconfirmed")
+                else:
+                    # Braking may outlast the grip deadline. Require timely arrival
+                    # and continued fresh endpoint feedback throughout the stop.
+                    at_endpoint = grip_echo.ack_ns is not None and outcome in ("at_target", "closing_contact")
+                    final_grip_arrived = at_endpoint and (
+                        final_grip_arrived or sample["host_observed_monotonic_ns"] <= final_deadline)
+                    if not final_grip_arrived:
+                        issue = "gripper_pending" if now < final_deadline else "robotiq_stop_unconfirmed"
         elif not lab_closed(sample, now):
             issue = "lab_reach_gripper_not_closed"
         if dynamic_gripper:
-            record_final_grip(sample, now, "after_arm_stop", issue)
+            phase = "after_arm_stop" if controller.joined else "braking"
+            record_final_grip(sample, now, phase, issue)
         return issue
 
     def stop_gripper():
@@ -882,6 +889,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 elif task_settings is not None and controller.status == "moving" and (not waiting_for_echo or windowed):
                     if windowed and progress.completion_due(now):
                         last_grip = grip_sent
+                        final_grip_arrived = False
                         if dynamic_gripper:
                             record_final_grip(controller.gripper_sample, now, "arm_stop_due")
                         controller.stop(window_check=lambda: window_check(last_grip))

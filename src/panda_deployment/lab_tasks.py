@@ -10,7 +10,7 @@ LAB_POLICY_IDS = {
     "button": "panda-button-lab-v3-r8-closed-x",
     "window_open": "panda-window-open-lab-v3-sim-push-v3-jaw90",
     "window_close": "panda-window-close-lab-v3-sim-push-v3-jaw90",
-    "hammer": "panda-hammer-lab-v3-sim-open-x",
+    "hammer": "panda-hammer-lab-v3-real-v2-fix2-open-x",
 }
 TASKS = tuple(LAB_POLICY_IDS)
 WINDOW_TASKS = ("window_open", "window_close")
@@ -253,6 +253,13 @@ def validate_contract(task, contract):
     key = task
     if not isinstance(layouts, dict) or not isinstance(layouts.get(key), dict):
         raise ValueError(f"Missing layout for {task}")
+    if task == "hammer":
+        spec = layouts[key]
+        tool = layout.get("unconfirmed", {}).get("hammer", {})
+        if (spec.get("placement_version") != "real-v2"
+                or spec.get("nail_xy") != [.3575, .115] or spec.get("nail_half_range_m") != [.0225, .020]
+                or tool.get("head_y") != .075 or tool.get("grasp_shift") != 0 or tool.get("grip_y") != 0):
+            raise ValueError("Expected Hammer Real V2 with a centered grip and 75 mm head offset")
     if task in WINDOW_TASKS:
         spec = layouts[key]
         if (home.get("jaw_axis_base") != [0, 1, 0] or spec.get("opening_sign") != 1

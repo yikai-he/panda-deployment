@@ -22,7 +22,9 @@ def native(task):
     control = dict(sim_freq=200, control_freq=8, scale=.02, horizon=200, reference="measured")
     layouts = dict(reach=dict(radius=.05), push_cube=dict(direction=[0,1], distance=.11, radius=.035),
                    push_cuboid=dict(direction=[1,0], distance=.2, radius=.06),
-                   window={}, window_open={}, hammer={}, button=dict(activation_depth=.015))
+                   window={}, window_open={},
+                   hammer=dict(placement_version="real-v2", nail_xy=[.3575,.115], nail_half_range_m=[.0225,.020]),
+                   button=dict(activation_depth=.015))
     measured = {}
     if task.startswith("window_"):
         layouts[task] = dict(xy=[.565,-.238], yaw=3.141592653589793, yaw_half_range_deg=5, opening_sign=1,
@@ -42,7 +44,7 @@ def native(task):
                                  xy=[.61,-.038], spread=[.02,.12], yaw_half_range_deg=8)
     return dict(reward=task.replace("_", "-")+"-push-v3" if task.startswith("window_") else None, schema="lab-v3", physical_contract="lab-v3-tip70-pad-5", task=task,
                 layout=dict(home=home, measured=measured, hammer_alignment=dict(yaw_deg=-45), control=control, layouts=layouts, estimated=dict(window_stroke=.205 if task.startswith("window_") else .22),
-                            unconfirmed=dict(nail=dict(target=.034)), gripper_mode={task:grip}),
+                            unconfirmed=dict(nail=dict(target=.034), hammer=dict(head_y=.075, grasp_shift=0, grip_y=0)), gripper_mode={task:grip}),
                 home=home["id"], palm_world_wxyz=[0,0,1,0] if task == "hammer" else palm, robot="Panda+Robotiq-2F85",
                 simulator="ManiSkill-PhysX", observation_dim=39, action_dim=4,
                 reference="measured", action_scale=.02, control_freq=8, sim_freq=200, substeps=25,
@@ -332,6 +334,10 @@ def test_all_tasks_launch_the_same_live_pipeline(task, tmp_path, monkeypatch):
 
 def test_hammer_contract_requires_aligned_policy_pose():
     data = native("hammer")
+    legacy = native("hammer")
+    legacy["layout"]["unconfirmed"]["hammer"].update(head_y=.108, grasp_shift=.012, grip_y=-.012)
+    with pytest.raises(ValueError, match="Hammer Real V2"):
+        validate_contract("hammer", legacy)
     with pytest.raises(ValueError):
         validate_contract("hammer", dict(data, palm_world_wxyz=data["layout"]["home"]["palm_world_wxyz"]))
     with pytest.raises(ValueError):

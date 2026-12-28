@@ -285,7 +285,7 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 
 本节的动态夹爪要求适用于 **push_cuboid、window_open、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 保持 MA Home 的 EE 姿态。Window Open 和 Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，使用下述实机姿态。
 
-**Hammer 起始姿态** 实机使用 MA Home 0°，EE 姿态 XYZW 为 [0, 0, 0, 1]。夹爪张开，两指垫中心连线沿 Base X。仿真在首步前旋转 −45° 补偿安装角，实机无需重复补偿。新策略标识为 `panda-hammer-lab-v3-sim-open-x`，两端须同步更新并重启。若当前仍在旧 −45° 姿态，初始化可能转腕回到 0°。先核验现场安装方向、夹爪及往返路线净空。
+**Hammer 起始姿态** 实机使用 MA Home 0°，EE 姿态 XYZW 为 [0, 0, 0, 1]。夹爪张开，两指垫中心连线沿 Base X。仿真在首步前旋转 −45° 补偿安装角，实机无需重复补偿。新策略标识为 `panda-hammer-lab-v3-real-v2-fix2-open-x`，两端须同步更新并重启。若当前仍在旧 −45° 姿态，初始化可能转腕回到 0°。先核验现场安装方向、夹爪及往返路线净空。
 
 **旧配置迁移** 两台机器同步更新。四项动态任务的协议标识包含 `-sim`，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 

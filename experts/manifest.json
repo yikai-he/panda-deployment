@@ -6,10 +6,10 @@
     "checkpoint_sha256": "ee72190c20ff084ac7e6913efd755cefa65a67c9c9c67504c9522dbbff3d63ae"
   },
   "hammer": {
-    "variant": "maniskill_hammer_r6_3072",
+    "variant": "maniskill_hammer_real_v2_fix2_2457k6",
     "training_seed": 0,
-    "transitions": 3072000,
-    "checkpoint_sha256": "ca18b0d9c7819998d74b3139047b10e045e737d15780bc47157820e57cdfc723"
+    "transitions": 2457600,
+    "checkpoint_sha256": "0e6bc43112da1d4ee660d8fb9c9cccd4ecd2e1997b637b512a29f02b117bbc4d"
   },
   "push_cuboid": {
     "variant": "maniskill_sequence_r2_r3",

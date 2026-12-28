@@ -41,6 +41,8 @@ def test_goal_frozen_success_is_not_terminal(task):
     assert final["episode"]["first_success_step"] == 1
     assert manager.terminal is None
     obs[:3] = obs[4:7] = obs[11:14] = [1., 1., 1.]
+    if task == "window_open":
+        obs[4:7] = manager.goal - .130 * manager.axis  # Fully closed.
     while manager.steps < CONTROL["horizon"]:
         assert "preview" in manager.advance(obs, policy)
     result = manager.advance(obs, policy)
@@ -133,6 +135,8 @@ def test_success_only_after_action_200(task):
     manager.goal = np.zeros(3)
     obs = np.ones(39, dtype=np.float32)
     obs[11] = 1.  # Hammer insertion axis is -X.
+    if task == "window_open":
+        obs[4:7] = manager.goal - .130 * manager.axis  # Fully closed.
     policy = LabPolicy(task, mock=True)
     obs[3] = 0.
     for _ in range(200):

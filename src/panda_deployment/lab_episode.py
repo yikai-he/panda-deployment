@@ -39,6 +39,9 @@ class Episode:
         self.mode = data.get("goal_mode", "auto" if isinstance(goal, str) and goal == "auto" else "fixed")
         if self.mode not in ("auto", "fixed", "capture"):
             raise ValueError("Expected goal_mode auto, fixed or capture")
+        # Older generated Open episodes requested two-endpoint capture.
+        if task == "window_open" and self.mode == "capture":
+            self.mode = "auto"
         auto = self.mode == "auto"
         if self.mode == "capture" and not task.startswith(("push_", "window_")):
             raise ValueError("Capture requires a push or window task")
@@ -53,13 +56,13 @@ class Episode:
             self.z = float(data["table_z_base_m"]) + height
             if not np.isfinite(self.z):
                 raise ValueError("Missing measured table height")
-        if task.startswith("window_") and auto:
+        if task == "window_open" and auto:
+            self.axis = self.world_base[:3, 0].copy()
+        elif task == "window_close" and auto:
             closed = vector3(data["closed_marker_base_m"])
             direction = vector3(data["opening_axis_base"])
             if not np.isclose(np.linalg.norm(direction), 1):
                 raise ValueError("Expected unit opening axis")
-            if task == "window_open":
-                self.axis = self.world_base[:3, :3] @ direction
             self.goal = transform_point(self.world_base, closed + self.spec["endpoint_m"] * direction)
         if task == "hammer" and nail is not None and nail.zero is None:
             self.axis = -self.world_base[:3, 0].copy()
@@ -86,6 +89,8 @@ class Episode:
                 self.goal = np.r_[p[:2], self.z]
             elif self.task == "hammer":
                 raise ValueError("Hammer needs a frozen unloaded disk before inference")
+            elif self.task == "window_open":
+                self.goal = p + self.spec["endpoint_m"] * self.axis
             elif self.task.startswith("push_"):
                 self.goal = p + self.world_base[:3, :3] @ self.push_delta
             else:

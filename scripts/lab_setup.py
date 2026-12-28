@@ -32,7 +32,7 @@ def initialize(local, serial=None, ipc=None, sdk=None):
         limits = read(CONFIG / (template + ".example.json"))
         episode.update(goal_world_m="auto", T_cad_task_object={})
         if task in ("window_open", "window_close"):
-            episode.update(goal_mode="capture", window_handle_offset_z_m=-.040)
+            episode.update(goal_mode="auto" if task == "window_open" else "capture", window_handle_offset_z_m=-.040)
         if task in DYNAMIC_TASKS:
             episode["pad_offsets_by_width_m"] = limits["pad_offsets_by_width_m"]
         else:

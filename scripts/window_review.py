@@ -1,4 +1,4 @@
-"""Capture disarmed endpoints, then infer locally after the camera closes."""
+"""Capture the disarmed window setup, then infer locally after the camera closes."""
 import argparse
 import json
 from pathlib import Path

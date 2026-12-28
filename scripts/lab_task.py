@@ -22,7 +22,7 @@ from panda_deployment.lab_site import check_geometry, episode_settings
 def read_contract(cfg, path):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError("训练配置须为 JSON 对象")
+        raise ValueError("Training configuration must be a JSON object")
     contract = data.get("source_contract", data.get("contract", data))
     return check_training(cfg, contract)
 
@@ -86,26 +86,25 @@ def start_controller(args, parser):
         from panda_deployment.controller import load_lab_controller
         load_lab_controller(args.task, None)
         options = [f"lab_task:={args.task}"]
-    auto = ["--auto-init"] if args.auto_init else []
-    if auto:
-        if os.tcgetpgrp(0) != os.getpgrp() or not os.environ.get("PANDA_ROBOT_ADDRESS"):
-            parser.error("Automatic initialization needs a foreground Opti terminal and PANDA_ROBOT_ADDRESS")
-        if args.when_ready:
-            from panda_deployment.robot_state import XYZ_SOCKET
-            if XYZ_SOCKET.exists():
-                parser.error("Existing controller socket. Check the previous controller before startup.")
-            print("LIVE: initialization followed by one automatic policy start on READY.", flush=True)
-        result = subprocess.call([sys.executable, "-I", "-B", "scripts/controller_state_test.py",
-                                  args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]], cwd=ROOT)
-        if result:
-            return result
-        print(f"LIVE {args.task}: automatic gripper activation, endpoint and Home preparation enabled.", flush=True)
+    if os.tcgetpgrp(0) != os.getpgrp() or not os.environ.get("PANDA_ROBOT_ADDRESS"):
+        parser.error("Automatic initialization needs a foreground Opti terminal and PANDA_ROBOT_ADDRESS")
+    from panda_deployment.robot_state import XYZ_SOCKET
+    if XYZ_SOCKET.exists():
+        parser.error("Existing controller socket. Check the previous controller before startup.")
+    print(f"LIVE {args.task}: automatic gripper activation, endpoint and Home preparation enabled. "
+          "Motion may begin without prompts. Software stop is unavailable during preparation.", flush=True)
+    if args.when_ready:
+        print("LIVE: initialization followed by one automatic policy start on READY.", flush=True)
+    result = subprocess.call([sys.executable, "-I", "-B", "scripts/controller_state_test.py",
+                              args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]], cwd=ROOT)
+    if result:
+        return result
     # Reject missing or unpatched SDKs before any gripper preparation.
     for command in (
         ["scripts/panda_cartesian_home.py", "--task", args.task, "--check-sdk"],
-        ["scripts/panda_gripper_init.py", "--prepare-task", args.task, *auto],
+        ["scripts/panda_gripper_init.py", "--prepare-task", args.task, "--auto-init"],
         ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller", "--reviewed-home",
-         "--confirm-fci-and-collision-settings", *auto],
+         "--confirm-fci-and-collision-settings", "--auto-init"],
     ):
         result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
         if result:
@@ -125,7 +124,7 @@ def start_controller(args, parser):
 def list_tasks():
     for task in TASKS:
         cfg = load_task(task)
-        print(task, cfg["gripper_mode"], "Lab 实机入口" if task in HOME_TASKS else "仅离线检查")
+        print(task, cfg["gripper_mode"], "Lab hardware" if task in HOME_TASKS else "Offline only")
     return 0
 
 
@@ -135,35 +134,33 @@ def report(data):
 
 
 def controller_command(args, parser):
-    if args.when_ready and not args.auto_init:
-        parser.error("--when-ready requires --auto-init")
-    if args.start or args.reviewed_home or args.auto_init:
+    if args.start or args.reviewed_home or args.auto_init or args.when_ready:
         if not (args.start and args.reviewed_home and args.task in HOME_TASKS and sys.stdin.isatty()):
             parser.error("Reviewed Lab startup requires an explicit task and a local terminal")
 
     hardware = args.start or args.state_only or args.preview_only
     if hardware != args.confirm_fci_and_collision_settings:
-        parser.error("连接控制器需要显式模式和 --confirm-fci-and-collision-settings")
+        parser.error("Hardware access requires an explicit mode and --confirm-fci-and-collision-settings")
     if hardware and (args.list or args.action or args.contract):
-        parser.error("控制器连接与离线检查选项不可混用")
+        parser.error("Cannot combine hardware access and offline checks")
     if args.state_only:
         if args.task != "reach" or args.episode or args.limits:
-            parser.error("只读状态仅支持 Reach 内置限位")
+            parser.error("State-only mode requires built-in Reach limits")
         return launch_read_only(["lab_task:=reach"])
     if args.preview_only:
         if args.limits and not args.episode:
-            parser.error("预览现场限位需同时提供 --episode --limits")
+            parser.error("Site preview requires both --episode and --limits")
         return controller_preview(args.task, args.episode, args.limits)
     if args.start:
         if args.limits or args.episode:
-            parser.error("Lab-v3 实机执行统一使用内置参数")
+            parser.error("Lab-v3 hardware execution requires built-in settings")
         load_task(args.task)
         return start_controller(args, parser)
     if args.episode and not args.limits:
-        parser.error("执行配置核对需要 --limits")
+        parser.error("Configuration checks require --limits")
     if args.limits:
         if args.task not in SITE_LIMIT_TASKS or args.action or args.contract:
-            parser.error("执行限位文件仅适用于物体任务")
+            parser.error("Site limits apply only to object tasks without diagnostic options")
         from panda_deployment.controller import load_lab_controller
         load_task(args.task)
         adapter, limits = load_lab_controller(args.task, args.limits)
@@ -214,14 +211,14 @@ def policy_command(args, parser):
 
 
 def main(role, argv):
-    parser = argparse.ArgumentParser(allow_abbrev=False, prog="panda_" + role, description="默认仅离线预览，不连接设备")
+    parser = argparse.ArgumentParser(allow_abbrev=False, prog="panda_" + role, description="Offline preview by default. No device connection.")
     if role not in ("controller", "policy"):
         parser.error("Expected controller or policy")
     select = parser.add_mutually_exclusive_group(required=True)
     select.add_argument("--list", action="store_true")
     select.add_argument("--task", choices=TASKS)
-    parser.add_argument("--contract", type=Path, help="离线检查训练 JSON 或导出 manifest")
-    parser.add_argument("--action", type=float, nargs=4, help="离线预览归一化动作")
+    parser.add_argument("--contract", type=Path, help="Check training JSON or an exported manifest offline")
+    parser.add_argument("--action", type=float, nargs=4, help="Preview a normalized action offline")
     parser.add_argument("--episode", type=Path)
     if role == "policy":
         parser.add_argument("--checkpoint", type=Path, help="Lab-v3 SAC Expert 或 fm-state-replay BC 单文件")
@@ -234,17 +231,17 @@ def main(role, argv):
         parser.add_argument("--inference-only", action="store_true", help="启动 L515 和 ROS 状态推理，不发动作")
     else:
         modes = parser.add_mutually_exclusive_group()
-        modes.add_argument("--state-only", action="store_true", help="Reach 内置限位，只发布状态")
-        modes.add_argument("--preview-only", action="store_true", help="只读预览，默认使用内置限位")
+        modes.add_argument("--state-only", action="store_true", help="Publish state only using built-in Reach limits")
+        modes.add_argument("--preview-only", action="store_true", help="Read-only preview using built-in limits by default")
         parser.add_argument("--limits", type=Path)
-        parser.add_argument("--when-ready", action="store_true", help="自动初始化后等待新策略并启动一轮")
-        parser.add_argument("--auto-init", action="store_true", help="自动准备夹爪和任务 Home，可能立即运动")
+        parser.add_argument("--when-ready", action="store_true", help="Start one episode automatically on a new READY after initialization")
+        parser.add_argument("--auto-init", action="store_true", help="Compatibility flag. Reviewed startup always initializes automatically.")
         parser.add_argument("--reviewed-home", action="store_true")
-        modes.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，默认不授权策略")
+        modes.add_argument("--start", action="store_true", help="Automatically prepare the gripper and Home without prompts before ROS startup. May move immediately.")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
     if args.list and (args.action or args.contract):
-        parser.error("列表与离线检查选项不可混用")
+        parser.error("Cannot combine task listing and offline checks")
     try:
         command = policy_command if role == "policy" else controller_command
         return command(args, parser)

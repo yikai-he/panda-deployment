@@ -349,27 +349,6 @@ def test_wrist_rechecks_preview_after_confirmation(rig):
 
 
 
-@pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
-@pytest.mark.parametrize("failure", [0, 1, 2, 3])
-def test_reviewed_start_order(monkeypatch, task, failure):
-    launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 5)])
-    monkeypatch.setattr(lab_task.subprocess, "call", launch)
-    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
-    rc = lab_task.main("controller", ["--task", task, "--start", "--reviewed-home",
-                                      "--confirm-fci-and-collision-settings"])
-    assert rc == (9 if failure else 0)
-    calls = [c.args[0] for c in launch.call_args_list]
-    assert len(calls) == (failure or 4)
-    assert calls[0][-3:] == ["--task", task, "--check-sdk"]
-    if len(calls) > 1:
-        assert calls[1][-2:] == ["--prepare-task", task]
-    if len(calls) > 2:
-        assert calls[2][-5:] == ["--task", task, "--prepare-controller", "--reviewed-home",
-                                 "--confirm-fci-and-collision-settings"]
-    if not failure:
-        assert calls[3][0] == "roslaunch" and "reviewed_home:=" + task in calls[3]
-
-
 def test_reviewed_connection_requires_pinned_sdk_and_matching_limits(monkeypatch):
     from panda_deployment import franky_motion as motion
     import sys
@@ -689,14 +668,17 @@ def test_window_open_handoff_keeps_joint_endpoint_limit(rig, monkeypatch, deg, s
 
 @pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
 @pytest.mark.parametrize("failure", [0, 1, 2, 3, 4])
-def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure):
+@pytest.mark.parametrize("extra", [[], ["--auto-init"]])
+def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp_path):
+    monkeypatch.setattr("panda_deployment.robot_state.XYZ_SOCKET", tmp_path / "fake.sock")
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("unexpected prompt")))
     launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 6)])
     monkeypatch.setattr(lab_task.subprocess, "call", launch)
     monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp())
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
     rc = lab_task.main("controller", ["--task", task, "--start", "--reviewed-home",
-                                      "--confirm-fci-and-collision-settings", "--auto-init"])
+                                      "--confirm-fci-and-collision-settings", *extra])
     assert rc == (9 if failure else 0)
     calls = [c.args[0] for c in launch.call_args_list]
     assert len(calls) == (failure or 5)
@@ -706,19 +688,33 @@ def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure):
     if len(calls) > 2:
         assert calls[2][-3:] == ["--prepare-task", task, "--auto-init"]
     if len(calls) > 3:
-        assert "--prepare-controller" in calls[3] and calls[3][-1] == "--auto-init"
+        assert calls[3][-6:] == ["--task", task, "--prepare-controller", "--reviewed-home",
+                                 "--confirm-fci-and-collision-settings", "--auto-init"]
     if not failure:
         assert calls[4][0] == "roslaunch" and "reviewed_home:=" + task in calls[4]
 
 
+def test_reviewed_start_rejects_background_terminal(monkeypatch):
+    launch = Mock()
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp() + 1)
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", ["--task", "reach", "--start", "--reviewed-home",
+                                    "--confirm-fci-and-collision-settings"])
+    launch.assert_not_called()
+
+
 @pytest.mark.parametrize("kind", ["home", "wrist"])
-def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind):
+def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind, capsys):
     ros = Mock()
     monkeypatch.setitem(lab_task.sys.modules, "rospy", ros)
     monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("unexpected prompt")))
     owner = Mock()
     monkeypatch.setattr("panda_deployment.gripper.check_gripper_owner", owner)
     assert panda_cartesian_home.confirm_startup(kind, automatic=True)
+    assert "Automatic initialization will" in capsys.readouterr().out
     owner.assert_called_once_with(ros)
     owner.side_effect = RuntimeError("owner lost")
     with pytest.raises(RuntimeError, match="owner lost"):
@@ -726,7 +722,8 @@ def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind):
 
 
 @pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
-def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task):
+@pytest.mark.parametrize("extra", [[], ["--auto-init"]])
+def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task, extra):
     from scripts import lab_session
     from panda_deployment import robot_state
     spawn = Mock(return_value=0)
@@ -737,11 +734,8 @@ def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task):
     monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp())
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
-    args = ["--task", task, "--start", "--reviewed-home", "--confirm-fci-and-collision-settings", "--when-ready"]
-    with pytest.raises(SystemExit):
-        lab_task.main("controller", args)
-    launch.assert_not_called()
-    args.append("--auto-init")
+    args = ["--task", task, "--start", "--reviewed-home", "--confirm-fci-and-collision-settings",
+            *extra, "--when-ready"]
     launch.side_effect = [0, 0, 0, 9]
     assert lab_task.main("controller", args) == 9
     spawn.assert_not_called()

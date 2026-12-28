@@ -73,10 +73,10 @@ def gripper_guard(task, *, wrist_zero=False):
 def confirm_startup(kind, *, automatic=False):
     from panda_deployment.gripper import check_gripper_owner
     import rospy
-    action = "仅转动第七关节" if kind == "wrist" else "直线返回任务 Home"
+    action = "rotate joint 7 only" if kind == "wrist" else "move in a straight line to task Home"
     if automatic:
-        print(f"自动初始化将{action}", flush=True)
-    elif input(f"将{action}。确认现场已核验整条路径、线缆、空载夹爪及工装净空，输入 {kind} 确认 ") != kind:
+        print(f"Automatic initialization will {action}.", flush=True)
+    elif input(f"Ready to {action}. Check the full path, cables, empty gripper and fixture clearance. Type {kind} to confirm: ") != kind:
         return False
     check_gripper_owner(rospy)
     return True

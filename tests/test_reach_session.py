@@ -393,8 +393,8 @@ def test_controller_cli_explicit_combined_mode(tmp_path):
     (scripts / "lab_task.py").write_text("import sys; print(*sys.argv[1:])")
     flags = ["--reviewed-home", "--confirm-fci-and-collision-settings"]
     cmd = [scripts / "lab", "window_open", "controller", *flags]
-    for extra in ([], ["--auto-init"], ["--auto-init", "--when-ready"]):
+    for extra in ([], ["--when-ready"], ["--auto-init"], ["--auto-init", "--when-ready"]):
         assert subprocess.check_output(cmd + extra, text=True).split() == [
             "controller", "--task", "window_open", "--start", *flags, *extra]
-    for extra in (["--when-ready"], ["--auto-init", "--when-ready", "--when-ready"]):
+    for extra in (["--when-ready", "--when-ready"], ["--auto-init", "--when-ready", "--when-ready"]):
         assert subprocess.run(cmd + extra).returncode != 0

@@ -191,8 +191,8 @@ def test_reach_preview_uses_current_workspace_for_candidate():
     assert not outside["preview_accepted"] and outside["execution_disabled"]
 
 
-@pytest.mark.parametrize("task", ["reach", *DYNAMIC_TASKS])
-def test_reviewed_home_launch_xml(monkeypatch, task):
+@pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
+def test_reviewed_home_launch_xml(monkeypatch, task, tmp_path):
     import shlex
     import sys
     import xml.etree.ElementTree as ET
@@ -203,6 +203,8 @@ def test_reviewed_home_launch_xml(monkeypatch, task):
     monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg", SimpleNamespace(
         Robotiq2FGripper_robot_input=object, Robotiq2FGripper_robot_output=object))
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
+    monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp())
+    monkeypatch.setattr("panda_deployment.robot_state.XYZ_SOCKET", tmp_path / "fake.sock")
     monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
     for name in ("check_ros_transport", "check_names", "run_controller", "load_gripper_profile"):
         monkeypatch.setattr(hardware, name, Mock())

@@ -46,6 +46,8 @@ python3 scripts/lab_setup.py check --skip-policy
 
 六项实机任务默认最多接纳 **200 步**，首次确认成功后最多再接纳 10 步。固定 200 步对比实验需在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`。保护停止、故障和授权上限始终生效。分析时同时核对 [评估完整性](docs/LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
 
+**启动行为变更**　六个实机任务运行已核验的控制器启动命令后均会自动准备夹爪和 Home，可能立即运动，无需再次输入。加上 [`--when-ready`](docs/LAB_V3_TASKS_CN.md#自动初始化与单轮预授权) 还会预授权下一轮策略。
+
 正式会话由 `scripts/lab` 管理 Reader 和发送端，自动启用[实时画面](docs/LAB_V3_TASKS_CN.md#实时目标显示)。手动模式下，核对本轮目标和 READY 后再在 Opti 单轮授权。评估自动写入[实验日志](docs/LAB_V3_TASKS_CN.md#实验日志)。同一父目录下的 `summary.csv` 按回合汇总感知计分和控制器回执。
 
 ## 代码与工具

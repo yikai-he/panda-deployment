@@ -1096,7 +1096,7 @@ def main(argv=None):
             task = args.authorize_task or []
             if args.authorize_motion_test is not None:
                 task = [args.authorize_motion_test, MOTION_TEST_RSP, MOTION_TEST_RFR]
-                print(f"运动测试授权 {task[0]} 步，Robotiq rSP={task[1]}，rFR={task[2]}", flush=True)
+                print(f"Authorized up to {task[0]} steps with Robotiq rSP={task[1]}, rFR={task[2]}", flush=True)
             if task and (task[0] <= 0 or any(not 0 <= value <= 255 for value in task[1:])):
                 parser.error("task needs positive STEPS and SPEED/FORCE bytes in [0, 255]")
             data = b"stop" if args.stop else " ".join(map(str, [time.monotonic_ns(), *task])).encode("ascii")

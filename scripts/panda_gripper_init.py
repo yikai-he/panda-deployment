@@ -19,7 +19,7 @@ def inspect(sample):
     if not isinstance(sample, dict):
         raise RuntimeError(str(sample))
     if not 0 <= time.monotonic_ns() - sample["host_observed_monotonic_ns"] <= gripper.ROBOTIQ_MAX_AGE_NS:
-        raise RuntimeError("夹爪反馈过期")
+        raise RuntimeError("Stale gripper feedback")
     r = sample["registers"]
     if r["gFLT"]:
         return "fault_byte_nonzero"
@@ -55,7 +55,7 @@ def run(ros, input_type, output_type, activate, task=None):
         while not ros.is_shutdown() and time.monotonic() < deadline:
             count = sub.get_num_connections()
             if count > 1 or (sent and (count != 1 or pub.get_num_connections() != 1)):
-                raise RuntimeError("夹爪驱动连接数量异常")
+                raise RuntimeError("Unexpected gripper driver connection count")
             if count != 1 or not samples:
                 time.sleep(.01)
                 continue
@@ -67,7 +67,7 @@ def run(ros, input_type, output_type, activate, task=None):
                                       high=r["gFLT"] >> 4, low=r["gFLT"] & 15, **r)), flush=True)
                 last = r
             if activate and (r["gOBJ"] in (1, 2) or (status == "reset" and r["gOBJ"] != 0)):
-                raise RuntimeError("激活时检测到接触或异常状态")
+                raise RuntimeError("Contact or abnormal state during gripper activation")
             if task is not None:
                 dynamic = task in DYNAMIC_TASKS
                 check = gripper.lab_open if dynamic else gripper.lab_closed
@@ -86,23 +86,23 @@ def run(ros, input_type, output_type, activate, task=None):
                 # gSTA may reach 3 before the fingers return to the open endpoint.
                 if status == "active_not_open" and r["gGTO"] == 0 and r["gOBJ"] == 0:
                     continue
-                raise RuntimeError(f"未确认激活并张开 {status}，请核实现场状态")
+                raise RuntimeError(f"Activation and opening not confirmed ({status}). Check the gripper.")
             if status != "reset":
-                raise RuntimeError(f"状态 {status}，未发送任何命令")
+                raise RuntimeError(f"Gripper state {status}. No command sent.")
             gripper.check_gripper_owner(ros)
             if pub is None:
                 pub = ros.Publisher(gripper.ROBOTIQ_OUTPUT, output_type, queue_size=1, latch=False)
                 continue
             if pub.get_num_connections() > 1:
-                raise RuntimeError("命令话题存在多个订阅者")
+                raise RuntimeError("Multiple gripper command subscribers")
             if pub.get_num_connections() != 1 or samples:
                 continue
             if inspect(sample) != "reset" or ros.is_shutdown():
-                raise RuntimeError("未确认复位状态")
+                raise RuntimeError("Gripper reset state not confirmed")
             sent = True
             pub.publish(output_type(rACT=1, rGTO=0, rATR=0, rPR=0, rSP=0, rFR=0))
             deadline = time.monotonic() + gripper.ROBOTIQ_MOVE_TIMEOUT_S
-        raise RuntimeError("等待反馈超时或 ROS 关闭，未确认夹爪就绪")
+        raise RuntimeError("Feedback timed out or ROS shut down before gripper readiness was confirmed")
     finally:
         if pub is not None:
             pub.unregister()
@@ -127,7 +127,7 @@ def endpoint(sample, *, allow_intermediate=False):
         if (status == "ready_open" and r["gGTO"] == r["gOBJ"] == r["gPR"] == 0
                 and r["gCU"] == 0):
             return "activation_open"
-    raise RuntimeError(f"夹爪运动、接触、故障或端点未确认，请检查现场 {status} {r}")
+    raise RuntimeError(f"Check gripper motion, contact, fault or unconfirmed endpoint: {status} {r}")
 
 
 def stable_endpoint(ros, input_type, *, allow_intermediate=False):
@@ -137,7 +137,7 @@ def stable_endpoint(ros, input_type, *, allow_intermediate=False):
     if (code != 1 or dict(graph[0]).get(HARDWARE_STATE_TOPIC)
             or any(node in ("/panda_hardware_controller", "/robot_controller")
                    for group in graph for _, nodes in group for node in nodes)):
-        raise RuntimeError("无法确认旧控制器已退出，请检查 ROS 节点")
+        raise RuntimeError("Cannot confirm previous controller exit. Check ROS nodes.")
     samples = deque(maxlen=32)
     sub = ros.Subscriber(gripper.ROBOTIQ_INPUT, input_type,
                          lambda m: samples.append(gripper.gripper_feedback(m)), queue_size=8)
@@ -148,19 +148,19 @@ def stable_endpoint(ros, input_type, *, allow_intermediate=False):
         while not ros.is_shutdown() and time.monotonic() < deadline:
             connections = sub.get_num_connections()
             if connections > 1 or (count and connections != 1):
-                raise RuntimeError("夹爪驱动连接数量异常")
+                raise RuntimeError("Unexpected gripper driver connection count")
             if connections != 1 or not samples:
                 time.sleep(.01)
                 continue
             sample = samples.popleft()
             current = endpoint(sample, allow_intermediate=allow_intermediate), sample["registers"]["gPO"]
             if previous is not None and current != previous:
-                raise RuntimeError("夹爪状态不稳定")
+                raise RuntimeError("Unstable gripper state")
             previous = current
             count += 1
             if count >= 3 and not samples:
                 return current
-        raise RuntimeError("等待稳定夹爪反馈超时或 ROS 关闭")
+        raise RuntimeError("Stable gripper feedback timed out or ROS shut down")
     finally:
         sub.unregister()
 
@@ -176,35 +176,35 @@ def prepare(ros, input_type, output_type, task, *, automatic=False):
         return 0
     activate = initial[0] == "reset"
     action = "open" if position == 0 else "close"
-    prefix = "将先激活并全行程开合，再" if activate else "将"
-    prompt = (f"{task} {initial[0]} gPO={initial[1]}，{prefix}请求 {action} "
-              f"(rPR={position}, rSP={speed}, rFR={force})。确认机械臂和夹爪均已停稳、独占控制、空载、"
-              f"手指与物体已清场，输入 {action} 确认 ")
     if not sys.stdin.isatty():
-        raise RuntimeError(f"{task} 需要现场终端确认 {action}，未发送命令")
+        raise RuntimeError(f"{task} requires a local terminal to {action}. No command sent.")
+    activation = "activate with full gripper travel, then " if activate else ""
+    detail = (f"{task} {initial[0]} gPO={initial[1]}. Will {activation}{action} "
+              f"(rPR={position}, rSP={speed}, rFR={force}).")
     if automatic:
-        print(f"{task} 自动初始化{prefix}请求 {action} (rPR={position}, rSP={speed}, rFR={force})", flush=True)
-    elif input(prompt) != action:
-        raise RuntimeError("夹爪准备未确认，未发送命令")
+        print(f"Automatic initialization: {detail}", flush=True)
+    elif input(f"{detail} Confirm exclusive control, stationary arm and gripper, empty jaws "
+               f"and clear workspace. Type {action} to confirm: ") != action:
+        raise RuntimeError("Gripper preparation not confirmed. No command sent.")
     # Re-read stable feedback immediately before acting in both modes.
     if stable_endpoint(ros, input_type, allow_intermediate=True) != initial:
-        raise RuntimeError("准备期间夹爪状态改变")
+        raise RuntimeError("Gripper state changed during preparation")
     if activate:
         run(ros, input_type, output_type, True)
         initial = stable_endpoint(ros, input_type)
         if initial[0] not in ("activation_open", "open"):
-            raise RuntimeError("激活后未确认张开")
+            raise RuntimeError("Open endpoint not confirmed after activation")
 
     def unchanged(sample):
         if (endpoint(sample, allow_intermediate=True), sample["registers"]["gPO"]) != initial:
-            raise RuntimeError("发令前夹爪状态改变")
+            raise RuntimeError("Gripper state changed before command")
 
     if initial[0] != target:
         gripper.send_gripper(ros, input_type, output_type, position, speed, force,
                         precondition=unchanged)
     final, actual = stable_endpoint(ros, input_type)
     if final != target:
-        raise RuntimeError(f"{task} 未确认夹爪端点 {target}")
+        raise RuntimeError(f"{task} Gripper endpoint {target} not confirmed")
     print(f"{task} gripper ready_{target}, gPO={actual}")
     return 0
 
@@ -214,7 +214,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--task", choices=TASKS, help="Read-only check of the required starting endpoint")
     mode.add_argument("--prepare-task", choices=TASKS, help="Check endpoint and prompt before any motion")
-    mode.add_argument("--activate", action="store_true", help="从无故障复位状态激活，夹爪会全行程开合")
+    mode.add_argument("--activate", action="store_true", help="Activate from a fault-free reset state with full gripper travel")
     parser.add_argument("--auto-init", action="store_true")
     args = parser.parse_args()
     if args.auto_init and not args.prepare_task:
@@ -226,7 +226,7 @@ def main():
         from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_output as Output
         check_ros_transport(networked=True)
         if args.activate and (not sys.stdin.isatty() or input(
-                "激活会全行程开合。确认无负载、手指与物体已清场，输入 activate 确认 ") != "activate"):
+                "Activation cycles the gripper through its full travel. Confirm empty jaws and clearance. Type activate to confirm: ") != "activate"):
             return 2
         rospy.init_node("panda_gripper_init", anonymous=True, disable_rostime=True)
         if args.prepare_task:

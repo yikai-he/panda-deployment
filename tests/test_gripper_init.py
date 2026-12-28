@@ -74,7 +74,7 @@ def test_reopening_does_not_extend_timeout(monkeypatch):
     ros = driver(monkeypatch, chain([{}, {}], repeat(dict(gACT=1, gSTA=3, gPO=222))))
     ticks = iter(range(50))
     monkeypatch.setattr(init.time, "monotonic", lambda: next(ticks))
-    with pytest.raises(RuntimeError, match="超时"):
+    with pytest.raises(RuntimeError, match="timed out"):
         init.run(ros, NS, NS, True)
     ros.Publisher.return_value.publish.assert_called_once()
 
@@ -128,24 +128,31 @@ def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
     ("push_cuboid", CLOSED, OPEN, "open"),
     ("window_open", ACTIVATED, OPEN, "open"), ("window_close", ACTIVATED, OPEN, "open"),
     ("button", OPEN, CLOSED, "close"),
+    ("hammer", CLOSED, OPEN, "open"),
 ])
 @pytest.mark.parametrize("automatic", [False, True])
-def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer, automatic):
+def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer, automatic, capsys):
     confirm = Mock(return_value=answer)
     monkeypatch.setattr("builtins.input", confirm)
     ros = driver(monkeypatch, [old] * 7 + [new] * 4)
     assert init.prepare(ros, NS, NS, task, automatic=automatic) == 0
     assert confirm.call_count == int(not automatic)
+    if automatic:
+        output = capsys.readouterr().out
+        assert f"Will {answer}" in output and output.isascii()
     ros.Publisher.return_value.publish.assert_called_once_with(
         NS(rACT=1, rGTO=1, rATR=0, rPR=new["gPR"], rSP=42, rFR=5))
 
 
-def test_prepare_reset_activates_then_confirms_open(monkeypatch, prepared_site):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_prepare_reset_activates_then_confirms_open(monkeypatch, prepared_site, automatic, capsys):
     confirm = Mock(return_value="open")
     monkeypatch.setattr("builtins.input", confirm)
     ros = driver(monkeypatch, [{}] * 8 + [dict(gACT=1, gSTA=1)] + [ACTIVATED] * 5 + [OPEN] * 4)
-    assert init.prepare(ros, NS, NS, "hammer") == 0
-    confirm.assert_called_once()
+    assert init.prepare(ros, NS, NS, "hammer", automatic=automatic) == 0
+    assert confirm.call_count == int(not automatic)
+    if automatic:
+        assert "activate with full gripper travel" in capsys.readouterr().out
     assert [c.args[0].rGTO for c in ros.Publisher.return_value.publish.call_args_list] == [0, 1]
 
 
@@ -195,7 +202,7 @@ def test_prepare_refuses_running_controller(monkeypatch, prepared_site):
     ros = driver(monkeypatch, [])
     ros.get_master.return_value.getSystemState.return_value = (
         1, "", [[(init.HARDWARE_STATE_TOPIC, ["/active"])], [], []])
-    with pytest.raises(RuntimeError, match="旧控制器"):
+    with pytest.raises(RuntimeError, match="previous controller"):
         init.prepare(ros, NS, NS, "reach")
     ros.Publisher.assert_not_called()
 

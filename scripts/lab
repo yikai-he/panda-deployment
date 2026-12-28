@@ -6,7 +6,8 @@ usage() {
     echo 'Usage: ./scripts/lab TASK COMMAND'
     echo 'TASK: reach | push_cuboid | button | window_open | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
-    echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--auto-init [--when-ready]] | run --reviewed-home'
+    echo 'LIVE: reviewed controller startup automatically prepares the gripper and Home. Motion may begin without prompts.'
+    echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--when-ready] | run --reviewed-home'
     echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, 60s)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy | review (windows only, metaworld)'
@@ -29,10 +30,11 @@ case "$*" in
     exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
         --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS in configs/local/opti.env}" ;;
   'controller --reviewed-home --confirm-fci-and-collision-settings'|\
+  'controller --reviewed-home --confirm-fci-and-collision-settings --when-ready'|\
   'controller --reviewed-home --confirm-fci-and-collision-settings --auto-init'|\
   'controller --reviewed-home --confirm-fci-and-collision-settings --auto-init --when-ready')
     [[ $1 == controller && $2 == --reviewed-home && $3 == --confirm-fci-and-collision-settings ]] || exit 2
-    [[ $# == 3 || ( $# == 4 && $4 == --auto-init ) ||
+    [[ $# == 3 || ( $# == 4 && ( $4 == --auto-init || $4 == --when-ready ) ) ||
        ( $# == 5 && $4 == --auto-init && $5 == --when-ready ) ]] || exit 2
     load_opti_ros hardware
     export PANDA_ROBOT_ADDRESS="${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti}"

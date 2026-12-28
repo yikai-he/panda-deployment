@@ -257,3 +257,39 @@ def test_intermediate_is_not_an_endpoint(monkeypatch, prepared_site):
     with pytest.raises(RuntimeError, match="active_not_open"):
         init.prepare(ros, NS, NS, "hammer")
     ros.Publisher.assert_not_called()
+
+
+ARRIVED = dict(OPEN, gPR=85, gPO=85, gCU=0)
+
+
+@pytest.mark.parametrize("task", ["reach", "button", "push_cuboid", "window_open", "window_close", "hammer"])
+@pytest.mark.parametrize("automatic", [False, True])
+def test_prepare_from_completed_policy_position(monkeypatch, prepared_site, task, automatic):
+    target = CLOSED if task in ("reach", "button") else OPEN
+    prompt = Mock(return_value="close" if target is CLOSED else "open")
+    monkeypatch.setattr("builtins.input", prompt)
+    ros = driver(monkeypatch, [ARRIVED] * 7 + [target] * 4)
+    assert init.prepare(ros, NS, NS, task, automatic=automatic) == 0
+    assert prompt.call_count == int(not automatic)
+    ros.Publisher.return_value.publish.assert_called_once_with(
+        NS(rACT=1, rGTO=1, rATR=0, rPR=target["gPR"], rSP=42, rFR=5))
+
+
+@pytest.mark.parametrize("change", [
+    dict(gOBJ=0), dict(gOBJ=1), dict(gOBJ=2), dict(gFLT=5), dict(gCU=1),
+    dict(gGTO=0), dict(gPR=86), dict(gPO=86), dict(gPR=86, gPO=86),
+    dict(gPR=225, gPO=225), dict(gPR=3, gPO=3),
+])
+@pytest.mark.parametrize("prior", [0, 2, 6])
+def test_no_intermediate_move_after_invalid_or_changed_feedback(monkeypatch, prepared_site, change, prior):
+    ros = driver(monkeypatch, [ARRIVED] * prior + [dict(ARRIVED, **change), ARRIVED])
+    with pytest.raises(RuntimeError):
+        init.prepare(ros, NS, NS, "window_open", automatic=True)
+    ros.Publisher.return_value.publish.assert_not_called()
+
+
+def test_completed_policy_position_cannot_confirm_home(monkeypatch, prepared_site):
+    ros = driver(monkeypatch, [ARRIVED])
+    with pytest.raises(RuntimeError, match="active_not_open"):
+        init.stable_endpoint(ros, NS)
+    ros.Publisher.assert_not_called()

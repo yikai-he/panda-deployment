@@ -109,7 +109,7 @@ def run(ros, input_type, output_type, activate, task=None):
         sub.unregister()
 
 
-def endpoint(sample):
+def endpoint(sample, *, allow_intermediate=False):
     status = inspect(sample)
     r = sample["registers"]
     if r["gOBJ"] not in (1, 2):
@@ -119,13 +119,18 @@ def endpoint(sample):
             return "closed"
         if gripper.lab_open(sample, time.monotonic_ns()):
             return "open"
+        # A completed policy position is a preparation source only, never a Home endpoint.
+        if (allow_intermediate and status == "active_not_open" and r["gGTO"] == 1
+                and r["gOBJ"] == 3 and r["gCU"] == 0 and r["gPR"] == r["gPO"]
+                and gripper.intermediate_position(r["gPO"])):
+            return "intermediate"
         if (status == "ready_open" and r["gGTO"] == r["gOBJ"] == r["gPR"] == 0
                 and r["gCU"] == 0):
             return "activation_open"
     raise RuntimeError(f"夹爪运动、接触、故障或端点未确认，请检查现场 {status} {r}")
 
 
-def stable_endpoint(ros, input_type):
+def stable_endpoint(ros, input_type, *, allow_intermediate=False):
     gripper.check_gripper_topics(ros)
     gripper.check_gripper_owner(ros)
     code, _, graph = ros.get_master().getSystemState()
@@ -148,7 +153,7 @@ def stable_endpoint(ros, input_type):
                 time.sleep(.01)
                 continue
             sample = samples.popleft()
-            current = endpoint(sample), sample["registers"]["gPO"]
+            current = endpoint(sample, allow_intermediate=allow_intermediate), sample["registers"]["gPO"]
             if previous is not None and current != previous:
                 raise RuntimeError("夹爪状态不稳定")
             previous = current
@@ -165,7 +170,7 @@ def prepare(ros, input_type, output_type, task, *, automatic=False):
     load_lab_controller(task, None)
     speed, force = session_grip(task)
     target, position = ("open", 0) if task in DYNAMIC_TASKS else ("closed", 255)
-    initial = stable_endpoint(ros, input_type)
+    initial = stable_endpoint(ros, input_type, allow_intermediate=True)
     if initial[0] == target:
         print(f"{task} gripper ready_{target}, gPO={initial[1]}. No command sent.")
         return 0
@@ -182,7 +187,7 @@ def prepare(ros, input_type, output_type, task, *, automatic=False):
     elif input(prompt) != action:
         raise RuntimeError("夹爪准备未确认，未发送命令")
     # Re-read stable feedback immediately before acting in both modes.
-    if stable_endpoint(ros, input_type) != initial:
+    if stable_endpoint(ros, input_type, allow_intermediate=True) != initial:
         raise RuntimeError("准备期间夹爪状态改变")
     if activate:
         run(ros, input_type, output_type, True)
@@ -191,7 +196,7 @@ def prepare(ros, input_type, output_type, task, *, automatic=False):
             raise RuntimeError("激活后未确认张开")
 
     def unchanged(sample):
-        if (endpoint(sample), sample["registers"]["gPO"]) != initial:
+        if (endpoint(sample, allow_intermediate=True), sample["registers"]["gPO"]) != initial:
             raise RuntimeError("发令前夹爪状态改变")
 
     if initial[0] != target:

@@ -132,3 +132,86 @@ def test_policy_build_shares_auto_axis_without_local_file(tmp_path, decisions, m
         cli.run_perception("hammer",episode=task_path("hammer"),output=tmp_path/"run",
                            live=camera,checkpoint=task_path("hammer"),task_stream=True,
                            calibration=tmp_path/"site")
+
+
+@pytest.mark.parametrize("deg,narrow,expected", [
+    (4.9, False, "accepted"), (5.1, False, "angle_exceeded"),
+    (0., True, "insufficient_spread"), (6., True, "insufficient_spread+angle_exceeded"),
+])
+def test_nail_fit_report(decisions, tmp_path, deg, narrow, expected):
+    import cv2
+    from panda_deployment.perception.nail_diagnostics import NailDiagnostics, summarize
+
+    f, mask = synthetic(tilt=np.tan(np.deg2rad(deg)))
+    if narrow:
+        f.depth_m[:, :86] = 0
+        f.depth_m[:, 114:] = 0
+    detection = SimpleNamespace(confidence=.95, mask=mask)
+    log = NailDiagnostics(tmp_path)
+    tracker = NailTracker(SimpleNamespace(detect=lambda _: detection), decisions.nail, log)
+    pose = tracker.process_frame(f)
+    tracker.process_frame(replace(f, frame_number=f.frame_number + 1))
+    row = json.loads((log.directory / "fit.jsonl").read_text().splitlines()[0])
+    assert row["result"] == expected, row
+    assert row["angle_deg"] == pytest.approx(deg, abs=.01)
+    assert (row["minor_mm"] < 9.) == narrow
+    assert row["residual_rms_mm"] < .001
+    assert pose.valid == (expected == "accepted")
+    assert ("spread insufficient" in (pose.failure_reason or "")) == narrow
+    assert ("angle exceeded" in (pose.failure_reason or "")) == (deg > 5)
+    assert cv2.imread(str(log.directory / (expected + ".png"))).shape == (440, 960, 3)
+    assert len(list(log.directory.glob("*.png"))) == 1
+    summary = summarize(log.directory)
+    assert summary["outcomes"] == {expected: 2}
+    assert ("angle_deg" in summary) == (not narrow)
+    assert summary["angle_exceeded_with_adequate_spread"] == (2 if deg > 5 and not narrow else 0)
+
+
+def test_no_stale_fit_after_detection_loss_or_freeze(decisions, tmp_path):
+    from panda_deployment.perception.nail_diagnostics import NailDiagnostics
+
+    f, mask = synthetic()
+    detection = SimpleNamespace(confidence=.95, mask=mask)
+    items = iter([detection, None, detection])
+    log = NailDiagnostics(tmp_path)
+    tracker = NailTracker(SimpleNamespace(detect=lambda _: next(items)), decisions.nail, log)
+    assert tracker.process_frame(f).valid
+    assert not tracker.process_frame(f).valid
+    decisions.nail.freeze(CENTER)
+    assert tracker.process_frame(f).valid
+    ok, missing = map(json.loads, (log.directory / "fit.jsonl").read_text().splitlines())
+    assert ok["result"] == "accepted" and missing["result"] == "no_mask"
+    assert "angle_deg" not in missing
+
+
+def test_camera_only_nail_diagnosis(tmp_path, monkeypatch, capsys):
+    import sys
+    from contextlib import nullcontext
+    from scripts import hammer_nail_diagnose as cli
+
+    f, mask = synthetic(tilt=.1)
+    local = tmp_path / "configs/local"
+    local.mkdir(parents=True)
+    (local / "camera.yaml").write_text(json.dumps({"live": {"camera": {"frame_id": "camera"}}}))
+    (local / "calibration.yaml").write_text(json.dumps(dict(
+        camera_frame="camera", status="calibrated", reference="synthetic", T_base_camera=XFORM.tolist())))
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "validate_camera", lambda _: object())
+    monkeypatch.setattr(cli, "LiveFrameSource", lambda *a, **kw: nullcontext([f, f, f]))
+    monkeypatch.setattr(cli, "resources", lambda *_: (
+        dict(objects={"nail_disk": {}}, device="cpu", confidence=.3), {"nail_disk": (None, "nail.pt", "nail")}))
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda _: object()))
+    monkeypatch.setattr(cli, "InstanceMask", lambda *a, **kw: SimpleNamespace(
+        detect=lambda _: SimpleNamespace(confidence=.97, mask=mask)))
+    monkeypatch.setattr(sys, "argv", ["test", "--frames", "2"])
+    cli.main()
+    output, = (tmp_path / "outputs").iterdir()
+    report = json.loads((output / "nail_diagnostics/summary.json").read_text())
+    assert report["frames"] == report["angle_exceeded_with_adequate_spread"] == 2
+    assert report["angle_only_counts_deg"]["5"] == 0
+    assert report["angle_only_counts_deg"]["6"] == 2
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["test", "--report", str(output)])
+    monkeypatch.setattr(cli, "capture", lambda *_: pytest.fail("unexpected camera access"))
+    cli.main()
+    assert json.loads(capsys.readouterr().out) == report

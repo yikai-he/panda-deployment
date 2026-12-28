@@ -12,7 +12,8 @@ import yaml
 from ..lab_tasks import ROOT, load_task
 from .assets import resources
 from .foundationpose import FoundationPoseConfig, FoundationPoseEstimator, foundationpose_model_files
-from .nail_axis import NailAxis, NailTracker
+from .nail_axis import AutoNailAxis, NailAxis, NailTracker
+from .nail_diagnostics import NailDiagnostics
 from .segmenter import MaskValidationConfig, Segmentation, keep_largest_component, validate_mask
 from .tracker import PerceptionPipeline, PipelineConfig, PoseValidationConfig, RecoveryConfig
 
@@ -133,7 +134,8 @@ class LabPipeline:
             detector = InstanceMask(YOLO(str(checkpoint)), name, cfg["device"], cfg["confidence"],
                                     LAB_MASK, nms_iou=cfg["objects"][key].get("nms_iou", 0.70))
             if key == "nail_disk":
-                pipelines[key] = NailTracker(detector, axis)
+                diagnostics = NailDiagnostics(output) if isinstance(axis, AutoNailAxis) else None
+                pipelines[key] = NailTracker(detector, axis, diagnostics)
                 continue
             estimator = FoundationPoseEstimator(FoundationPoseConfig(
                 repository=repository, weights=weights,

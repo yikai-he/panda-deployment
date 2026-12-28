@@ -684,3 +684,41 @@ def test_window_open_handoff_keeps_joint_endpoint_limit(rig, monkeypatch, deg, s
     else:
         transfer()
         assert rig.events[-1] == "completed"
+
+
+@pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
+@pytest.mark.parametrize("failure", [0, 1, 2, 3, 4])
+def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure):
+    launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 6)])
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp())
+    monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
+    rc = lab_task.main("controller", ["--task", task, "--start", "--reviewed-home",
+                                      "--confirm-fci-and-collision-settings", "--auto-init"])
+    assert rc == (9 if failure else 0)
+    calls = [c.args[0] for c in launch.call_args_list]
+    assert len(calls) == (failure or 5)
+    assert calls[0][-4:] == ["scripts/controller_state_test.py", task, "--read", "mock"]
+    if len(calls) > 1:
+        assert calls[1][-3:] == ["--task", task, "--check-sdk"]
+    if len(calls) > 2:
+        assert calls[2][-3:] == ["--prepare-task", task, "--auto-init"]
+    if len(calls) > 3:
+        assert "--prepare-controller" in calls[3] and calls[3][-1] == "--auto-init"
+    if not failure:
+        assert calls[4][0] == "roslaunch" and "reviewed_home:=" + task in calls[4]
+
+
+@pytest.mark.parametrize("kind", ["home", "wrist"])
+def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind):
+    ros = Mock()
+    monkeypatch.setitem(lab_task.sys.modules, "rospy", ros)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("unexpected prompt")))
+    owner = Mock()
+    monkeypatch.setattr("panda_deployment.gripper.check_gripper_owner", owner)
+    assert panda_cartesian_home.confirm_startup(kind, automatic=True)
+    owner.assert_called_once_with(ros)
+    owner.side_effect = RuntimeError("owner lost")
+    with pytest.raises(RuntimeError, match="owner lost"):
+        panda_cartesian_home.confirm_startup(kind, automatic=True)

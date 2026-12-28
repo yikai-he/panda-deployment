@@ -105,7 +105,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
     ros.is_shutdown.return_value = False
     once, manual = Mock(), Mock()
     manual.get_num_connections.return_value = 1
-    ros.Publisher.side_effect = lambda topic, *a, **kw: once if topic == session.BUTTON_ONCE else manual
+    ros.Publisher.side_effect = lambda topic, *a, **kw: once if topic == session.ready_topic(task) + "_once" else manual
     ros.Subscriber.return_value.get_num_connections.return_value = 1
     def launch(cmd, **kwargs):
         assert cmd[3:6] == ["policy", "--task", task]
@@ -113,7 +113,8 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
         output = session.Path(cmd[-1])
         output.mkdir(parents=True)
         (output / "setup.json").write_text(json.dumps(dict(setup_valid=True, task=task,
-            placement=dict(in_training_range=not changed, goal_in_target_workspace=True, message="test"))))
+            goal_source="auto", goal_base_m=[.5, 0., .18],
+            placement=dict(in_training_range=not changed, goal_in_target_workspace=True, issues=[], message="test"))))
         (output / "frames.jsonl").touch()
         child = Mock()
         child.poll.return_value = None
@@ -134,11 +135,9 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task):
     grant.assert_not_called()
     assert now[0] == 600
     assert manual.publish.call_count == 2
-    if task == "button":
-        once.publish.assert_called_once_with("cancel" if changed else "controller 123")
-        once.unregister.assert_called_once()
-    else:
-        once.publish.assert_not_called()
+    blocked = changed and task in ("button", "push_cuboid")
+    once.publish.assert_called_once_with("cancel" if blocked else "controller 123")
+    once.unregister.assert_called_once()
     assert ros.Publisher.call_args[0][0] == session.ready_topic(task)
 
 
@@ -158,7 +157,9 @@ def test_changed_session_while_collecting_never_creates_sender(monkeypatch, tmp_
     ros.is_shutdown.return_value = False
     with pytest.raises(RuntimeError, match="Robot session lost"):
         session.policy(ros, str)
-    ros.Publisher.assert_not_called()
+    ros.Publisher.assert_called_once_with(session.ready_topic("reach") + "_once", str, queue_size=1)
+    ros.Publisher.return_value.publish.assert_not_called()
+    ros.Publisher.return_value.unregister.assert_called_once()
     child.send_signal.assert_called_once()
 
 
@@ -210,7 +211,8 @@ def test_missing_or_excessive_gripper_settings(monkeypatch):
     "start", "preview", "timeout", "old_policy", "fault", "stop", "controller_changed",
     "stale", "delayed", "lost", "cancel", "sender_changed", "latched", "wrong_session", "shutdown",
 ])
-def test_button_wait_one_session(monkeypatch, tmp_path, case):
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_wait_one_session(monkeypatch, tmp_path, case, task):
     configure_grip(monkeypatch)
     monkeypatch.setattr(session, "XYZ_SOCKET", tmp_path / "fake.sock")
     monkeypatch.setattr(session.sys.stdin, "isatty", lambda: True)
@@ -221,7 +223,7 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
     socket.return_value.__exit__ = Mock(return_value=False)
     monkeypatch.setattr(session.socket, "socket", socket)
     callbacks = {}
-    sender = "/button_policy_123"
+    sender = f"/{task}_policy_123"
     ros = Mock()
     tick = [0]
     ros.is_shutdown.side_effect = lambda: case == "shutdown" and tick[0] >= 2
@@ -232,8 +234,8 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
     def publish():
         t = tick[0]
         s = state()
-        s.update(start_policy=session.LAB_POLICY_IDS["button"], timestamp_ns=session.time.time_ns())
-        s["measurement"]["gripper_width_m"] = 0.
+        s.update(start_policy=session.LAB_POLICY_IDS[task], timestamp_ns=session.time.time_ns())
+        s["measurement"]["gripper_width_m"] = .08 if task in DYNAMIC_TASKS else 0.
         if t >= 2:
             if case == "controller_changed":
                 s["session_id"] = "other"
@@ -244,14 +246,14 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
         callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
             data=json.dumps(dict(payload=s)), _connection_header=dict(callerid=session.CONTROLLER)))
         if t and case != "timeout" and not (case == "lost" and t > 1):
-            callbacks[session.BUTTON_ONCE](SimpleNamespace(
+            callbacks[session.ready_topic(task) + "_once"](SimpleNamespace(
                 data=(case if case in ("cancel", "wrong_session") else
                       "controller " + str(999999999 if case == "delayed" else session.time.time_ns())),
                 _connection_header=dict(callerid=sender, latching="1" if case == "latched" else "0")))
 
     def subscribe(topic, kind, callback, **kwargs):
         callbacks[topic] = callback
-        if topic == session.BUTTON_ONCE:
+        if topic == session.ready_topic(task) + "_once":
             publish()
         return Mock()
 
@@ -263,7 +265,7 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
         pubs = [(session.HARDWARE_STATE_TOPIC, [session.CONTROLLER])]
         if case == "old_policy" or (tick[0] and case != "timeout"):
             name = sender + "other" if case == "sender_changed" and tick[0] >= 2 else sender
-            pubs += [(t, [name]) for t in (session.BUTTON_ONCE, session.ready_topic("button"),
+            pubs += [(t, [name]) for t in (session.ready_topic(task) + "_once", session.ready_topic(task),
                                            session.ACTION_PREVIEW_TOPIC)]
         return pubs, [(session.ACTION_PREVIEW_TOPIC, [session.CONTROLLER])], []
 
@@ -271,19 +273,21 @@ def test_button_wait_one_session(monkeypatch, tmp_path, case):
     monkeypatch.setattr(session, "graph", topology)
     monkeypatch.setattr(session.time, "sleep", advance)
     if case in ("start", "preview"):
-        session.button_once(ros, str, preview=case == "preview")
+        session.run_once(ros, str, task, preview=case == "preview")
         assert tick[0] == 3
         if case == "start":
-            channel.send.assert_called_once_with(b"180000000 200 255 5")
+            speed = 20 if task in DYNAMIC_TASKS else 255
+            channel.send.assert_called_once_with(f"180000000 200 {speed} 5".encode())
             return
         socket.assert_not_called()
     else:
         with pytest.raises(RuntimeError):
-            session.button_once(ros, str, preview=False)
+            session.run_once(ros, str, task, preview=False)
     channel.send.assert_not_called()
 
 
-def test_button_wait_cli_is_explicit_and_button_only(tmp_path):
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_wait_cli_is_explicit(tmp_path, task):
     import shutil
     import subprocess
     scripts = tmp_path / "scripts"
@@ -291,12 +295,12 @@ def test_button_wait_cli_is_explicit_and_button_only(tmp_path):
     shutil.copy(session.ROOT / "scripts/lab", scripts)
     (scripts / "lab_startup_common.sh").write_text("load_opti_ros() { true; }\nlab_error() { exit 2; }\n")
     (scripts / "reach_session.py").write_text("import sys; print(*sys.argv[1:])")
-    cmd = [scripts / "lab", "button", "run"]
-    assert subprocess.check_output(cmd + ["--preview-ready"]).strip() == b"preview_ready button"
-    assert subprocess.check_output(cmd + ["--reviewed-home"]).strip() == b"run button"
+    cmd = [scripts / "lab", task, "run"]
+    assert subprocess.check_output(cmd + ["--preview-ready"]).strip() == f"preview_ready {task}".encode()
+    assert subprocess.check_output(cmd + ["--reviewed-home"]).strip() == f"run {task}".encode()
     flags = ["--reviewed-home", "--when-ready"]
-    assert subprocess.check_output(cmd + flags).strip() == b"run_when_ready button"
-    for args in (cmd + ["--when-ready"], cmd + flags + flags, [scripts / "lab", "reach", "run"] + flags):
+    assert subprocess.check_output(cmd + flags).strip() == f"run_when_ready {task}".encode()
+    for args in (cmd + ["--when-ready"], cmd + flags + flags, [scripts / "lab", "unknown", "run"] + flags):
         assert subprocess.run(args).returncode != 0
 
 
@@ -313,3 +317,16 @@ def test_new_expert_requires_correct_controller_and_endpoint(task, width, legacy
     assert session.idle(s, task)
     s["measurement"]["gripper_width_m"] = .08 - width
     assert not session.idle(s, task)
+
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_auto_requires_freshly_initialized_goal_and_valid_placement(task):
+    data = dict(task=task, setup_valid=True, goal_source="auto", goal_base_m=[.5, 0, .18],
+                placement=dict(in_training_range=True, goal_in_target_workspace=True, issues=[]))
+    assert session.auto_eligible(task, data)
+    for change in (dict(setup_valid=False), dict(goal_source="reference"), dict(task="other"),
+                   dict(goal_base_m=None), dict(goal_base_m=[float("nan"), 0, 0])):
+        assert not session.auto_eligible(task, {**data, **change})
+    if task not in ("reach", "hammer"):
+        assert not session.auto_eligible(task, dict(data, placement={}))
+        assert not session.auto_eligible(task, dict(data, placement=dict(data["placement"],
+                                         in_training_range=False, issues=["bad"])))

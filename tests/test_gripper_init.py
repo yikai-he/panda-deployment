@@ -129,12 +129,13 @@ def test_prepare_skips_correct_endpoint(monkeypatch, prepared_site, task):
     ("window_open", ACTIVATED, OPEN, "open"), ("window_close", ACTIVATED, OPEN, "open"),
     ("button", OPEN, CLOSED, "close"),
 ])
-def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_prepare_single_move(monkeypatch, prepared_site, task, old, new, answer, automatic):
     confirm = Mock(return_value=answer)
     monkeypatch.setattr("builtins.input", confirm)
     ros = driver(monkeypatch, [old] * 7 + [new] * 4)
-    assert init.prepare(ros, NS, NS, task) == 0
-    confirm.assert_called_once()
+    assert init.prepare(ros, NS, NS, task, automatic=automatic) == 0
+    assert confirm.call_count == int(not automatic)
     ros.Publisher.return_value.publish.assert_called_once_with(
         NS(rACT=1, rGTO=1, rATR=0, rPR=new["gPR"], rSP=42, rFR=5))
 

@@ -1,6 +1,7 @@
 """One task selector for lab-v3 policy diagnostics and hardware controller setup."""
 import argparse
 import json
+import os
 import pickle
 from pathlib import Path
 import subprocess
@@ -79,7 +80,7 @@ def controller_preview(task, episode, limits):
 
 
 def main(role, argv):
-    parser = argparse.ArgumentParser(prog="panda_" + role, description="默认仅离线预览，不连接设备")
+    parser = argparse.ArgumentParser(allow_abbrev=False, prog="panda_" + role, description="默认仅离线预览，不连接设备")
     select = parser.add_mutually_exclusive_group(required=True)
     select.add_argument("--list", action="store_true")
     select.add_argument("--task", choices=TASKS)
@@ -101,11 +102,12 @@ def main(role, argv):
         readonly.add_argument("--preview-only", action="store_true", help="只读预览，默认使用内置限位")
         parser.add_argument("--episode", type=Path)
         parser.add_argument("--limits", type=Path)
+        parser.add_argument("--auto-init", action="store_true", help="自动准备夹爪和任务 Home，可能立即运动")
         parser.add_argument("--reviewed-home", action="store_true")
         parser.add_argument("--start", action="store_true", help="准备夹爪与任务 Home 后启动 ROS 控制器，不授权策略")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
-    if role == "controller" and (args.start or args.reviewed_home):
+    if role == "controller" and (args.start or args.reviewed_home or args.auto_init):
         if not (args.start and args.reviewed_home and args.task in HOME_TASKS and sys.stdin.isatty()):
             parser.error("Reviewed Lab startup requires an explicit task and a local terminal")
     checkpoint = getattr(args, "checkpoint", None)
@@ -181,12 +183,21 @@ def main(role, argv):
                 from panda_deployment.controller import load_lab_controller
                 load_lab_controller(args.task, None)
                 options = [f"lab_task:={args.task}"]
+            auto = ["--auto-init"] if args.auto_init else []
+            if auto:
+                if os.tcgetpgrp(0) != os.getpgrp() or not os.environ.get("PANDA_ROBOT_ADDRESS"):
+                    parser.error("Automatic initialization needs a foreground Opti terminal and PANDA_ROBOT_ADDRESS")
+                result = subprocess.call([sys.executable, "-I", "-B", "scripts/controller_state_test.py",
+                                          args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]], cwd=ROOT)
+                if result:
+                    return result
+                print(f"LIVE {args.task}: automatic gripper activation, endpoint and Home preparation enabled.", flush=True)
             # Reject missing or unpatched SDKs before any gripper preparation.
             for command in (
                 ["scripts/panda_cartesian_home.py", "--task", args.task, "--check-sdk"],
-                ["scripts/panda_gripper_init.py", "--prepare-task", args.task],
+                ["scripts/panda_gripper_init.py", "--prepare-task", args.task, *auto],
                 ["scripts/panda_cartesian_home.py", "--task", args.task, "--prepare-controller", "--reviewed-home",
-                 "--confirm-fci-and-collision-settings"],
+                 "--confirm-fci-and-collision-settings", *auto],
             ):
                 result = subprocess.call([sys.executable, "-B", *command], cwd=ROOT)
                 if result:

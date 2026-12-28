@@ -70,11 +70,13 @@ def gripper_guard(task, *, wrist_zero=False):
         sub.unregister()
 
 
-def confirm_startup(kind):
+def confirm_startup(kind, *, automatic=False):
     from panda_deployment.gripper import check_gripper_owner
     import rospy
     action = "仅转动第七关节" if kind == "wrist" else "直线返回任务 Home"
-    if input(f"将{action}。确认现场已核验整条路径、线缆、空载夹爪及工装净空，输入 {kind} 确认 ") != kind:
+    if automatic:
+        print(f"自动初始化将{action}", flush=True)
+    elif input(f"将{action}。确认现场已核验整条路径、线缆、空载夹爪及工装净空，输入 {kind} 确认 ") != kind:
         return False
     check_gripper_owner(rospy)
     return True
@@ -83,6 +85,7 @@ def confirm_startup(kind):
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
     parser.add_argument("--task", choices=HOME_TASKS)
+    parser.add_argument("--auto-init", action="store_true")
     parser.add_argument("--reviewed-home", action="store_true")
     parser.add_argument("--wrist-zero", action="store_true", help="return open Button tool to MA zero yaw using J7 only")
     mode = parser.add_mutually_exclusive_group()
@@ -93,6 +96,8 @@ def main(argv=None):
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
                         help="exclusive FCI, approved collision thresholds and tool setup verified")
     args = parser.parse_args(argv)
+    if args.auto_init and (not args.prepare_controller or args.wrist_zero):
+        parser.error("--auto-init requires task controller preparation")
     if args.prepare_controller != args.reviewed_home:
         parser.error("Home motion quarantined after unexpected joint motion. Do not retry.")
     if args.prepare_controller and args.task is None:
@@ -164,7 +169,8 @@ def main(argv=None):
         with gripper_guard(args.task, wrist_zero=args.wrist_zero) as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True)
             run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
-                     startup_confirm=confirm_startup, monitor=monitor,
+                     startup_confirm=lambda kind: confirm_startup(kind, automatic=args.auto_init),
+                     monitor=monitor,
                      wrist_zero=args.wrist_zero)
     finally:
         error = sys.exc_info()[1]

@@ -6,8 +6,8 @@ usage() {
     echo 'Usage: ./scripts/lab TASK COMMAND'
     echo 'TASK: reach | push_cuboid | button | window_open | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
-    echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings | run --reviewed-home'
-    echo 'Button only: run --preview-ready | run --reviewed-home --when-ready (one episode, 60s)'
+    echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--auto-init] | run --reviewed-home'
+    echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, 60s)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy | review (windows only, metaworld)'
 }
@@ -28,16 +28,16 @@ case "$*" in
     load_opti_config
     exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
         --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS in configs/local/opti.env}" ;;
-  'controller --reviewed-home --confirm-fci-and-collision-settings')
-    [[ $# == 3 ]] || exit 2
+  'controller --reviewed-home --confirm-fci-and-collision-settings'|'controller --reviewed-home --confirm-fci-and-collision-settings --auto-init')
+    [[ $# == 3 || ( $# == 4 && $4 == --auto-init ) ]] || exit 2
+    [[ $2 == --reviewed-home && $3 == --confirm-fci-and-collision-settings ]] || exit 2
     load_opti_ros hardware
     export PANDA_ROBOT_ADDRESS="${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti}"
-    exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start --reviewed-home --confirm-fci-and-collision-settings ;;
+    exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start "${@:2}" ;;
   gripper)
     load_opti_ros hardware
     exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task" ;;
   'run --preview-ready'|'run --reviewed-home --when-ready')
-    [[ $task == button ]] || lab_error "READY preauthorization is Button only"
     if [[ $# == 2 && $2 == --preview-ready ]]; then
         session_mode=preview_ready
     elif [[ $# == 3 && $2 == --reviewed-home && $3 == --when-ready ]]; then

@@ -8,7 +8,7 @@
 
 ## 六个 Expert 共用的启动入口
 
-两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。启动控制器会自动检查夹爪和任务 Home，实际开合、回位或转腕需要分别在本机确认。重复运行策略不会自动触发复位。
+两端同步版本并重启控制器、旧 Reader 与策略。使用与 Reach 相同的 ROS、FCI 和场地准备流程。每次切换任务先结束上一轮、核对停稳并退出旧控制器。启动控制器会自动检查夹爪和任务 Home，默认逐项确认开合、回位或转腕，也可按下文选择自动初始化。重复运行策略不会自动触发复位。
 
 | 任务名 | 开始时 | 回合内 | 额外准备 |
 | --- | --- | --- | --- |
@@ -42,16 +42,17 @@
 
 每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
 
-## Button 单轮预授权（默认关闭）
+## 自动初始化与单轮预授权
 
-保留上述手动流程。单轮预授权把本轮授权提前到启动 4090 策略之前，首次符合条件的 READY 会直接触发实机运动。手动确认夹爪、Home 和转腕的流程不变。READY 不能检查人员、工装或线缆。此前发生过受控停车失败，在查明原因、完成现场停车复核及自动启动验收前只使用预演。预演本身不发送运动授权，启动控制器时的初始化仍可能运动。
+六个实机任务均支持这两个独立选项。默认保留手动流程。以 Window Open 为例，切换任务时三个命令须使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前先用原手动初始化和只读预演。
 
-1. 两端同步版本，退出旧策略。Opti 完成原有控制器初始化，确认当前 Button 控制器处于 disarmed/Idle，夹爪已确认闭合。
-2. Opti 第二终端运行 `./scripts/lab button run --preview-ready`，等待显示 `Waiting up to 60 s`。
-3. 在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab button policy`。预演通过后 Opti 打印 `No authorization sent` 并退出。检查 4090 的 setup.png 和摆放提示，再用 Ctrl+C 退出该策略。预演不会转为实机授权。
-4. 通过现场复核后，若选择自动模式，重新从第 1 步开始，第 2 步换成 `./scripts/lab button run --reviewed-home --when-ready`。仅在 Opti 前台终端执行。运行此命令即授权下一次有效 READY 自动启动一轮，最多 200 步。保持现场监护，不要另开手动 run。授权发送后等待进程退出，控制器继续运行。
+1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings --auto-init`。启动命令即允许初始化运动。只读状态检查和 SDK 检查通过后，按任务自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。不再等待键盘输入。任一步失败即退出。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。准备完成后控制器保持 disarmed。
+2. 确认控制器 Idle、disarmed 后，在 Opti 第二个前台终端运行 `./scripts/lab window_open run --reviewed-home --when-ready`，提前授权下一轮。看到 Waiting 提示后再启动新策略。只读预演时将这条命令替换为 `./scripts/lab window_open run --preview-ready`，预演不会发送授权，完成后退出该策略。
+3. 在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。不要同时运行手动 run。不得把窗口任务的 review 当作 policy。
 
-等待期间 Ctrl+C 取消。已发送授权后，软件停止使用 `./scripts/lab button stop`，紧急情况按现场物理急停流程处置。超时、控制器异常、已观察到的策略退出或更换、首次 READY 丢失均取消等待，不自动重试。重新尝试需退出旧策略并重新预授权。自动模式要求 setup.json 中 in_training_range 和 goal_in_target_workspace 均为 true，且同一策略持续发送有效 READY 至少 100 ms。手动模式仍需检查 setup.png。
+等待限时 60 秒，Ctrl+C 可取消。超时、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消，不自动重试。授权发出后，等待进程退出，控制器继续运行。此后软件停止使用 `./scripts/lab window_open stop`。下一轮需重新预授权并启动新策略。
+
+自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。Button 和 Push Cuboid 还须在训练摆放范围内，Button 目标须在工作区，开关窗须通过摆放检查。独立腕部回零、手动复位和只读检查保留原有行为。下文的键盘输入说明仅适用于手动初始化。
 
 ## 控制器启动时的任务 Home
 

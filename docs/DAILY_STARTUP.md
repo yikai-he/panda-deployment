@@ -42,6 +42,8 @@ Opti 保持 ROS Master 和夹爪驱动在线，退出旧控制器，确认独占
 
 ## 4. 新权重首次现场复核
 
+六个实机任务的[自动初始化与单轮预授权](LAB_V3_TASKS_CN.md#自动初始化与单轮预授权)均需在启动策略前选择。
+
 每次只检查一项。关窗时把第 2 节命令中的 `button` 换为 `window_close`。确认状态流、任务端点和现场条件后，按[控制器准备流程](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)启动所选任务。准备阶段可能实际开合夹爪、转腕和回位，须先检查路径、线缆、工装、负载、碰撞设置和物理急停。以下检查要求控制器保持 disarmed、Idle，退出旧策略与预授权进程。
 
 - Window Open Push V3 在 4090 运行 `./scripts/lab window_open review`。按[开窗采集步骤](WINDOW_OPEN_CN.md)保持全关，核对单点采集结果、Base +X 方向及目标。

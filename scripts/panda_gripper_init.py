@@ -160,7 +160,7 @@ def stable_endpoint(ros, input_type):
         sub.unregister()
 
 
-def prepare(ros, input_type, output_type, task):
+def prepare(ros, input_type, output_type, task, *, automatic=False):
     # Reject incomplete task geometry or operating settings before any actuation.
     load_lab_controller(task, None)
     speed, force = session_grip(task)
@@ -177,11 +177,13 @@ def prepare(ros, input_type, output_type, task):
               f"手指与物体已清场，输入 {action} 确认 ")
     if not sys.stdin.isatty():
         raise RuntimeError(f"{task} 需要现场终端确认 {action}，未发送命令")
-    if input(prompt) != action:
+    if automatic:
+        print(f"{task} 自动初始化{prefix}请求 {action} (rPR={position}, rSP={speed}, rFR={force})", flush=True)
+    elif input(prompt) != action:
         raise RuntimeError("夹爪准备未确认，未发送命令")
-    # Discard all feedback from before the operator's confirmation.
+    # Re-read stable feedback immediately before acting in both modes.
     if stable_endpoint(ros, input_type) != initial:
-        raise RuntimeError("确认期间夹爪状态改变")
+        raise RuntimeError("准备期间夹爪状态改变")
     if activate:
         run(ros, input_type, output_type, True)
         initial = stable_endpoint(ros, input_type)
@@ -203,12 +205,15 @@ def prepare(ros, input_type, output_type, task):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--task", choices=TASKS, help="Read-only check of the required starting endpoint")
     mode.add_argument("--prepare-task", choices=TASKS, help="Check endpoint and prompt before any motion")
     mode.add_argument("--activate", action="store_true", help="从无故障复位状态激活，夹爪会全行程开合")
+    parser.add_argument("--auto-init", action="store_true")
     args = parser.parse_args()
+    if args.auto_init and not args.prepare_task:
+        parser.error("--auto-init requires --prepare-task")
     try:
         gripper.load_gripper_profile()
         import rospy
@@ -220,7 +225,7 @@ def main():
             return 2
         rospy.init_node("panda_gripper_init", anonymous=True, disable_rostime=True)
         if args.prepare_task:
-            return prepare(rospy, Input, Output, args.prepare_task)
+            return prepare(rospy, Input, Output, args.prepare_task, automatic=args.auto_init)
         return run(rospy, Input, Output, args.activate, args.task)
     except KeyboardInterrupt:
         return 130

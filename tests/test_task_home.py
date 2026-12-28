@@ -327,9 +327,10 @@ def test_wrist_preview_wraps_to_shortest_turn(rig):
     rig.robot.move.assert_not_called()
 
 
-def test_wrist_rejects_tilt_at_home(rig):
+@pytest.mark.parametrize("tilt", [.0051, .02])
+def test_wrist_rejects_tilt_at_home(rig, tilt):
     rows = [wrist_frame(i, 0.) for i in range(3)]
-    c, s = math.cos(.02), math.sin(.02)
+    c, s = math.cos(tilt), math.sin(tilt)
     for row in rows:
         row.O_T_EE[4:12] = [0, c, s, 0, 0, -s, c, 0]
     confirm = Mock(return_value=True)
@@ -610,8 +611,9 @@ def test_wrist_pairs_each_pose_with_its_own_joint(side):
         plan.check_path(sample, desired, *reference_pose(raw, joint=True), route)
 
     check()
+    plan.check_rest(reader.read_state(), raw, *reference_pose(raw, joint=True), route)
     with pytest.raises(RuntimeError, match="expected yaw"):
-        plan.check_rest(reader.read_state(), raw, *reference_pose(raw, joint=True), route)
+        plan.check_rest(reader.read_state(), raw, *reference_pose(raw, joint=True), route.for_wrist_start())
     raw.O_T_EE = frame(1, .56 - math.radians(.5)).O_T_EE
     raw.O_T_EE_d = frame(1, .5626 - math.radians(.5)).O_T_EE
     check()
@@ -657,3 +659,28 @@ def test_stop_mid_wrist_checks_path_not_endpoint(rig, monkeypatch, deg, confirme
         mock_wrist_move(rig, monkeypatch, rows, task="window_open")
     assert ("stop_confirmed" in rig.events) == confirmed
     assert "completed" not in rig.events
+
+
+@pytest.mark.parametrize("deg,shortfall,error", [
+    (.5, 0., None),
+    (.501, 0., "Cartesian handoff disagrees"),
+    (0., .0051, "wrist endpoint mismatch"),
+])
+def test_window_open_handoff_keeps_joint_endpoint_limit(rig, monkeypatch, deg, shortfall, error):
+    target = math.pi / 2
+    rows = [wrist_frame(i, target - .1) for i in range(6)]
+    for i in range(6, 12):
+        row = wrist_frame(i, target - shortfall)
+        row.O_T_EE_c = frame(i, target + math.radians(deg)).O_T_EE
+        rows.append(row)
+
+    def transfer():
+        mock_wrist_move(rig, monkeypatch, rows, "window_open", [True, True, True])
+
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            transfer()
+        assert "completed" not in rig.events
+    else:
+        transfer()
+        assert rig.events[-1] == "completed"

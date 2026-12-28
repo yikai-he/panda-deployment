@@ -172,7 +172,7 @@ def test_shared_limits_without_json(monkeypatch, capsys):
     assert tuple(data["route"]["workspace_min_base_m"]) == limits.workspace_min
     assert tuple(data["route"]["workspace_max_base_m"]) == limits.workspace_max
     assert data["route"]["home_tolerance_m"] == .003
-    assert data["route"]["home_tolerance_rad"] == .005
+    assert data["route"]["home_tolerance_rad"] == math.radians(.5)
     route = home.MA_START
     assert route.max_angular_speed_rad_s == .016
     sample = SimpleNamespace(ee_position_base_m=(.43460139, -.03787025, .14851935),
@@ -221,11 +221,11 @@ def test_home_peak_and_persistent_motion_block_submission(rig, monkeypatch):
     rig.robot.move.assert_not_called()
 
 
-@pytest.mark.parametrize("angle", [0, math.pi/4, math.pi/2, math.pi/2 + .0051])
+@pytest.mark.parametrize("angle", [0, math.pi/4, math.pi/2, math.pi/2 + .0051, math.pi/2 + .0088])
 def test_window_close_home_only_local_return(rig, angle):
     # 0.2 mrad in 20 ms, within the Home angular speed limit.
     states = iter([frame(i, angle) for i in range(4)] +
-                  [frame(i, math.pi/2 + .0049) for i in range(4, 8)])
+                  [frame(i, math.pi/2 + .0086) for i in range(4, 8)])
 
     type(rig.robot).state = property(lambda _: next(states))
     def run():
@@ -237,7 +237,7 @@ def test_window_close_home_only_local_return(rig, angle):
         rig.robot.move.assert_not_called()
     else:
         run()
-        assert rig.events[-1] == ("already_home" if angle == math.pi/2 else "completed")
+        assert rig.events[-1] == ("already_home" if angle <= math.pi/2 + math.radians(.5) else "completed")
     rig.sdk.Affine.assert_called_once_with(translation=home.HOME, quaternion=(0, 0, 2**-.5, 2**-.5))
 
 
@@ -249,7 +249,7 @@ def test_shared_lab_motion_profile(task, capsys):
     assert data["route"] == dict(wrist_factor=.05, wrist_path_tolerance_deg=.5, measured_j1_j6_limit_rad_s=.5,
                                  measured_j7_limit_rad_s=2., wrist_angular_limit_rad_s=2.,
                                  max_angular_speed_rad_s=.016, home_tolerance_m=.003,
-                                 home_tolerance_rad=.005, start_orientation_limit_deg=5,
+                                 home_tolerance_rad=math.radians(.5), start_orientation_limit_deg=5,
                                  workspace_min_base_m=[.235, -.238, .089],
                                  workspace_max_base_m=[.735, .162, .449])
 

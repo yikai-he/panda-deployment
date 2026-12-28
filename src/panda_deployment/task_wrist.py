@@ -29,6 +29,7 @@ class WristTransfer:
         # against that projection so J7 never has to correct roll or pitch.
         half_yaw = math.atan2(quat[2], quat[3])
         source = (0., 0., math.sin(half_yaw), math.cos(half_yaw))
+        route = route.for_wrist_start()
         if not route.at_home(sample, cmd, quat, expected_xyzw=source):
             raise RuntimeError("wrist transfer requires a vertical tool at Home XYZ")
         # Quaternion signs are arbitrary. Only preview the shortest turn,

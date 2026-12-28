@@ -184,3 +184,10 @@ def test_opti_state_only_loads_address_without_ros(tmp_path):
 def test_retired_joint_home_has_no_fallback():
     result = subprocess.run([ROOT / "scripts/panda_reset", "--joint-home", "--execute"], capture_output=True)
     assert result.returncode == 2 and b"retired" in result.stderr
+
+
+@pytest.mark.parametrize("degrees,accepted", [(.3, True), (.5, True), (.501, False)])
+def test_window_open_readonly_home_boundary(degrees, accepted):
+    result = inspect_states("window_open", data(math.pi / 2 + math.radians(degrees)))
+    assert result["task_home"] is accepted
+    assert result["home_action"] == ("none" if accepted else "home")

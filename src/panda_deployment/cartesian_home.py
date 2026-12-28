@@ -15,6 +15,8 @@ from .franky_readonly import FrankyReadOnlyBackend
 
 HOME = LAB_HOME_EE
 DIRECT_HOME_START_LIMIT_DEG = 5
+WRIST_START_TOLERANCE_RAD = .005
+WRIST_JOINT_ENDPOINT_RAD = .005
 XYZW = (0.0, 0.0, 0.0, 1.0)
 # Recorded old MA flange-to-EE frame in libfranka column-major order.
 C = math.sqrt(0.5)
@@ -33,6 +35,10 @@ class HomePoseLimits:
     measured_j1_j6_limit_rad_s: float = STATIONARY_JOINT_RAD_S
     wrist_path_tolerance_deg: float = .5
 
+    def for_wrist_start(self):
+        # The vertical-tool prerequisite is independent of Home arrival accuracy.
+        return replace(self, home_tolerance_rad=min(self.home_tolerance_rad, WRIST_START_TOLERANCE_RAD))
+
     def matches_pose(self, position, orientation, expected_xyzw, *, wrist_path=False):
         tolerance = math.radians(self.wrist_path_tolerance_deg) if wrist_path else self.home_tolerance_rad
         return (math.dist(position, HOME) <= self.home_tolerance_m
@@ -46,7 +52,7 @@ class HomePoseLimits:
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
 # Shared by Lab-v3 task admission and independent Cartesian Home.
-LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=.005,
+LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=math.radians(.5),
                          wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.,
                          measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
 
@@ -193,7 +199,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
     # Allow roundoff from matrix-to-quaternion conversion at exactly 5 degrees.
     if wrist:
         # Validate the confirmed path without rebuilding it from noisy feedback.
-        wrist.check_rest(before, raw, current, rotation, route)
+        wrist.check_rest(before, raw, current, rotation, route.for_wrist_start())
         if max(abs(x-y) for x,y in zip(raw.q_d, wrist.start)) > 1e-5:
             raise RuntimeError("joint command changed during confirmation")
     elif needs_wrist(before, rotation, target):
@@ -251,7 +257,7 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
                 if not route.at_home(sample, c, r, expected_xyzw=target):
                     raise RuntimeError("Cartesian handoff disagrees with wrist endpoint")
                 wrist.check_rest(sample, raw, command, orientation, route)
-                if max(abs(x-y) for x,y in zip(raw.q_d, wrist.end)) > route.home_tolerance_rad:
+                if max(abs(x-y) for x,y in zip(raw.q_d, wrist.end)) > WRIST_JOINT_ENDPOINT_RAD:
                     raise RuntimeError("wrist endpoint mismatch")
             if not route.at_home(sample, command, orientation, expected_xyzw=target):
                 raise RuntimeError(

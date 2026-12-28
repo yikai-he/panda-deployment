@@ -1,5 +1,6 @@
 """Reach contract, Home and reversal checks with synthetic data only."""
 import json
+import math
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -195,7 +196,8 @@ def test_reversal_probe_flags_incompatible_limits(rig):
 @pytest.mark.parametrize("measured,commanded,rotation,cmd_rotation,allowed", [
     (.00196, .00299, 0., 0., True), (.0031, 0., 0., 0., False), (0., .0031, 0., 0., False),
     (.001289, 0., .003168, 0., True), (0., 0., .005, .005, True),
-    (0., 0., .005001, 0., False), (0., 0., 0., .005001, False),
+    (0., 0., math.radians(.5), math.radians(.5), True),
+    (0., 0., math.radians(.501), 0., False), (0., 0., 0., math.radians(.501), False),
 ])
 def test_lab_start_pose_tolerance(rig, task, measured, commanded, rotation, cmd_rotation, allowed):
     from panda_deployment.cartesian_home import MA_START
@@ -226,7 +228,7 @@ def test_admission_checks_start_not_reset_corridor(rig):
 
 @pytest.mark.parametrize("dx,angle,change,reason", [
     (.0031, 0, 0, "lab_reach_not_at_home"),
-    (0, .0051, 0, "lab_reach_not_at_home"),
+    (0, math.radians(.501), 0, "lab_reach_not_at_home"),
     (0, 0, .0005, "angular speed"),
 ])
 def test_route_free_start_still_checks_pose(rig, dx, angle, change, reason):
@@ -277,7 +279,6 @@ def test_dynamic_tasks_require_open_feedback_and_correct_wrist(rig):
     (True, 1.5, True), (True, 3., True), (True, 3.001, False), (False, 1.5, False),
 ])
 def test_lab_stream_orientation(task, stream, degrees, allowed):
-    import math
     limits = fm.Limits.lab_task(task)
     def pose(deg):
         half = math.radians(deg) / 2

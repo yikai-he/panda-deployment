@@ -80,7 +80,15 @@ def controller_preview(task, episode, limits):
         return launch_read_only([*options, f"action_preview_config:={path}"])
 
 
+def cuboid_jaw90_bundled():
+    # Opti has no Torch. Require the reviewed variant before any hardware preparation.
+    manifest = json.loads((ROOT / "experts/manifest.json").read_text())
+    return manifest["push_cuboid"]["variant"] == "maniskill_push_cuboid_front_open_v1_jaw90"
+
+
 def start_controller(args, parser):
+    if args.task == "push_cuboid" and not cuboid_jaw90_bundled():
+        parser.error("Push Cuboid Jaw90 Expert not installed. No hardware initialization started.")
     options = []
     if args.task in SITE_LIMIT_TASKS:
         from panda_deployment.controller import load_lab_controller

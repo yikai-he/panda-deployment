@@ -13,7 +13,7 @@
 | 任务名 | 开始时 | 回合内 | 额外准备 |
 | --- | --- | --- | --- |
 | `reach` | 闭合 | 固定闭合 | 40 mm 方块 |
-| `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
+| `push_cuboid` | 张开 | 策略控制 | 开合轴沿 Base Y，EE +90°，沿 Base +X 推 150 mm |
 | `button` | 闭合 | 固定闭合 | 按钮释放，开合轴沿 Base X，MA Home 0° |
 | `window_open` | 张开 | 策略控制 | [全关单点采集，沿 Base +X 开窗](WINDOW_OPEN_CN.md)，EE +90° |
 | `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](WINDOW_CLOSE_CN.md)，EE +90° |
@@ -50,7 +50,7 @@
 
 ## 控制器启动时的任务 Home
 
-所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Window Open / Close +90°、Hammer / Reach / Push Cuboid / Button 0°。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
+所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Push Cuboid / Window Open / Window Close +90°、Hammer / Reach / Button 0°。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
 
 - 实测及指令均在目标 3 mm 和 0.5° 内时跳过运动。任务接纳时仍会复查。
 - 姿态偏差在 5° 内时显示直线回位预览。启动前核验整条路径，程序复核通过后自动执行。独立直线执行入口已移除。
@@ -283,7 +283,7 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 
 ## Hammer 动态夹爪
 
-本节的动态夹爪要求适用于 **push_cuboid、window_open、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 保持 MA Home 的 EE 姿态。Window Open 和 Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，使用下述实机姿态。
+本节的动态夹爪要求适用于 **push_cuboid、window_open、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid、Window Open 和 Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，使用下述实机姿态。
 
 **Hammer 起始姿态** 实机使用 MA Home 0°，EE 姿态 XYZW 为 [0, 0, 0, 1]。夹爪张开，两指垫中心连线沿 Base X。仿真在首步前旋转 −45° 补偿安装角，实机无需重复补偿。新策略标识为 `panda-hammer-lab-v3-sim-open-x`，两端须同步更新并重启。若当前仍在旧 −45° 姿态，初始化可能转腕回到 0°。先核验现场安装方向、夹爪及往返路线净空。
 
@@ -306,11 +306,11 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 
 ### Push Cuboid 摆放和姿态
 
-[查看摆放俯视图](push_cuboid_placement.png) · [下载 A4 实际尺寸模板](push_cuboid_placement.pdf)
+**Jaw90 迁移尚缺训练权重，禁止启动 Cuboid 实机控制器。** 仓库中的 Sequence R2/R3 权重对应斜向开合轴，会被新策略校验拒绝。Opti 在准备夹爪或转腕前要求清单中的版本为 `maniskill_push_cuboid_front_open_v1_jaw90`。须用实际通过评估的新权重更新清单、SHA-256 和动作对照样本。替换完成后需同步两机，重新核对夹爪和转腕路径。
 
-从 Home 夹爪中心在桌面的投影沿 Base +X 量 95 mm，保持 Y 不变，即为建议摆放中心。
+Push Cuboid Front Open V1 使用张开的夹爪，两指垫中心连线沿 Base Y。仿真安装角为 +45°，仿真 EE 再转 +45°。实机 EE 直接采用与 Window 相同的 +90°。策略标识为 `panda-push-cuboid-lab-v3-sim-front-open-v1-jaw90`。
 
-将 40 × 80 × 40 mm 长方体的长边沿 Base Y 摆放，中心靠近 Base X 530 mm、Y −38 mm。训练初态范围为 X 525–535 mm、Y −58 至 −18 mm，偏航 ±5°。Policy 启动后在终端及 `setup.json` 的 `placement` 中给出偏差。超出范围只提示，按建议移动道具后需重启 Policy，重新采样初态。实机自动目标默认从实测初态沿 Base +X 平移 150 mm，Y 和 Z 保持初值。起点 X 530 mm、Y −38 mm 时，目标 X 为 680 mm、Y 为 −38 mm。
+将 40 × 80 × 40 mm 长方体的长边沿 Base Y 摆放。训练初态中心为 Base X 517.5 mm、Y −38 mm，范围为 X 485–550 mm、Y −88 至 12 mm，偏航 ±5°。自动启动要求摆放在范围内，移动道具后需重启策略。训练目标从实测初态沿 Base +X 平移 150 mm，Y 和 Z 保持初值。实机仍需预留工作空间余量。
 
 4090 上默认运行 150 mm 实验并录制叠加视频。
 
@@ -318,13 +318,13 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
 ```
 
-如需复现训练距离，改用以下命令。
+如需对照 200 mm 推距，改用以下命令。
 
 ```bash
 PANDA_PUSH_DISTANCE_MM=200 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy
 ```
 
-仅 push_cuboid 的自动目标支持此变量，允许 150 或 200。若之前导出了环境变量，可用 `unset PANDA_PUSH_DISTANCE_MM` 恢复默认值。固定目标、采集目标和复用设置保留原目标。摆放图和仿真参数表仍标出训练距离 200 mm。启动时核对终端输出及 setup.json 中的 push_distance_mm 和 training_push_distance_mm。成功半径仍为 60 mm，两种距离的实验结果应分别统计。
+仅 push_cuboid 的自动目标支持此变量，允许 150 或 200。若之前导出了环境变量，可用 `unset PANDA_PUSH_DISTANCE_MM` 恢复默认值。固定目标、采集目标和复用设置保留原目标。旧版 200 mm 摆放图不适用于 Jaw90。启动时核对终端输出及 setup.json 中的 push_distance_mm 和 training_push_distance_mm。成功半径仍为 60 mm，两种距离的实验结果应分别统计。
 
 策略在保持长轴的八种等价姿态中优先选局部 Z 朝上的方向，首帧参考 Base，后续参考上一帧。实测倾斜和位置保留。决策记录的 `cuboid_orientation` 包含原始和策略使用的 World 四元数。
 

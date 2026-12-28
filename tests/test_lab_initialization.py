@@ -102,7 +102,7 @@ def test_push_distance(tmp_path, monkeypatch, mm):
     data = json.loads((tmp_path / "setup.json").read_text())
     distance = int(mm or "150")
     assert data["push_distance_mm"] == distance
-    assert data["training_push_distance_mm"] == 200
+    assert data["training_push_distance_mm"] == 150
     assert scene.setup.episode.radius == .06
     np.testing.assert_allclose(data["goal_base_m"], [.1 + distance / 1000, 0, 2])
     scene.setup.episode.freeze_goal(np.ones(3))

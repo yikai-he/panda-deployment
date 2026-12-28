@@ -73,11 +73,11 @@ def push_placement(primary):
     x, y = np.asarray(primary["position_base_m"])[:2] * 1000
     rotation = upright_cuboid_rotation(np.asarray(primary["rotation_base"]), np.eye(3))
     yaw = float(np.degrees(np.arctan2(-rotation[0, 1], rotation[1, 1])))
-    dx, dy = 530 - x, -38 - y
-    inside = bool(abs(dx) <= 5 and abs(dy) <= 20 and abs(yaw) <= 5)
+    dx, dy = 517.5 - x, -38 - y
+    inside = bool(abs(dx) <= 32.5 and abs(dy) <= 50 and abs(yaw) <= 5)
     label = "In training range" if inside else "WARNING outside training range"
     message = (f"{label}. Base XY ({x:.1f}, {y:.1f}) mm, yaw {yaw:+.1f} deg. "
-               "Training X 525..535, Y -58..-18 mm, long edge along Base Y (+/-5 deg).")
+               "Training X 485..550, Y -88..12 mm, long edge along Base Y (+/-5 deg).")
     if not inside:
         message += (f" To center, shift object by Base X {dx:+.1f}, Y {dy:+.1f} mm. "
                     "Restart policy after repositioning.")

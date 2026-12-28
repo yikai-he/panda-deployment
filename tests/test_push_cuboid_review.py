@@ -33,7 +33,7 @@ def test_placement_is_only_advisory():
     primary = dict(position_base_m=[.590686, -.039409, .01584], rotation_base=np.diag([-1, 1, -1]))
     report = push_placement(primary)
     assert not report["in_training_range"]
-    assert report["shift_to_center_mm"] == pytest.approx([-60.686, 1.409])
+    assert report["shift_to_center_mm"] == pytest.approx([-73.186, 1.409])
     assert primary["position_base_m"] == [.590686, -.039409, .01584]
     primary["position_base_m"] = [.53, -.038, .02]
     assert push_placement(primary)["in_training_range"]

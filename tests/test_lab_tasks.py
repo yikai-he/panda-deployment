@@ -21,7 +21,8 @@ def native(task):
                 tcp=[.435,-.038,.08875 if free else .07486837], palm_world_wxyz=palm)
     control = dict(sim_freq=200, control_freq=8, scale=.02, horizon=200, reference="measured")
     layouts = dict(reach=dict(radius=.05), push_cube=dict(direction=[0,1], distance=.11, radius=.035),
-                   push_cuboid=dict(direction=[1,0], distance=.2, radius=.06),
+                   push_cuboid=dict(direction=[1,0], distance=.15, radius=.06, front_push=True,
+                                    placement_version="front-open-v1", yaw_half_range_deg=5),
                    window={}, window_open={}, hammer={}, button=dict(activation_depth=.015))
     measured = {}
     if task.startswith("window_"):
@@ -30,6 +31,7 @@ def native(task):
         if task == "window_open":
             layouts[task] = dict(xy=[.565,.162], yaw=0, yaw_half_range_deg=5, opening_sign=1,
                                  handle_center_z=.18, red_offset_z=.04, target_travel_m=.130, success_opening_m=.100)
+    if task.startswith("window_") or task == "push_cuboid":
         palm = [0, -2**-.5, 2**-.5, 0]
         home.update(ee_xyzw=[0, 0, .3826834323650898, .9238795325112867],
                     palm_world_wxyz=palm, jaw_axis_base=[0, 1, 0])
@@ -499,3 +501,21 @@ def test_checkpoint_preflight_rejects_legacy_directory(tmp_path):
     (tmp_path / "manifest.json").write_text("{}")
     with pytest.raises(ValueError, match="Missing policy for reach"):
         check_checkpoint("reach", tmp_path)
+
+
+def test_cuboid_requires_jaw90_home_and_front_open():
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS, start_xyzw, check_training
+    task = "push_cuboid"
+    assert start_xyzw(task) == start_xyzw("window_open") == start_xyzw("window_close")
+    assert start_xyzw(task) == pytest.approx((0, 0, 2**-.5, 2**-.5))
+    assert LAB_POLICY_IDS[task].endswith("-jaw90")
+    check_training(load_task(task), native(task))
+    for key, value in (("jaw_axis_base", [1, 0, 0]), ("ee_xyzw", [0, 0, 0, 1])):
+        data = native(task)
+        data["layout"]["home"][key] = value
+        with pytest.raises(ValueError):
+            validate_contract(task, data)
+    data = native(task)
+    del data["layout"]["layouts"][task]["placement_version"]
+    with pytest.raises(ValueError, match="front-open"):
+        validate_contract(task, data)

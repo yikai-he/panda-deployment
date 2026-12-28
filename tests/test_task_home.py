@@ -52,7 +52,7 @@ def run(rig, task, rows, confirm, monitor=lambda: None, trace=None):
 @pytest.mark.parametrize("task,source,target", [
     ("window_open", 0., math.pi/2), ("window_close", 0., math.pi/2), ("button", math.pi/2, 0.), ("hammer", math.pi/2, 0.),
     ("hammer", -math.pi/4, 0.),
-    ("reach", -math.pi/4, 0.), ("push_cuboid", math.pi/2, 0.)])
+    ("reach", -math.pi/4, 0.), ("push_cuboid", 0., math.pi/2)])
 def test_transfer(rig, task, source, target):
     # Cancel at preview. The absolute waypoint may be built but never submitted.
     confirm = Mock(return_value=False)
@@ -670,6 +670,7 @@ def test_window_open_handoff_keeps_joint_endpoint_limit(rig, monkeypatch, deg, s
 @pytest.mark.parametrize("failure", [0, 1, 2, 3, 4])
 @pytest.mark.parametrize("extra", [[], ["--auto-init"]])
 def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp_path):
+    monkeypatch.setattr(lab_task, "cuboid_jaw90_bundled", lambda: True)
     monkeypatch.setattr("panda_deployment.robot_state.XYZ_SOCKET", tmp_path / "fake.sock")
     monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("unexpected prompt")))
     launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 6)])
@@ -724,6 +725,7 @@ def test_auto_init_keeps_owner_check_without_prompt(monkeypatch, kind, capsys):
 @pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
 @pytest.mark.parametrize("extra", [[], ["--auto-init"]])
 def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task, extra):
+    monkeypatch.setattr(lab_task, "cuboid_jaw90_bundled", lambda: True)
     from scripts import lab_session
     from panda_deployment import robot_state
     spawn = Mock(return_value=0)
@@ -754,3 +756,19 @@ def test_hammer_open_x_home_rejects_legacy_policy_id():
     assert start_xyzw("hammer") == start_xyzw("button") == (0., 0., 0., 1.)
     assert LAB_POLICY_IDS["hammer"] == "panda-hammer-lab-v3-sim-open-x"
     assert "panda-hammer-lab-v3-sim" not in TASK_BY_POLICY
+
+
+def test_cuboid_legacy_bundle_blocks_before_gripper_or_wrist(monkeypatch, tmp_path, capsys):
+    (tmp_path / "experts").mkdir()
+    (tmp_path / "experts/manifest.json").write_text(json.dumps({
+        "push_cuboid": {"variant": "maniskill_sequence_r2_r3"}
+    }))
+    monkeypatch.setattr(lab_task, "ROOT", tmp_path)
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    launch = Mock()
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    with pytest.raises(SystemExit):
+        lab_task.main("controller", ["--task", "push_cuboid", "--start", "--reviewed-home",
+                                     "--confirm-fci-and-collision-settings", "--when-ready"])
+    assert "Jaw90 Expert not installed" in capsys.readouterr().err
+    launch.assert_not_called()

@@ -6,7 +6,7 @@ from pathlib import Path
 LAB_POLICY_IDS = {
     "reach": "panda-reach-lab-v3",
     "push_cube": "panda-push-cube-lab-v3",
-    "push_cuboid": "panda-push-cuboid-lab-v3-sim",
+    "push_cuboid": "panda-push-cuboid-lab-v3-sim-front-open-v1-jaw90",
     "button": "panda-button-lab-v3-r8-closed-x",
     "window_open": "panda-window-open-lab-v3-sim-push-v3-jaw90",
     "window_close": "panda-window-close-lab-v3-sim-push-v3-jaw90",
@@ -14,6 +14,7 @@ LAB_POLICY_IDS = {
 }
 TASKS = tuple(LAB_POLICY_IDS)
 WINDOW_TASKS = ("window_open", "window_close")
+JAW90_TASKS = ("push_cuboid", *WINDOW_TASKS)
 HOME_TASKS = ("reach", "push_cuboid", "button", *WINDOW_TASKS, "hammer")
 DYNAMIC_TASKS = ("push_cuboid", *WINDOW_TASKS, "hammer")
 OBJECT_TASKS = ("push_cube", "push_cuboid", "button", *WINDOW_TASKS)
@@ -57,13 +58,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Lab fixture: at identity EE the physical finger line is parallel to Base X.
 # The simulated mount already contributes 45 degrees at identity.
-WINDOW_START_XYZW = (0., 0., 2**-.5, 2**-.5)
-WINDOW_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
+JAW90_START_XYZW = (0., 0., 2**-.5, 2**-.5)
+JAW90_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
 
 
 def start_xyzw(task):
-    if task in WINDOW_TASKS:
-        return WINDOW_START_XYZW
+    if task in JAW90_TASKS:
+        return JAW90_START_XYZW
     # Hammer already compensates its simulated mount before policy step zero.
     return (0., 0., 0., 1.)
 
@@ -234,8 +235,8 @@ def validate_contract(task, contract):
     if task == "button":
         sim_ee = [0, 0, -.3826834323650898, .9238795325112867]
         palm = [0, 0, 1, 0]
-    if task in WINDOW_TASKS:
-        sim_ee = list(WINDOW_SIM_XYZW)
+    if task in JAW90_TASKS:
+        sim_ee = list(JAW90_SIM_XYZW)
         palm = [0., -2**-.5, 2**-.5, 0.]
     policy_palm = palm
     if task == "hammer":
@@ -253,9 +254,16 @@ def validate_contract(task, contract):
     key = task
     if not isinstance(layouts, dict) or not isinstance(layouts.get(key), dict):
         raise ValueError(f"Missing layout for {task}")
+    if task in JAW90_TASKS and home.get("jaw_axis_base") != [0, 1, 0]:
+        raise ValueError(f"{task} requires Jaw90 along Panda Base Y")
+    if task == "push_cuboid":
+        spec = layouts[key]
+        if (spec.get("placement_version") != "front-open-v1" or spec.get("yaw_half_range_deg") != 5
+                or spec.get("front_push") is not True):
+            raise ValueError("Expected Push Cuboid Jaw90 front-open-v1 placement")
     if task in WINDOW_TASKS:
         spec = layouts[key]
-        if (home.get("jaw_axis_base") != [0, 1, 0] or spec.get("opening_sign") != 1
+        if (spec.get("opening_sign") != 1
                 or spec.get("yaw_half_range_deg") != 5 or spec.get("handle_center_z") != .180
                 or spec.get("red_offset_z") != .040 or layout.get("estimated", {}).get("window_stroke") != .205):
             raise ValueError("Expected Window Push V3 Jaw90 geometry")

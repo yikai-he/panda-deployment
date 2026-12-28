@@ -347,6 +347,7 @@ def test_wait_cli_is_explicit(tmp_path, task):
 @pytest.mark.parametrize("task,width,legacy", [
     ("button", 0., "panda-button-lab-v3-sim-jaw90"),
     ("window_close", .08, "panda-window-close-lab-v3-sim"),
+    ("push_cuboid", .08, "panda-push-cuboid-lab-v3-sim"),
 ])
 def test_new_expert_requires_correct_controller_and_endpoint(task, width, legacy):
     s = state()

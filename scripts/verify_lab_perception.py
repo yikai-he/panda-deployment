@@ -70,8 +70,6 @@ def verify(training, mock_policy=False, episode_output=None):
         preview = LabPolicy(task, mock=True) if mock_policy else None
         if preview:
             settings = dict(goal_world_m="auto", table_z_base_m=layout.z)
-            if task.startswith("window_"):
-                settings.update(closed_marker_base_m=layout.point(0), opening_axis_base=layout.R @ layout.axis)
             nail = None
             if task == "hammer":
                 zero = np.eye(4)

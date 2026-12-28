@@ -9,8 +9,7 @@ from panda_deployment.lab_tasks import TASKS, CONTROL
 
 
 def episode(task):
-    return Episode(task, dict(goal_world_m="auto", table_z_base_m=.01,
-                              closed_marker_base_m=[.4, .1, .2], opening_axis_base=[0, 1, 0]),
+    return Episode(task, dict(goal_world_m="auto", table_z_base_m=.01),
                    np.eye(4), SimpleNamespace(zero=np.eye(4)) if task == "hammer" else None)
 
 

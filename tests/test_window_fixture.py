@@ -12,7 +12,7 @@ from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_initialization import Initialization
 from panda_deployment.lab_policy import LabPolicy
 from panda_deployment.lab_tasks import ROOT, task_path
-from panda_deployment.window_fixture import first_prediction, opening_placement, placement
+from panda_deployment.window_fixture import first_prediction, placement
 
 TASK = "window_close"
 KEY = "window_handle_marker"
@@ -29,18 +29,18 @@ def test_real_marker():
     assert digest in (ROOT / "configs/lab_yolo_registry.json").read_text()
 
 
-@pytest.mark.parametrize("shift", [[.05, 0, 0], [0, 0, .010], [0, -.10, 0]])
-def test_bad_travel_or_height(shift):
-    assert placement(OPEN + shift, CLOSED, -.040)["issues"]
+@pytest.mark.parametrize("shift", [[.05, 0, 0], [0, 0, .016], [0, -.10, 0]])
+def test_bad_start_or_height(shift):
+    assert placement(TASK, OPEN + shift, CLOSED + shift, -.040)["issues"]
 
 
 def test_endpoint_guard():
-    assert "workspace" in placement(OPEN + [.10,0,0], CLOSED + [.10,0,0], -.04)["message"]
-    assert "direction" in placement(CLOSED, OPEN, -.04)["message"]
+    assert "workspace" in placement(TASK, OPEN + [.10,0,0], CLOSED + [.10,0,0], -.04)["message"]
+    assert "80 mm" in placement(TASK, CLOSED, CLOSED + [.080,0,0], -.04)["message"]
 
 
-@pytest.mark.parametrize("reverse,review", [(False, False), (True, True), (True, False)])
-def test_two_stages_and_orientation_flip(tmp_path, reverse, review):
+@pytest.mark.parametrize("invalid,review", [(False, False), (False, True), (True, True), (True, False)])
+def test_single_close_and_orientation_flip(tmp_path, invalid, review):
     site = tmp_path / "site"
     site.write_text(json.dumps(CAL))
     (tmp_path / "lab.env").write_text(f"ROS_STATE_DIR={tmp_path}/ipc\nROS_STATE_TOPIC=/panda_hardware/state\n")
@@ -62,25 +62,25 @@ def test_two_stages_and_orientation_flip(tmp_path, reverse, review):
         setup.sample(packet, row, (0, 1), history, stamp)
         return f, pose
 
-    for n in range(1,31):
-        sample(n, OPEN if reverse else CLOSED)
-    assert setup.phase == "placement"
-    (tmp_path / "initial.ready").touch()
-    setup.guard(history, None, 31 * 125000000)
-    for n in range(32,61):
-        sample(n, CLOSED if reverse else OPEN)
-    if reverse and not review:
-        with pytest.raises(ValueError, match="direction"):
-            sample(61, CLOSED)
+    handle = CLOSED if invalid else OPEN + [.010, 0, 0]
+    for n in range(1, 10):
+        sample(n, handle)
+    assert setup.phase == "initial"
+    assert not (tmp_path / "setup.json").exists()
+    if invalid and not review:
+        with pytest.raises(ValueError, match="80 mm"):
+            sample(10, handle)
         assert not json.loads((tmp_path / "setup.json").read_text())["setup_valid"]
         return
-    f, pose = sample(61, CLOSED if reverse else OPEN)
+    f, pose = sample(10, handle)
     data = json.loads((tmp_path / "setup.json").read_text())
-    assert data["setup_valid"] == (not reverse)
-    assert data["placement"]["stroke_m"] == pytest.approx(.080)
-    if not reverse:
-        np.testing.assert_allclose(data["goal_base_m"], CLOSED)
-        assert data["placement"]["closing_yaw_deg"] == pytest.approx(0.)
+    assert data["setup_valid"] == (not invalid)
+    assert not (tmp_path / "goal.png").exists()
+    assert data["captured_goal"] is None
+    assert "stroke_m" not in data["placement"]
+    assert data["placement"]["closing_axis_base"] == [1, 0, 0]
+    assert data["placement"]["target_travel_m"] == pytest.approx(.080)
+    np.testing.assert_allclose(data["goal_base_m"], handle + [.080, 0, 0])
     model = LabPolicy(TASK, mock=True)
     report = first_prediction(data, model)
     assert not report["requests_sent"] and report["prediction"]["execution_disabled"]
@@ -97,7 +97,7 @@ def test_review_with_bundled_expert(tmp_path, monkeypatch, name):
 
     opening = name == "window_open"
     start = np.array([.525,.091,.18]) if opening else OPEN
-    report = opening_placement(start, start + [.130,0,0], -.04) if opening else placement(OPEN, CLOSED, -.04)
+    report = placement("window_open", start, start + [.130,0,0], -.04) if opening else placement(TASK, OPEN, CLOSED, -.04)
     def capture(task, **kwargs):
         assert task == name and kwargs["setup_only"] and not kwargs.get("task_stream")
         data = dict(task=name, initial={KEY: dict(position_base_m=start.tolist())},
@@ -127,13 +127,17 @@ def test_open_partial_target(tmp_path, setup_only):
     setup = Initialization(d, tmp_path, setup_only=setup_only)
     row = dict(tcp_base_m=[.435,-.038,.08875], width_m=.08, robot_state=dict(controller_status="disarmed"))
     assert setup.phase == "initial"
-    for n in range(1,31):
+    for n in range(1, 11):
         stamp = n * 125000000
         pose = poses(task, n)
         pose[KEY].T_frame_object[:3, 3] = [.425, .091, -.780]
         packet = SimpleNamespace(frame=replace(frame(n), acquisition_monotonic_ns=stamp), poses=pose)
         setup.sample(packet, row, (0, 1), history, stamp)
+        if n < 10:
+            assert setup.phase == "initial" and not (tmp_path / "setup.json").exists()
     data = json.loads((tmp_path / "setup.json").read_text())
+    assert data["initial"][KEY]["samples"] == 10
+    assert data["initial"][KEY]["span_s"] == pytest.approx(1.125)
     assert data["setup_valid"]
     assert setup.phase == "ready" and data["captured_goal"] is None
     assert "stroke_m" not in data["placement"]
@@ -153,9 +157,9 @@ def test_open_partial_target(tmp_path, setup_only):
         assert d.episode.evaluate(obs)["geometry_reached"] == reached
 
 
-@pytest.mark.parametrize("opening,valid", [(.064, False), (.065, True), (.095, True), (.096, False), (.205, False)])
-def test_close_initial_range(opening, valid):
-    result = placement(CLOSED - [opening, 0, 0], CLOSED, -.040)
+@pytest.mark.parametrize("shift,valid", [([.027, -.014, 0], True), ([-.028, 0, 0], False), ([0, .015, 0], False)])
+def test_close_initial_range(shift, valid):
+    result = placement(TASK, OPEN + shift, CLOSED + shift, -.040)
     assert (not result["issues"]) == valid
 
 
@@ -169,19 +173,20 @@ def test_close_threshold_tracks_current_position():
 
 @pytest.mark.parametrize("start", [[.546,.091,.18], [.525,.102,.18], [.525,.091,.196]])
 def test_open_rejects_bad_placement(start):
-    assert opening_placement(start, np.array(start) + [.13,0,0], -.04)["issues"]
+    assert placement("window_open", start, np.array(start) + [.13,0,0], -.04)["issues"]
 
 
 def test_open_rejects_unbuffered_goal():
-    report = opening_placement([.525,.091,.18], [.701,.091,.18], -.04)
+    report = placement("window_open", [.525,.091,.18], [.701,.091,.18], -.04)
     assert any("TCP workspace" in issue for issue in report["issues"])
 
-def test_old_open_capture_uses_current_handle_and_base_x():
+@pytest.mark.parametrize("task,travel", [("window_open", .130), ("window_close", .080)])
+def test_old_capture_uses_current_handle_and_base_x(task, travel):
     from panda_deployment.lab_episode import Episode
-    episode = Episode("window_open", dict(goal_mode="capture", closed_marker_base_m=[0.,0.,0.],
+    episode = Episode(task, dict(goal_mode="capture", closed_marker_base_m=[0.,0.,0.],
                                           opening_axis_base=[0.,1.,0.]), np.eye(4))
     assert episode.mode == "auto"
     start = np.array([.1,.4,.18])
     episode.freeze_goal(start)
     episode.freeze_goal(start + .1)
-    np.testing.assert_allclose(episode.goal, start + .130 * episode.world_base[:3, 0])
+    np.testing.assert_allclose(episode.goal, start + travel * episode.world_base[:3, 0])

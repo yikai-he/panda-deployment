@@ -55,7 +55,7 @@ def episode_settings(task, path, *, task_stream=False):
         if task != "reach":
             data.update(goal_world_m="auto", T_cad_task_object={})
         if task in ("window_open", "window_close"):
-            data.update(goal_mode="auto" if task == "window_open" else "capture", window_handle_offset_z_m=-.040)
+            data.update(goal_mode="auto", window_handle_offset_z_m=-.040)
         if task in DYNAMIC_TASKS:
             if not DYNAMIC_TOOL:
                 raise ValueError("Missing built-in Robotiq pad calibration")

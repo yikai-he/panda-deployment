@@ -15,18 +15,18 @@ from scripts.lab_perception import run_perception
 
 
 def test_stability_rejects_drift_outliers_and_short_windows():
-    stamps = np.arange(30) * 125000000
-    xyz = np.zeros((30, 3))
-    xyz[:3] = 1
+    stamps = np.arange(10) * 125000000
+    xyz = np.zeros((10, 3))
+    xyz[0] = 1
     result = stable_center(xyz, stamps)
-    assert result["inliers"] == 27 and result["position_base_m"] == [0]*3
+    assert result["inliers"] == 9 and result["position_base_m"] == [0]*3
     assert stable_center(xyz, stamps // 2) is None
-    xyz[3] = 1
+    xyz[1] = 1
     assert stable_center(xyz, stamps) is None
     xyz[:] = 0
-    xyz[:, 0] = np.linspace(0, .005, 30)
+    xyz[:, 0] = np.linspace(0, .005, 10)
     assert stable_center(xyz, stamps) is None
-    xyz[:, 0] = [.003, -.003]*15
+    xyz[:, 0] = [.003, -.003]*5
     assert stable_center(xyz, stamps) is None
 
 
@@ -38,8 +38,7 @@ class Scene:
         self.task = task
         (path / "site").write_text(json.dumps(CAL))
         config = dict(task=task, goal_world_m="auto", ipc_directory="ipc",
-                      tcp_offset_ee_m=[0, 0, -.07], table_z_base_m=.1,
-                      closed_marker_base_m=[.1, 0, 2], opening_axis_base=[1, 0, 0])
+                      tcp_offset_ee_m=[0, 0, -.07], table_z_base_m=.1)
         nail = None
         if task == "reach":
             del config["tcp_offset_ee_m"]
@@ -74,20 +73,21 @@ class Scene:
         return self.clock.tick(self.latest.read(), self.history, stamp)
 
     def hold(self, **kw):
-        for _ in range(31):
+        for _ in range(11):
             assert "policy" not in self.tick(**kw)
         assert not self.calls and self.setup.episode.steps == 0
 
 
 @pytest.mark.parametrize("task,goal", [
     ("push_cube", [.1,.11,2]), ("push_cuboid", [.25,0,2]), ("reach", [.55,0,.25]),
-    ("button", [.610,-.038,.245]), ("window_open", [.23,0,2]), ("window_close", [.1,0,2]),
+    ("button", [.610,-.038,.245]), ("window_open", [.23,0,2]), ("window_close", [.18,0,2]),
     ("hammer", [1.066,0,2])])
 def test_auto_before_authorization(tmp_path, task, goal):
     scene = Scene(tmp_path, task)
     scene.hold()
     data = json.loads((tmp_path / "setup.json").read_text())
     assert data["setup_valid"] and data["goal_source"] == "auto"
+    assert all(item["samples"] == 10 for item in data["initial"].values())
     assert (tmp_path / "setup.png").stat().st_size
     np.testing.assert_allclose(data["goal_base_m"], goal)
 
@@ -143,7 +143,7 @@ def test_capture_and_reference(tmp_path, monkeypatch):
 
 def test_abort_or_restart(tmp_path):
     s = Scene(tmp_path)
-    for _ in range(20):
+    for _ in range(8):
         s.tick()
     s.tick(epoch=1)
     s.tick(epoch=1)
@@ -227,7 +227,7 @@ def test_reach_recovers_same_stream_before_authorization(tmp_path):
     original = s.setup.initial
     goal = s.setup.episode.goal.copy()
     s.latest.generation += 1
-    for _ in range(29):
+    for _ in range(9):
         assert s.tick(x=.003)["scheduler"] == "setup_rechecking"
     assert s.tick(x=.003)["scheduler"] == "setup_ready"
     assert s.setup.initial is original

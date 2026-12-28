@@ -65,7 +65,7 @@ def test_freeze_and_track(tmp_path,decisions,center):
         packet = SimpleNamespace(frame=img,poses=obj)
         return setup.sample(packet,row,(0,1),history,stamp)
 
-    for i in range(1,31):
+    for i in range(1,11):
         assert d.episode.goal is None and d.nail.zero is None
         assert not sample(i)
     assert setup.phase == "ready"
@@ -80,7 +80,7 @@ def test_freeze_and_track(tmp_path,decisions,center):
         pose = d.nail.estimate(f,mask)
         np.testing.assert_allclose((XFORM@pose)[:3,3],center-[travel,0,0],atol=.001)
     with pytest.raises(RuntimeError, match="Nail moved"):
-        sample(31)
+        sample(11)
     with pytest.raises(RuntimeError,match="already frozen"):
         d.nail.freeze(center)
     with pytest.raises(ValueError,match="stroke"):

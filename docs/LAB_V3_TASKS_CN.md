@@ -16,7 +16,7 @@
 | `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
 | `button` | 闭合 | 固定闭合 | 按钮释放，开合轴沿 Base X，MA Home 0° |
 | `window_open` | 张开 | 策略控制 | [全关单点采集，沿 Base +X 开窗](WINDOW_OPEN_CN.md)，EE +90° |
-| `window_close` | 张开 | 策略控制 | [先采集关闭端，再打开 80 mm](WINDOW_CLOSE_CN.md)，EE +90° |
+| `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](WINDOW_CLOSE_CN.md)，EE +90° |
 | `hammer` | 张开 | 策略控制 | 钉盘自动采零、专用 −45° Home 和往返路线 |
 
 **首次先在 4090 的 metaworld 环境运行 `./scripts/lab button check`**。这是本机离线检查，不能代替 Opti 的实机检查。四个动态任务共用下文的指垫表、TCP 范围和夹爪参数。缺少现场数据时不能执行。Reach 原有 `./scripts/reach` 命令仍可用。
@@ -169,7 +169,7 @@ Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已
 | 方式 | 操作 |
 |---|---|
 | 自动 | 设置 `goal_mode: auto`，也兼容 `goal_world_m: auto`。按[各任务几何规则](LAB_PERCEPTION_CN.md#回合管理与实测反馈)从稳定初态或标定终点计算。Reach 自定义自动回合另填实测 `table_z_base_m`，按钮应处于释放状态。Hammer 同时采集锤和钉盘，钉盘须完全弹出并朝 Base +X，默认自动采零。 |
-| 两次摆放 | 仅推块和开关窗支持 `goal_mode: capture`。先把物体或窗标记摆在期望终点并保持静止，启动采集。看到 `goal.png` 和恢复提示后，将场景恢复到初态，退出操作区域，在推理终端按 Enter。无交互终端时可在本次输出目录创建空文件 `initial.ready`。第二次稳定后才保存完整设置。 |
+| 两次摆放 | 仅推块支持 `goal_mode: capture`。先把物体摆在期望终点并保持静止，启动采集。看到 `goal.png` 和恢复提示后，将场景恢复到初态，退出操作区域，在推理终端按 Enter。无交互终端时可在本次输出目录创建空文件 `initial.ready`。第二次稳定后才保存完整设置。 |
 | 固定 | 在 `goal_world_m` 填写 Policy World 下实测的三维坐标，单位为米，删除显式的 auto 或 capture 模式。仍需采集稳定初态。 |
 | 复用 | 设置 `setup_from` 指向上次的 `setup.json`，路径相对于本回合 YAML。此项优先，跳过终点采集，重新测量初态。要求任务、相机坐标系、外参、CAD 修正和钉盘零位相符，每个物体中心与参考初态相差不超过 5 mm。 |
 
@@ -186,9 +186,9 @@ python3 scripts/lab_perception.py --task push_cube --live configs/local/camera.y
 setup_from: ../../../outputs/setup_001/setup.json
 ```
 
-**稳定性判定**使用 8 Hz 决策时钟上的 30 个不同时间戳样本，通常约 3.6 秒。只使用新鲜、与机器人状态对齐且已跟踪的位姿。逐轴按中位数和 MAD 剔除离群点，阈值取 1 mm 与 3.5 × 1.4826 × MAD 的较大值。每个物体至少保留 27 帧，最近两帧有效，跨度至少 2 秒。XY 各轴标准差不超过 2 mm，Z 不超过 3 mm，前后半段均值距离不超过 2 mm。用保留点的均值作为中心。旋转仅记录最后有效帧，复用检查只比较位置，朝向需人工核对。
+**稳定性判定**使用 8 Hz 决策时钟上的不同时间戳样本。所有任务每个定位阶段采集 10 帧（约 1.1 秒），至少保留 9 帧且有效样本跨度至少 1 秒。只使用新鲜、与机器人状态对齐且已跟踪的位姿。逐轴按中位数和 MAD 剔除离群点，阈值取 1 mm 与 3.5 × 1.4826 × MAD 的较大值。每个物体的最近两帧都必须有效。XY 各轴标准差不超过 2 mm，Z 不超过 3 mm，前后半段均值距离不超过 2 mm。用保留点的均值作为中心。旋转仅记录最后有效帧，复用检查只比较位置，朝向需人工核对。
 
-丢失、重注册、状态未对齐或采样间隔超过 0.5 秒会清空采样窗口。Reach 首次采样限时 120 秒，其余采样阶段限时 15 秒，模型加载和两次摆放之间等待确认的时间除外。初始化时提前授权、就绪后机器人会话或相机流变化、首个动作前检测到物体偏移超过 10 mm 会中止。仅 Reach 支持在未授权且同一相机流的情况下恢复跟踪并复查 30 个稳定样本，详见[Reach 三步启动](REACH_QUICK_CN.md)。其他任务就绪后丢失跟踪仍会中止。检查画面、标定、状态反馈和摆放后，用新目录重新运行。稳定性不能排除系统性标定误差或持续误识别。`setup_valid` 只记录采集检查结果，运动仍须独立授权。
+丢失、重注册、状态未对齐或采样间隔超过 0.5 秒会清空采样窗口。Reach 首次采样限时 120 秒，其余采样阶段限时 15 秒，模型加载和两次摆放之间等待确认的时间除外。初始化时提前授权、就绪后机器人会话或相机流变化、首个动作前检测到物体偏移超过 10 mm 会中止。仅 Reach 支持在未授权且同一相机流的情况下恢复跟踪并复查 10 个稳定样本，详见[Reach 三步启动](REACH_QUICK_CN.md)。其他任务就绪后丢失跟踪仍会中止。检查画面、标定、状态反馈和摆放后，用新目录重新运行。稳定性不能排除系统性标定误差或持续误识别。`setup_valid` 只记录采集检查结果，运动仍须独立授权。
 
 ## 实时目标显示
 
@@ -257,7 +257,7 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 | [push_cuboid](../configs/tasks/push_cuboid.yaml) | 长方体 | Base +X 200 mm，半径 60 mm | 策略控制 |
 | [button](../configs/tasks/button.yaml) | 按钮帽 | 激活深度 15 mm | 固定闭合 |
 | [window_open](../configs/tasks/window_open.yaml) | 把手中心 | 从全关开始，目标开度 130 mm，Base +X 有向位移 ≥100 mm 达标 | 策略控制 |
-| [window_close](../configs/tasks/window_close.yaml) | 把手中心 | 初始开度 80 mm，距关闭端 ≤25 mm（总行程 205 mm） | 策略控制 |
+| [window_close](../configs/tasks/window_close.yaml) | 把手中心 | 初始开度 80 mm，距推算关闭目标 ≤25 mm（总行程 205 mm） | 策略控制 |
 | [hammer](../configs/tasks/hammer.yaml) | 锤体、钉盘 | 钉子目标行程 34 mm | 策略控制 |
 
 表中参数来自训练环境，不能直接用作机械臂位移指令。各 YAML 的 `success` 记录训练判据类别。七任务的可观测状态判定见[回合管理](LAB_PERCEPTION_CN.md#回合管理与实测反馈)。
@@ -362,7 +362,7 @@ Opti 的 `Panda episode` 摘要新增以下字段。
 ### 现场参数与离线核对
 
 1. Hammer 按[钉盘初始化说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)摆好道具。默认 Policy 自动估计本轮盘心零位，目标沿 Base −X 压入 34 mm，无需填写固定钉盘配置。
-2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。开窗每轮只采集全关点，关窗仍采集两个端点。
+2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。开关窗每轮只在起点采一组 10 帧。开窗从全关开始，关窗从 80 mm 开度开始。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
 4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令可在不连接硬件的情况下提前比较两份文件。
 

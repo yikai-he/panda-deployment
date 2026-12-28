@@ -11,9 +11,8 @@ from .lab_site import episode_settings, ipc_directory, read
 from .policy_state import RosPolicyState
 from .perception.interfaces import TrackingStatus
 
-from .lab_tasks import CONTROL, DYNAMIC_TASKS, GoalStreak, HorizonMetrics, load_task, task_path
+from .lab_tasks import CONTROL, DYNAMIC_TASKS, WINDOW_TASKS, GoalStreak, HorizonMetrics, load_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
-from .perception.transforms import transform_point
 from .policy import LAB_WORLD_FROM_BASE, checked_action, checked_observation
 
 
@@ -39,12 +38,12 @@ class Episode:
         self.mode = data.get("goal_mode", "auto" if isinstance(goal, str) and goal == "auto" else "fixed")
         if self.mode not in ("auto", "fixed", "capture"):
             raise ValueError("Expected goal_mode auto, fixed or capture")
-        # Older generated Open episodes requested two-endpoint capture.
-        if task == "window_open" and self.mode == "capture":
+        # Older generated window episodes requested two-endpoint capture.
+        if task in WINDOW_TASKS and self.mode == "capture":
             self.mode = "auto"
         auto = self.mode == "auto"
-        if self.mode == "capture" and not task.startswith(("push_", "window_")):
-            raise ValueError("Capture requires a push or window task")
+        if self.mode == "capture" and not task.startswith("push_"):
+            raise ValueError("Capture requires a push task")
         if self.mode == "fixed":
             self.goal = vector3(goal).copy()
         if task == "reach" and auto:
@@ -56,14 +55,8 @@ class Episode:
             self.z = float(data["table_z_base_m"]) + height
             if not np.isfinite(self.z):
                 raise ValueError("Missing measured table height")
-        if task == "window_open" and auto:
+        if task in WINDOW_TASKS and auto:
             self.axis = self.world_base[:3, 0].copy()
-        elif task == "window_close" and auto:
-            closed = vector3(data["closed_marker_base_m"])
-            direction = vector3(data["opening_axis_base"])
-            if not np.isclose(np.linalg.norm(direction), 1):
-                raise ValueError("Expected unit opening axis")
-            self.goal = transform_point(self.world_base, closed + self.spec["endpoint_m"] * direction)
         if task == "hammer" and nail is not None and nail.zero is None:
             self.axis = -self.world_base[:3, 0].copy()
         if task == "hammer" and nail is not None and nail.zero is not None:
@@ -89,8 +82,9 @@ class Episode:
                 self.goal = np.r_[p[:2], self.z]
             elif self.task == "hammer":
                 raise ValueError("Hammer needs a frozen unloaded disk before inference")
-            elif self.task == "window_open":
-                self.goal = p + self.spec["endpoint_m"] * self.axis
+            elif self.task in WINDOW_TASKS:
+                travel = self.spec["endpoint_m" if self.task == "window_open" else "initial_open_m"]
+                self.goal = p + travel * self.axis
             elif self.task.startswith("push_"):
                 self.goal = p + self.world_base[:3, :3] @ self.push_delta
             else:

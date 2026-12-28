@@ -45,7 +45,7 @@ Opti 保持 ROS Master 和夹爪驱动在线，退出旧控制器，确认独占
 每次只检查一项。关窗时把第 2 节命令中的 `button` 换为 `window_close`。确认状态流、任务端点和现场条件后，按[控制器准备流程](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)启动所选任务。准备阶段可能实际开合夹爪、转腕和回位，须先检查路径、线缆、工装、负载、碰撞设置和物理急停。以下检查要求控制器保持 disarmed、Idle，退出旧策略与预授权进程。
 
 - Window Open Push V3 在 4090 运行 `./scripts/lab window_open review`。按[开窗采集步骤](WINDOW_OPEN_CN.md)保持全关，核对单点采集结果、Base +X 方向及目标。
-- Window Close Push V3 在 4090 运行 `./scripts/lab window_close review`。按[关窗采集步骤](WINDOW_CLOSE_CN.md)先采关闭端，再沿 Base −X 打开约 80 mm。核对 goal.png、setup.png 和 review.json，关窗方向为 Base +X。该命令不发送动作。
+- Window Close Push V3 在 4090 运行 `./scripts/lab window_close review`。按[关窗采集步骤](WINDOW_CLOSE_CN.md)预先沿 Base −X 打开 80 mm，采一组 10 帧。核对 setup.png 和 review.json，关窗方向为 Base +X。该命令不发送动作。
 - Button R8 在 Opti 第二终端运行 `./scripts/lab button run --preview-ready`，看到等待提示后，60 秒内在 4090 运行 `PANDA_VIDEO=overlay ./scripts/lab button policy`。核对 `No authorization sent` 和 setup.png，退出策略。仿真留出集有 93/100 局达到 25 mm 过压阈值。激活判定为 15 mm，程序没有按压深度保护。接触前须单独评估行程和受力。
 - 首测记录两端提交、控制器会话和输出目录。此前有 576 ms 决策间隔触发 500 ms 看门狗，READY 通过不能验证运动中持续出帧或停车表现。出现超时、反射或停稳未确认时停止测试并保留两端日志。
 

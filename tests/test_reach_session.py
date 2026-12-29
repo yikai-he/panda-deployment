@@ -158,7 +158,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     monkeypatch.setattr(session.subprocess, "run", grant)
     send = Mock(return_value={"episode_outcome": "horizon"})
     monkeypatch.setattr(session.reader, "send_task_actions", send)
-    blocked = changed and task in ("button", "push_cuboid")
+    blocked = changed and task == "push_cuboid"
     if not changed and gap.startswith("arm_boundary_"):
         with pytest.raises(RuntimeError, match="grant changed|without fresh READY|cancelled"):
             session.policy(ros, str, task)
@@ -441,8 +441,14 @@ def test_auto_requires_freshly_initialized_goal_and_valid_placement(task):
         assert not session.auto_eligible(task, {**data, **change})
     if task not in ("reach", "hammer"):
         assert not session.auto_eligible(task, dict(data, placement={}))
-        assert not session.auto_eligible(task, dict(data, placement=dict(data["placement"],
-                                         in_training_range=False, issues=["bad"])))
+        outside = dict(data["placement"], in_training_range=False, issues=["bad"])
+        if task == "button":
+            assert session.auto_eligible(task, dict(data, placement=dict(outside, issues=[])))
+            for invalid in (dict(outside, goal_in_target_workspace=False), dict(in_training_range=False),
+                            dict(goal_in_target_workspace=True), dict(outside, in_training_range="false")):
+                assert not session.auto_eligible(task, dict(data, placement=invalid))
+        else:
+            assert not session.auto_eligible(task, dict(data, placement=outside))
 
 @pytest.mark.parametrize("event", ["grant", "ctrl_c", "disconnect", "old_policy"])
 def test_foreground_controller_lifetime(monkeypatch, tmp_path, event):

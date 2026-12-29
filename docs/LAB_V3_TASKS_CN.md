@@ -52,7 +52,7 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 
 所有实机任务启动控制器时均自动初始化。旧参数 `--auto-init` 仍兼容。省略 `--when-ready` 时，初始化后保持未授权。只读预演需在未启用单轮预授权的控制器上，先运行 `./scripts/lab window_open run --preview-ready` 再启动新策略，预演不会发送授权。窗口任务的 `review` 也不触发自动启动。保留独立的 `run --reviewed-home --when-ready` 供已在运行的未授权控制器使用。
 
-自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。Button 和 Push Cuboid 还须在训练摆放范围内，Button 目标须在工作区，开关窗须通过摆放检查。独立腕部回零、手动复位和只读检查保留原有行为。控制器初始化全程使用英文反馈，无需输入 `close`、`open`、`home` 或 `wrist`。
+自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。Push Cuboid 还须在训练摆放范围内，Button 的 XY 和偏航训练范围仅作记录与警告，目标仍须在工作区，开关窗须通过摆放检查。独立腕部回零、手动复位和只读检查保留原有行为。控制器初始化全程使用英文反馈，无需输入 `close`、`open`、`home` 或 `wrist`。
 
 ## 控制器启动时的任务 Home
 
@@ -109,7 +109,7 @@ Button R8 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm 按�
 
 按钮释放后，将按钮帽中心放在 Base X 610 mm、Y −38 mm 附近，边缘与基座坐标轴对齐。训练范围为 X 590 至 630 mm、Y −158 至 82 mm、偏航 ±8°。稳定采样后，终端和 setup.json 的 placement 给出实际位置、校正后的偏航角、回到训练中心的有符号偏移量及目标在 TCP 范围内的各轴余量。
 
-超出训练范围会提示调整。若目标到任一 TCP 边界的余量小于 4 mm，策略保存 setup.png 及 setup_valid=false 的 setup.json，并在发出 BUTTON READY 之前中止。此项检查只比较目标点和坐标范围，不验证按压路径或净空。调整前确认已停稳且控制器未授权，调整后重新启动策略采集初态。
+Button 超出训练范围会提示偏差并写入 setup.json 和 summary.txt。使用 --when-ready 时，范围外也可能直接启动，不会停下来等待确认。若目标到任一 TCP 边界的余量小于 4 mm，策略保存 setup.png 及 setup_valid=false 的 setup.json，并在发出 BUTTON READY 之前中止。此项检查只比较目标点和坐标范围，不验证按压路径或净空。调整前确认已停稳且控制器未授权，调整后重新启动策略采集初态。
 
 ## 离线核对
 

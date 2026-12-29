@@ -149,3 +149,24 @@ def test_fault_summary_uses_last_receipt_and_reports_controller_detail(tmp_path)
     assert "Stop reason  motion_supervision_failed" in text
     assert "Controller detail  Expected Idle" in text and "Controller session  abc" in text
     assert text.isascii()
+
+
+@pytest.mark.parametrize("x,yaw", [(662.255, 3.18), (610., 12.)])
+def test_button_outside_training_summary(tmp_path, x, yaw):
+    from scripts.lab_session import auto_eligible
+    from panda_deployment.lab_initialization import button_placement
+    import numpy as np
+    a = np.radians(yaw)
+    rotation = [[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]
+    goal = [x/1000, -.0501, .2048]
+    cap = dict(position_base_m=[*goal[:2], .2198], rotation_base=rotation)
+    placement = button_placement(cap, np.array(goal))
+    assert not placement["in_training_range"] and placement["goal_in_target_workspace"]
+    setup = dict(task="button", setup_valid=True, goal_source="auto", goal_base_m=goal, placement=placement)
+    assert auto_eligible("button", setup)
+    log.write_json(tmp_path / "setup.json", setup)
+    log.write_json(tmp_path / "episode.json", dict(task="button", task_success=True, evaluation_complete=True))
+    log.print_summary(tmp_path)
+    text = (tmp_path / "summary.txt").read_text()
+    assert "SUCCESS" in text and "outside training range" in text
+    assert f"{x:.1f}" in text and f"{yaw:+.1f}" in text

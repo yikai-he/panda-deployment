@@ -193,6 +193,13 @@ def print_summary(output, result=None):
         reason = reason or data.get("error") or data.get("status")
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         lines = ["=== Policy  |  INCOMPLETE  ===", f"Evaluation unavailable  {exc}"]
+    if (output / "setup.json").is_file():
+        try:
+            setup = json.loads((output / "setup.json").read_text(encoding="utf-8"))
+            if setup.get("task") == "button":
+                lines.append(setup["placement"]["message"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            lines.append("Placement report unavailable")
     if reason:
         lines.append(f"Stop reason  {reason}")
     if motion.get("detail"):

@@ -10,6 +10,7 @@ usage() {
     echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--when-ready] | run --reviewed-home'
     echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, no policy wait timeout)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
+    echo 'Offline: progress --trial NAME'
     echo 'GPU:  check | policy [--trial NAME] | review (windows only, metaworld)'
 }
 case "$1" in
@@ -20,6 +21,9 @@ esac
 # Stop must not depend on ROS setup, site configuration or camera availability.
 if [[ $# == 1 && $1 == stop ]]; then
     exec /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --stop
+fi
+if [[ $# == 3 && $1 == progress && $2 == --trial ]]; then
+    exec /usr/bin/python3 -B scripts/trial_progress.py "$task" "$3"
 fi
 source scripts/lab_startup_common.sh
 mode=$1

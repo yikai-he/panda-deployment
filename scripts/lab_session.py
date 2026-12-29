@@ -48,10 +48,14 @@ def idle(state, task="reach"):
 
 def check_start(graph, state, sender, session, age, task="reach"):
     pubs, subs = map(dict, graph[:2])
-    if (not sender or not sender.startswith(f"/{task}_policy_") or pubs.get(ready_topic(task)) != [sender]
-            or pubs.get(ACTION_PREVIEW_TOPIC) != [sender] or subs.get(ACTION_PREVIEW_TOPIC) != [CONTROLLER]
-            or pubs.get(HARDWARE_STATE_TOPIC) != [CONTROLLER]):
-        raise RuntimeError(f"Expected one {task} sender and one controller")
+    if not sender or not sender.startswith(f"/{task}_policy_"):
+        raise RuntimeError(f"Unexpected {task} READY sender {sender!r}")
+    for nodes, topic, expected in ((pubs, ready_topic(task), sender), (pubs, ACTION_PREVIEW_TOPIC, sender),
+                                   (subs, ACTION_PREVIEW_TOPIC, CONTROLLER), (pubs, HARDWARE_STATE_TOPIC, CONTROLLER)):
+        actual = nodes.get(topic, [])
+        if actual != [expected]:
+            role = "publisher" if nodes is pubs else "subscriber"
+            raise RuntimeError(f"{topic} expected {role} {expected}, got {len(actual)} {actual}")
     if not idle(state, task) or session != state["session_id"] or not 0 <= age <= .1:
         raise RuntimeError("Expected fresh disarmed/Idle state from the current session")
 
@@ -102,7 +106,8 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
             pubs = dict(current[0])
             owners = pubs.get(ready_topic(task) + "_once", [])
             if pubs.get(HARDWARE_STATE_TOPIC) != [CONTROLLER]:
-                raise RuntimeError("Controller disconnected or duplicated")
+                actual = pubs.get(HARDWARE_STATE_TOPIC, [])
+                raise RuntimeError(f"{HARDWARE_STATE_TOPIC} expected publisher {CONTROLLER}, got {len(actual)} {actual}")
             if not waiting:
                 if owners or pubs.get(ACTION_PREVIEW_TOPIC) or pubs.get(ready_topic(task)):
                     raise RuntimeError(f"Start this waiter before a new {task} policy")
@@ -135,14 +140,18 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
             if sender is None and owners:
                 sender = owners[0]
             if sender and (owners != [sender] or not sender.startswith(f"/{task}_policy_")):
-                raise RuntimeError(f"{task} policy changed or disconnected")
+                raise RuntimeError(f"{ready_topic(task)}_once expected one /{task}_policy_ publisher "
+                                   f"({sender}), got {len(owners)} {owners}")
             # Measure continuity at receipt, not after graph polling and scheduling.
             signal = signals.popleft() if signals else None
             now = time.monotonic()
             received = signal[0] if signal else now
-            if first is not None and (pubs.get(ready_topic(task)) != [sender]
-                                      or not 0 <= received - previous <= .15):
-                raise RuntimeError(f"{task} READY lost")
+            if first is not None:
+                actual = pubs.get(ready_topic(task), [])
+                if actual != [sender]:
+                    raise RuntimeError(f"{ready_topic(task)} expected publisher {sender}, got {len(actual)} {actual}")
+                if not 0 <= received - previous <= .15:
+                    raise RuntimeError(f"{task} READY lost (gap {(received - previous)*1000:.1f} ms)")
             if signal:
                 msg = signal[1]
                 if not 0 <= now - received <= .1:
@@ -312,8 +321,11 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
         while not setup.is_file():
             if time.monotonic() >= deadline:
                 raise RuntimeError("Policy setup timed out")
-            if model.poll() is not None or ros.is_shutdown():
-                raise RuntimeError(f"Policy exited before setup. Inspect {output}/frames.jsonl")
+            code = model.poll()
+            if code is not None:
+                raise RuntimeError(f"Policy exited before setup (code {code}). Inspect {output}/frames.jsonl")
+            if ros.is_shutdown():
+                raise RuntimeError("ROS shut down during policy setup")
             snap = reader.fresh_controller_snapshot(directory, "disarmed")
             if (not snap or snap["session_id"] != initial["session_id"]
                     or snap["controller_state"]["session_id"] != session
@@ -360,8 +372,12 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
             next(rows)
             try:
                 while not ros.is_shutdown():
-                    if model.poll() is not None or any(e.get_num_connections() != 1 for e in endpoints):
-                        raise RuntimeError("Policy or ROS connection lost")
+                    code = model.poll()
+                    if code is not None:
+                        raise RuntimeError(f"Policy exited before start (code {code})")
+                    issue = reader.connection_issue(endpoints)
+                    if issue:
+                        raise RuntimeError(f"{issue} before start")
                     snap = reader.fresh_controller_snapshot(directory, "disarmed", "armed")
                     if not snap or snap["session_id"] != initial["session_id"]:
                         raise RuntimeError("Stale or changed Reader")

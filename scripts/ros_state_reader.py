@@ -153,6 +153,16 @@ def session_results(results, session):
             yield result
 
 
+def connection_issue(endpoints):
+    """Report the observed count from the same check that failed."""
+    for endpoint in endpoints:
+        count = endpoint.get_num_connections()
+        if count != 1:
+            topic = getattr(endpoint, "resolved_name", None) or getattr(endpoint, "name", "unknown")
+            return f"ROS topic {topic} expected 1 connection, got {count}"
+    return None
+
+
 def wait_for_xyz_result(ros, publisher, subscriber, results, request, wire):
     deadline = time.monotonic() + 65
     next_heartbeat = 0.0
@@ -160,8 +170,9 @@ def wait_for_xyz_result(ros, publisher, subscriber, results, request, wire):
         for result in session_results(results, request.session_id):
             if result.command_sequence == request.state_sequence:
                 return asdict(result)
-        if publisher.get_num_connections() != 1 or subscriber.get_num_connections() != 1:
-            raise RuntimeError("ROS disconnected while waiting for XYZ motion result")
+        issue = connection_issue((publisher, subscriber))
+        if issue:
+            raise RuntimeError(f"{issue} while waiting for XYZ motion result")
         now = time.monotonic()
         if now >= next_heartbeat:
             publisher.publish(wire)  # The accepted request is now a keepalive, never another submission.
@@ -246,8 +257,9 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                 return {**receipt, "motion_result": asdict(result),
                         "episode_outcome": episode_outcome(result.status, result.reason),
                         "task_success": True if result.status == "stopped" and result.reason == "task_success" else None}
-        if any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
-            raise RuntimeError("ROS disconnected during SAC task")
+        issue = connection_issue(endpoints)
+        if issue:
+            raise RuntimeError(f"{issue} during SAC task")
         now = time.monotonic_ns()
         if not draining and now >= next_read_ns:
             policy = next(rows)
@@ -320,9 +332,12 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
                                         lambda msg: results.append(msg.data), queue_size=1)
             endpoints.append(result_sub)
         deadline = time.monotonic() + 3
-        while any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
+        while True:
+            issue = connection_issue(endpoints)
+            if not issue:
+                break
             if time.monotonic() >= deadline or ros.is_shutdown():
-                raise RuntimeError("expected one controller with action preview enabled")
+                raise RuntimeError(f"{issue} during controller connection")
             time.sleep(0.01)
         status = "armed" if execute_xyz else "disarmed"
         if execute_xyz:
@@ -360,8 +375,11 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
         task_label = policy.get("task") if policy is not None else None
         request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action, execute_xyz=execute_xyz,
                                 policy_task=None if task_label == PUSH_TASK else task_label)
-        if ros.is_shutdown() or any(endpoint.get_num_connections() != 1 for endpoint in endpoints):
-            raise RuntimeError("action connection changed before submission")
+        if ros.is_shutdown():
+            raise RuntimeError("ROS shut down before submission")
+        issue = connection_issue(endpoints)
+        if issue:
+            raise RuntimeError(f"{issue} before submission")
         wire = encode(request)
         pub.publish(wire)
         reply = wait_for_action_receipt(ros, replies, request)

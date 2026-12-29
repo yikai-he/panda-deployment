@@ -70,12 +70,14 @@ class StateHistory:
             self.error = None
             self.lock.notify_all()
 
-    def wait_for_bracket(self, stamp, now, *, reach_ready=False):
+    def wait_for_bracket(self, stamp, now, *, task, waiting_for_arm=False):
         """Wait only for a missing right endpoint. aligned() validates both."""
         if stamp is None or not 0 <= now - stamp < MAX_AGE:
             return False
         with self.lock:
-            if reach_ready and self.status != "disarmed":
+            # Dynamic tools also need width interpolation during motion.
+            if task not in DYNAMIC_TASKS and not (
+                    task in HOME_TASKS and waiting_for_arm and self.status == "disarmed"):
                 return False
             if (self.error or not self.samples or self.samples[-1][0] >= stamp
                     or stamp - self.samples[-1][0] > PERIOD):
@@ -442,11 +444,9 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                 packet = latest.read()
                 now = time.monotonic_ns()
                 # A READY camera frame can arrive just before its matching robot sample.
-                reach_ready = waiting and decisions.episode.task == "reach"
-                if (task_stream and (reach_ready or decisions.episode.task in DYNAMIC_TASKS)
-                        and packet is not None and packet.tracked >= 2 and not done
+                if (task_stream and packet is not None and packet.tracked >= 2 and not done
                         and history.wait_for_bracket(packet.frame.acquisition_monotonic_ns, now,
-                                                     reach_ready=reach_ready)):
+                                                     task=decisions.episode.task, waiting_for_arm=waiting)):
                     current = latest.read()
                     if current.generation != packet.generation:
                         packet = current

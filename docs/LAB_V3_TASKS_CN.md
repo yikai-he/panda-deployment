@@ -44,7 +44,7 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings --when-ready`。这条命令同时允许初始化运动和下一轮策略运动。只读状态和 SDK 检查通过后，程序自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
 2. 等 Opti 显示 `Waiting for a new window_open policy` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
-初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再用 Opti 的 `run --preview-ready` 配合新启动的 4090 策略复查握手。
+初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。六个实机任务在 READY 待命时，若缺少相机采集时刻之后的机器人状态，最多等待 25 ms。Reach 和 Button 仅在未授权待命时等待，四个动态夹爪任务在运动时也等待。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再用 Opti 的 `run --preview-ready` 配合新启动的 4090 策略复查握手。
 
 **等待新策略及首个有效 READY 不设总时限。** 预授权只对本次前台等待和同一控制器会话有效。等待期间须有人值守，离场前用 Ctrl+C 取消并确认已退出。控制器必须持续提供新鲜的 disarmed、Idle 状态和正确夹爪端点。Ctrl+C、ROS 关闭、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消等待，合并模式会请求关闭本次启动的控制器，不自动重试。授权发出后，Opti 终端继续运行控制器，不再自动授权。此后软件停止使用 `./scripts/lab window_open stop`。再次使用两终端流程前，确认已停稳并退出旧控制器、旧策略。
 

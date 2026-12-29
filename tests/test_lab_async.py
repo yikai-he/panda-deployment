@@ -8,6 +8,7 @@ import pytest
 
 from panda_deployment.lab_async import DecisionClock, Latest, StateHistory, run_live
 from panda_deployment.action_adapter import PadCalibration
+from panda_deployment.lab_tasks import HOME_TASKS, DYNAMIC_TASKS
 from panda_deployment.perception.interfaces import TrackingStatus
 
 from helpers.perception import state, session, frame, poses
@@ -153,11 +154,11 @@ def test_alignment_wait_for_one_new_sample_without_extrapolation():
     worker = Thread(target=publish)
     worker.start()
     try:
-        h.wait_for_bracket(stamp, t + 6_000_000)
+        h.wait_for_bracket(stamp, t + 6_000_000, task="hammer")
         row, _, bracket = h.aligned(stamp, t + 12_000_000)
         assert bracket == [t, t + 10_000_000]
         assert row["tcp_base_m"][0] == pytest.approx(.5)
-        assert not h.wait_for_bracket(stamp, t + 15_000_000)
+        assert not h.wait_for_bracket(stamp, t + 15_000_000, task="hammer")
     finally:
         worker.join()
 
@@ -165,12 +166,12 @@ def test_alignment_wait_for_one_new_sample_without_extrapolation():
 def test_alignment_timeout_never_reuses_old_state_or_crosses_session():
     h = StateHistory(None)
     h.add(state(10))
-    assert h.wait_for_bracket(20, 25)
+    assert h.wait_for_bracket(20, 25, task="hammer")
     with pytest.raises(ValueError, match="outside robot history"):
         h.aligned(20, 26_000_000)
-    assert not h.wait_for_bracket(20, 201_000_000)
+    assert not h.wait_for_bracket(20, 201_000_000, task="hammer")
     h.add(state(30, session="changed"))
-    assert not h.wait_for_bracket(20, 35)
+    assert not h.wait_for_bracket(20, 35, task="hammer")
     with pytest.raises(ValueError):
         h.aligned(20, 35)
 
@@ -204,7 +205,8 @@ def test_ready_refresh_precedes_action_tick_and_keeps_action_period(monkeypatch)
     stop.wait.assert_called_once_with(.125)
 
 
-def test_reach_ready_wait_requires_matching_disarmed_samples(monkeypatch):
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_ready_wait_requires_matching_samples(monkeypatch, task):
     h = StateHistory(None)
     def sample(t, status):
         return dict(state(t), controller_status=status, controller_sequence=t, status="ok")
@@ -218,10 +220,16 @@ def test_reach_ready_wait_requires_matching_disarmed_samples(monkeypatch):
         return predicate()
 
     monkeypatch.setattr(h.lock, "wait_for", arrive)
-    assert h.wait_for_bracket(20, 25, reach_ready=True)
+    assert h.wait_for_bracket(20, 25, task=task, waiting_for_arm=True)
     row, _, bracket = h.aligned(20, 35)
     assert bracket == [10, 30]
     assert row["robot_state"]["controller_status"] == "disarmed"
     h.add(sample(40, "armed"))
-    assert not h.wait_for_bracket(45, 50, reach_ready=True)
+    def timeout(predicate, timeout):
+        assert not predicate()
+        return False
+
+    monkeypatch.setattr(h.lock, "wait_for", timeout)
+    for waiting in (False, True):
+        assert h.wait_for_bracket(45, 50, task=task, waiting_for_arm=waiting) == (task in DYNAMIC_TASKS)
     assert "robot_state" not in h.aligned(35, 50)[0]

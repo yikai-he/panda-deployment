@@ -61,7 +61,9 @@ def test_refuse_start(reason):
         g[1].clear()
     if reason == "invalid":
         s["valid"] = False
-    with pytest.raises(RuntimeError):
+    message = {"duplicate": "action_preview expected publisher .*got 2",
+               "subscriber": "action_preview expected subscriber .*got 0"}.get(reason)
+    with pytest.raises(RuntimeError, match=message):
         session.check_start(g, s, SENDER, "controller", age)
 
 
@@ -170,7 +172,8 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     assert ros.Publisher.call_args[0][0] == session.ready_topic(task)
 
 
-def test_changed_session_while_collecting_never_creates_sender(monkeypatch, tmp_path):
+@pytest.mark.parametrize("exit_code,reason", [(None, "Robot session lost"), (7, "Policy exited before setup .*code 7")])
+def test_setup_failure_never_creates_sender(monkeypatch, tmp_path, exit_code, reason):
     monkeypatch.setattr(session, "ROOT", tmp_path)
     monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("REACH_POLICY_PYTHON", "/example/python")
@@ -180,16 +183,16 @@ def test_changed_session_while_collecting_never_creates_sender(monkeypatch, tmp_
     changed = dict(session_id="reader", controller_state=dict(state(), session_id="replacement"))
     monkeypatch.setattr(session.reader, "fresh_controller_snapshot", Mock(side_effect=[initial, changed]))
     child = Mock()
-    child.poll.return_value = None
+    child.poll.return_value = exit_code
     monkeypatch.setattr(session.subprocess, "Popen", Mock(return_value=child))
     ros = Mock()
     ros.is_shutdown.return_value = False
-    with pytest.raises(RuntimeError, match="Robot session lost"):
+    with pytest.raises(RuntimeError, match=reason):
         session.policy(ros, str)
     ros.Publisher.assert_called_once_with(session.ready_topic("reach") + "_once", str, queue_size=1)
     ros.Publisher.return_value.publish.assert_not_called()
     ros.Publisher.return_value.unregister.assert_called_once()
-    child.send_signal.assert_called_once()
+    assert child.send_signal.call_count == int(exit_code is None)
 
 
 def configure_grip(monkeypatch):
@@ -489,3 +492,16 @@ def test_trial_cli(tmp_path):
     assert subprocess.check_output(cmd + ["--trial", "E1"]).strip() == b"policy reach --trial E1"
     for args in (["--trial"], ["--trial", ""], ["--trial", "E1", "extra"]):
         assert subprocess.run(cmd + args).returncode != 0
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_action_connection_error_reports_observed_topic_and_count(count):
+    pub, sub = Mock(), Mock()
+    pub.get_num_connections.return_value = 1
+    sub.resolved_name = "/panda_hardware/result"
+    sub.get_num_connections.return_value = count
+    issue = session.reader.connection_issue([pub, sub])
+    if count == 1:
+        assert issue is None
+    else:
+        assert sub.resolved_name in issue and f"got {count}" in issue
+    sub.get_num_connections.assert_called_once()

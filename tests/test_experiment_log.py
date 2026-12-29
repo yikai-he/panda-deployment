@@ -170,3 +170,35 @@ def test_button_outside_training_summary(tmp_path, x, yaw):
     text = (tmp_path / "summary.txt").read_text()
     assert "SUCCESS" in text and "outside training range" in text
     assert f"{x:.1f}" in text and f"{yaw:+.1f}" in text
+
+
+@pytest.mark.parametrize("task,x,y,travel", [
+    ("reach", .620, 0, 0), ("hammer", .600, -.038, 0),
+    ("push_cuboid", .540, -.038, .150), ("button", .640, -.038, 0),
+    ("window_open", .550, .091, .130), ("window_close", .560, -.167, .080),
+])
+def test_training_deviation_warns_and_allows_auto(tmp_path, task, x, y, travel):
+    import numpy as np
+    from scripts.lab_session import auto_eligible
+    from panda_deployment.lab_initialization import button_placement, push_placement
+    from panda_deployment.lab_tasks import WINDOW_TASKS, xy_placement
+    from panda_deployment.window_fixture import placement
+
+    start = [x, y, .180]
+    goal = [x + travel, y, .180]
+    primary = dict(position_base_m=start, rotation_base=np.eye(3))
+    if task in WINDOW_TASKS:
+        report = placement(task, start, goal, -.040)
+    elif task == "push_cuboid":
+        report = push_placement(primary)
+    elif task == "button":
+        report = button_placement(primary, np.array(goal))
+    else:
+        report = xy_placement(task, start)
+    assert report["in_training_range"] is False
+    setup = dict(task=task, setup_valid=True, goal_source="auto", goal_base_m=goal, placement=report)
+    assert auto_eligible(task, setup)
+    log.write_json(tmp_path / "setup.json", setup)
+    log.write_json(tmp_path / "episode.json", dict(task=task, evaluation_complete=True, task_success=False))
+    log.print_summary(tmp_path)
+    assert "WARNING outside training range" in (tmp_path / "summary.txt").read_text()

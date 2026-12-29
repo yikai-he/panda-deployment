@@ -158,13 +158,12 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     monkeypatch.setattr(session.subprocess, "run", grant)
     send = Mock(return_value={"episode_outcome": "horizon"})
     monkeypatch.setattr(session.reader, "send_task_actions", send)
-    blocked = changed and task == "push_cuboid"
     if not changed and gap.startswith("arm_boundary_"):
         with pytest.raises(RuntimeError, match="grant changed|without fresh READY|cancelled"):
             session.policy(ros, str, task)
         send.assert_not_called()
         return
-    if (gap.startswith("auto_") and not blocked) or (gap in ("arm_loss", "arm_expired") and not changed):
+    if gap.startswith("auto_") or (gap in ("arm_loss", "arm_expired") and not changed):
         with pytest.raises(RuntimeError, match="cancelled|withdrawn"):
             session.policy(ros, str, task)
         send.assert_not_called()
@@ -188,7 +187,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
         return
     assert now[0] == 600
     assert manual.publish.call_count == (3 if gap == "burst" else 2)
-    once.publish.assert_called_once_with("cancel" if blocked else "controller 123")
+    once.publish.assert_called_once_with("controller 123")
     once.unregister.assert_called_once()
     assert ros.Publisher.call_args[0][0] == session.ready_topic(task)
 
@@ -442,12 +441,13 @@ def test_auto_requires_freshly_initialized_goal_and_valid_placement(task):
     if task not in ("reach", "hammer"):
         assert not session.auto_eligible(task, dict(data, placement={}))
         outside = dict(data["placement"], in_training_range=False, issues=["bad"])
+        assert session.auto_eligible(task, dict(data, placement=dict(outside, issues=[])))
+        assert not session.auto_eligible(task, dict(data, placement=dict(outside, issues=[], in_training_range="false")))
         if task == "button":
-            assert session.auto_eligible(task, dict(data, placement=dict(outside, issues=[])))
             for invalid in (dict(outside, goal_in_target_workspace=False), dict(in_training_range=False),
                             dict(goal_in_target_workspace=True), dict(outside, in_training_range="false")):
                 assert not session.auto_eligible(task, dict(data, placement=invalid))
-        else:
+        elif task in session.WINDOW_TASKS:
             assert not session.auto_eligible(task, dict(data, placement=outside))
 
 @pytest.mark.parametrize("event", ["grant", "ctrl_c", "disconnect", "old_policy"])

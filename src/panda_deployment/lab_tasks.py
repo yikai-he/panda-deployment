@@ -61,6 +61,21 @@ WINDOW_START_XYZW = (0., 0., 2**-.5, 2**-.5)
 WINDOW_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
 
 
+def xy_placement(task, position):
+    # Lab-v3 initial cube, hammer grasp point and window handle ranges in Base mm.
+    xmin, xmax, ymin, ymax = {
+        "reach": (485, 615, -88, 12),
+        "hammer": (435, 595, -148, 72),
+        "window_open": (505, 545, 81, 101),
+        "window_close": (498, 552, -181, -153),
+    }[task]
+    x, y = (float(v) * 1000 for v in position[:2])
+    inside = bool(xmin - 1e-8 <= x <= xmax + 1e-8 and ymin - 1e-8 <= y <= ymax + 1e-8)
+    label = "In training range" if inside else "WARNING outside training range"
+    return dict(in_training_range=inside, base_xy_mm=[x, y],
+                message=f"{label}. Base XY ({x:.1f}, {y:.1f}) mm. Training X {xmin}..{xmax}, Y {ymin}..{ymax} mm.")
+
+
 def start_xyzw(task):
     if task in WINDOW_TASKS:
         return WINDOW_START_XYZW

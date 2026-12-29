@@ -143,8 +143,8 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
             if not waiting:
                 waiting = True
                 mode = "PREVIEW ONLY" if grant is None else "LIVE: one automatic start on READY"
-                if grant is not None and task == "button":
-                    print("WARNING: Button can start automatically outside training XY and yaw ranges.", flush=True)
+                if grant is not None:
+                    print(f"WARNING: {task} can start automatically outside training placement ranges.", flush=True)
                 print(f"Waiting for a new {task} policy. {mode}. No wait timeout. Ctrl+C cancels.", flush=True)
             if sender is None and owners:
                 sender = owners[0]
@@ -266,9 +266,9 @@ def auto_eligible(task, data):
         return (type(placement.get("in_training_range")) is bool
                 and placement.get("goal_in_target_workspace") is True)
     if task == "push_cuboid":
-        return placement.get("in_training_range") is True
+        return type(placement.get("in_training_range")) is bool
     if task in WINDOW_TASKS:
-        return placement.get("issues") == []
+        return type(placement.get("in_training_range")) is bool and placement.get("issues") == []
     return task in ("reach", "hammer")
 
 

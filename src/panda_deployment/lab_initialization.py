@@ -7,7 +7,7 @@ import sys
 import numpy as np
 
 from .experiment_log import write_json
-from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M
+from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M, xy_placement
 from .perception.cube_symmetry import upright_button_rotation, upright_cuboid_rotation
 from .perception.hammer_pose import MAX_INITIAL_ANGLE_DEG, draw_hammer, initial_angle
 from .perception.task_observation import vector3
@@ -326,6 +326,9 @@ class Initialization:
         if hammer_pose is not None:
             data["hammer_orientation"] = dict(initial_angle_deg=angle, head_axis_base=rotation[:, 1].tolist(),
                                               striking_axis_base=(-rotation[:, 0]).tolist())
+        if self.episode.task in ("reach", "hammer"):
+            data["placement"] = xy_placement(self.episode.task, primary["position_base_m"])
+            print(data["placement"]["message"], flush=True)
         if self.episode.task == "push_cuboid":
             if self.episode.mode == "auto":
                 distance = round(self.episode.push_delta[0] * 1000)

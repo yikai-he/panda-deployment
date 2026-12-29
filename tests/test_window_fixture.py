@@ -29,7 +29,7 @@ def test_real_marker():
     assert digest in (ROOT / "configs/lab_yolo_registry.json").read_text()
 
 
-@pytest.mark.parametrize("shift", [[.05, 0, 0], [0, 0, .016], [0, -.10, 0]])
+@pytest.mark.parametrize("shift", [[.10, 0, 0], [0, 0, .016], [0, -.10, 0]])
 def test_bad_start_or_height(shift):
     assert placement(TASK, OPEN + shift, CLOSED + shift, -.040)["issues"]
 
@@ -62,19 +62,21 @@ def test_single_close_and_orientation_flip(tmp_path, invalid, review):
         setup.sample(packet, row, (0, 1), history, stamp)
         return f, pose
 
-    handle = CLOSED if invalid else OPEN + [.010, 0, 0]
+    handle = OPEN + [.10 if invalid else .030, 0, 0]
     for n in range(1, 10):
         sample(n, handle)
     assert setup.phase == "initial"
     assert not (tmp_path / "setup.json").exists()
     if invalid and not review:
-        with pytest.raises(ValueError, match="80 mm"):
+        with pytest.raises(ValueError, match="TCP workspace"):
             sample(10, handle)
         assert not json.loads((tmp_path / "setup.json").read_text())["setup_valid"]
         return
     f, pose = sample(10, handle)
     data = json.loads((tmp_path / "setup.json").read_text())
     assert data["setup_valid"] == (not invalid)
+    assert not data["placement"]["in_training_range"]
+    assert "WARNING" in data["placement"]["message"]
     assert not (tmp_path / "goal.png").exists()
     assert data["captured_goal"] is None
     assert "stroke_m" not in data["placement"]
@@ -160,7 +162,8 @@ def test_open_partial_target(tmp_path, setup_only):
 @pytest.mark.parametrize("shift,valid", [([.027, -.014, 0], True), ([-.028, 0, 0], False), ([0, .015, 0], False)])
 def test_close_initial_range(shift, valid):
     result = placement(TASK, OPEN + shift, CLOSED + shift, -.040)
-    assert (not result["issues"]) == valid
+    assert not result["issues"]
+    assert result["in_training_range"] == valid
 
 
 def test_close_threshold_tracks_current_position():
@@ -171,9 +174,15 @@ def test_close_threshold_tracks_current_position():
         obs[5] = -remaining
         assert episode.evaluate(obs)["geometry_reached"] == inside
 
-@pytest.mark.parametrize("start", [[.546,.091,.18], [.525,.102,.18], [.525,.091,.196]])
-def test_open_rejects_bad_placement(start):
-    assert placement("window_open", start, np.array(start) + [.13,0,0], -.04)["issues"]
+@pytest.mark.parametrize("start", [[.546,.091,.18], [.525,.102,.18]])
+def test_open_warns_outside_training(start):
+    report = placement("window_open", start, np.array(start) + [.13,0,0], -.04)
+    assert not report["issues"] and not report["in_training_range"]
+    assert "WARNING" in report["message"]
+
+
+def test_open_rejects_bad_height():
+    assert placement("window_open", [.525,.091,.196], [.655,.091,.196], -.04)["issues"]
 
 
 def test_open_rejects_unbuffered_goal():

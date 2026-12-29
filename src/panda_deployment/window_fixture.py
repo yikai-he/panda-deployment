@@ -2,7 +2,7 @@
 import numpy as np
 
 from .policy import LAB_WORLD_FROM_BASE
-from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M
+from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M, xy_placement
 from .perception.task_observation import vector3
 
 
@@ -20,25 +20,23 @@ def placement(task, start, target, offset_z):
     marker = start - [0., 0., offset_z]
     issues = []
     if task == "window_open":
-        if abs(start[0] - .525) > .020 + 1e-8 or abs(start[1] - .091) > .010 + 1e-8:
-            issues.append("Closed handle outside training XY range around (525, 91) mm")
         fields = dict(opening_axis_base=[1., 0., 0.], closed_marker_base_m=marker.tolist())
         initial = "fully closed"
     elif task == "window_close":
-        if abs(start[0] - .525) > .027 + 1e-8 or abs(start[1] + .167) > .014 + 1e-8:
-            issues.append("Expected handle near Base (525, -167) mm at 80 mm opening")
         fields = dict(closing_axis_base=[1., 0., 0.], open_marker_base_m=marker.tolist())
-        initial = "80 mm open"
+        initial = "80 mm opening"
     else:
         raise ValueError(f"Unknown window task {task}")
     if abs(start[2] - .180) > .015 + 1e-8 or abs(marker[2] - .220) > .015 + 1e-8:
         issues.append("Check handle and red marker heights (180 and 220 +/-15 mm)")
     margins = _margins(start, target, issues)
-    message = (f"{task}: assuming {initial} and Base +X, start XYZ mm {(start*1000).round(1).tolist()}, "
+    report = xy_placement(task, start)
+    message = (f"{report['message']} {task}: assuming {initial} and Base +X, start XYZ mm {(start*1000).round(1).tolist()}, "
                f"target XYZ mm {(target*1000).round(1).tolist()}. "
-               + (" | ".join(issues) if issues else "Placement checks passed."))
-    return dict(message=message, issues=issues, target_base_m=target.tolist(),
-                target_travel_m=float(target[0] - start[0]), tcp_margins_mm=margins, **fields)
+               + (" | ".join(issues) if issues else "Height and TCP margins passed."))
+    report.update(message=message, issues=issues, target_base_m=target.tolist(),
+                  target_travel_m=float(target[0] - start[0]), tcp_margins_mm=margins, **fields)
+    return report
 
 
 def first_prediction(setup, model):

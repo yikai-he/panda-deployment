@@ -52,7 +52,7 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 
 所有实机任务启动控制器时均自动初始化。旧参数 `--auto-init` 仍兼容。省略 `--when-ready` 时，初始化后保持未授权。只读预演需在未启用单轮预授权的控制器上，先运行 `./scripts/lab window_open run --preview-ready` 再启动新策略，预演不会发送授权。窗口任务的 `review` 也不触发自动启动。保留独立的 `run --reviewed-home --when-ready` 供已在运行的未授权控制器使用。
 
-自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。Push Cuboid 还须在训练摆放范围内，Button 的 XY 和偏航训练范围仅作记录与警告，目标仍须在工作区，开关窗须通过摆放检查。独立腕部回零、手动复位和只读检查保留原有行为。控制器初始化全程使用英文反馈，无需输入 `close`、`open`、`home` 或 `wrist`。
+自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。六个实机任务的初始 XY 训练范围，以及 Push Cuboid 和 Button 的训练偏航范围，仅作警告并写入 setup.json 和 summary.txt。使用 --when-ready 时，范围外也可能直接启动。工作区、开关窗高度、Hammer 朝向和钉盘零位检查仍生效。独立腕部回零、手动复位和只读检查保留原有行为。控制器初始化全程使用英文反馈，无需输入 `close`、`open`、`home` 或 `wrist`。
 
 ## 控制器启动时的任务 Home
 

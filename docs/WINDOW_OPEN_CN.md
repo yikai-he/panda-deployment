@@ -43,7 +43,7 @@ python3 scripts/window_open_place.py --trial 1
 PANDA_VIDEO=both ./scripts/lab window_open policy --trial expert_01
 ```
 
-READY 后自动执行一轮。等待无总超时，撤销等待用 Ctrl+C 并确认退出。每轮结束确认停稳并退出两端进程后再进入摆放流程。20 轮沿用同一组名，数据在 `outputs/trials/window_open/expert_01/`。摆放编号独立，在计划表 directory 列手记对应目录。每轮 summary.txt 列出实测起点和目标，setup.json 保留检查结果。起点超出 XY、高度或端点工作区限制仍会阻止启动。
+READY 后自动执行一轮。等待无总超时，撤销等待用 Ctrl+C 并确认退出。每轮结束确认停稳并退出两端进程后再进入摆放流程。20 轮沿用同一组名，数据在 `outputs/trials/window_open/expert_01/`。摆放编号独立，在计划表 directory 列手记对应目录。每轮 summary.txt 列出实测起点和目标，setup.json 保留检查结果。起点 XY 超出训练范围仅警告并记录，仍可自动启动。高度或端点工作区不合格会阻止启动。
 
 ## 手动单轮策略
 

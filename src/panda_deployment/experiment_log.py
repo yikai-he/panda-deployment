@@ -196,7 +196,7 @@ def print_summary(output, result=None):
     if (output / "setup.json").is_file():
         try:
             setup = json.loads((output / "setup.json").read_text(encoding="utf-8"))
-            if setup.get("task") in ("button", "window_open"):
+            if "placement" in setup:
                 lines.append(setup["placement"]["message"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             lines.append("Placement report unavailable")

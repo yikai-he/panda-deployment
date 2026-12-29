@@ -8,9 +8,7 @@
 
 ## 每个任务 20 轮正式实验
 
-每个任务的正式组计划执行 20 轮。预演和调试单独分组。4090 上使用相同的组名，例如在原有 policy 命令后加 `--trial expert_01`。各任务分别保存到 `outputs/trials/<任务>/expert_01/`。两端结束后用 `./scripts/lab reach progress --trial expert_01` 查看进度，其他任务替换 reach 即可。
-
-以有已执行步数或接纳回执的回合计数，包含执行后中断的回合。无执行证据的记录单列复核。成功率以完整回合为分母，同时报告中断数。20 轮是实验计划，不自动启动、停止或删除回合。同组保持相同权重、版本和时域。
+每个任务的正式组计划执行 20 轮。预演和调试单独分组。4090 上使用相同的组名，例如在原有 policy 命令后加 `--trial expert_01`。各任务分别保存到 `outputs/trials/<任务>/expert_01/`。
 
 Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults/reach_plan_20.csv --trial 1`。编号 1 至 20 沿用原计划前 20 个位置，各位置出现 3 或 4 次。摆放工具的编号与 policy 的组名相互独立。
 

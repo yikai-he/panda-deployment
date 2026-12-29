@@ -202,3 +202,26 @@ def test_ready_refresh_precedes_action_tick_and_keeps_action_period(monkeypatch)
     # After arming, new perception frames must not advance policy execution.
     assert latest.wait_tick(first, refreshed + PERIOD, stop, waiting_for_arm=False) == refreshed + PERIOD
     stop.wait.assert_called_once_with(.125)
+
+
+def test_reach_ready_wait_requires_matching_disarmed_samples(monkeypatch):
+    h = StateHistory(None)
+    def sample(t, status):
+        return dict(state(t), controller_status=status, controller_sequence=t, status="ok")
+    h.add(sample(10, "disarmed"))
+    with pytest.raises(ValueError, match="outside robot history"):
+        h.aligned(20, 25)
+
+    def arrive(predicate, timeout):
+        assert 0 < timeout <= .025
+        h.add(sample(30, "disarmed"))
+        return predicate()
+
+    monkeypatch.setattr(h.lock, "wait_for", arrive)
+    assert h.wait_for_bracket(20, 25, reach_ready=True)
+    row, _, bracket = h.aligned(20, 35)
+    assert bracket == [10, 30]
+    assert row["robot_state"]["controller_status"] == "disarmed"
+    h.add(sample(40, "armed"))
+    assert not h.wait_for_bracket(45, 50, reach_ready=True)
+    assert "robot_state" not in h.aligned(35, 50)[0]

@@ -10,7 +10,7 @@ usage() {
     echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--when-ready] | run --reviewed-home'
     echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, no policy wait timeout)'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
-    echo 'GPU:  check | policy | review (windows only, metaworld)'
+    echo 'GPU:  check | policy [--trial NAME] | review (windows only, metaworld)'
 }
 case "$1" in
     --help|-h) usage; exit 0 ;;
@@ -62,7 +62,11 @@ case "$*" in
     exit 2 ;;
   check)
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;
-  policy|review)
+  policy|review|'policy --trial '*)
+    if [[ $# != 1 ]]; then
+        [[ $# == 3 && $1 == policy && $2 == --trial && -n $3 ]] || { usage >&2; exit 2; }
+    fi
+    shift
     [[ $mode == policy || $task == window_open || $task == window_close ]] || exit 2
     load_lab_config
     [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
@@ -71,9 +75,11 @@ case "$*" in
     export REACH_POLICY_PYTHON="$(command -v python3)"
     unset ROS_HOSTNAME ROS_IPV6
     exec /usr/bin/env -u PYTHONPATH /bin/bash -ec '
-      setup_file=$1; task=$2; mode=$3; set --; source "$setup_file"
-      exec /usr/bin/python3 -B scripts/lab_session.py "$mode" "$task"
-    ' lab "$ROS_SETUP" "$task" "$mode" ;;
+      setup_file=$1; task=$2; mode=$3; shift 3
+      source_ros_setup() { source "$setup_file"; }
+      source_ros_setup
+      exec /usr/bin/python3 -B scripts/lab_session.py "$mode" "$task" "$@"
+    ' lab "$ROS_SETUP" "$task" "$mode" "$@" ;;
   --help|-h) usage ;;
   *) usage >&2; exit 2 ;;
 esac

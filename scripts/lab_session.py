@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -248,14 +249,25 @@ def auto_eligible(task, data):
     return task in ("reach", "hammer")
 
 
-def policy(ros, string, task="reach", *, review=False):
+def policy_output(task, trial=None):
+    parent = ROOT / "outputs"
+    if trial is not None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", trial):
+            raise ValueError("--trial requires a name of 1-80 characters starting with a letter or digit")
+        parent = parent / "trials" / task / trial
+        if parent.resolve() != (ROOT / "outputs").resolve() / "trials" / task / trial:
+            raise ValueError("Trial directories cannot be symlinks")
+    return parent / (task + "_real_" + uuid.uuid4().hex)
+
+
+def policy(ros, string, task="reach", *, review=False, trial=None):
     if review and task not in WINDOW_TASKS:
         raise ValueError("Review requires a window task")
     session_grip(task)
     endpoint = "open" if task in DYNAMIC_TASKS else "closed"
     label = task.upper()
     directory = Path(os.environ["ROS_STATE_DIR"])
-    output = ROOT / "outputs" / (task + "_real_" + uuid.uuid4().hex)
+    output = policy_output(task, trial)
     if review:
         output = ROOT / "outputs" / ("window_review_" + uuid.uuid4().hex)
     owned = model = once = None
@@ -409,6 +421,10 @@ if __name__ == "__main__":
     import rospy
     from std_msgs.msg import String
     mode, *tasks = sys.argv[1:]
+    trial = None
+    if mode == "policy" and len(tasks) == 3 and tasks[1] == "--trial":
+        trial = tasks[2]
+        tasks = tasks[:1]
     task = tasks[0] if tasks else "reach"
     if len(tasks) > 1 or task not in HOME_TASKS:
         raise SystemExit("Unknown expert task")
@@ -418,7 +434,11 @@ if __name__ == "__main__":
             run_once(rospy, String, task, preview=mode == "preview_ready")
         elif mode == "review":
             policy(rospy, String, task, review=True)
+        elif mode == "policy":
+            policy(rospy, String, task, trial=trial)
+        elif mode == "run":
+            run(rospy, String, task)
         else:
-            {"policy": policy, "run": run}[mode](rospy, String, task)
+            raise SystemExit("Unknown session mode")
     finally:
         rospy.signal_shutdown(f"{task} session ended")

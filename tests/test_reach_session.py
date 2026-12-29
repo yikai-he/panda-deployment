@@ -416,3 +416,43 @@ def test_controller_cli_explicit_combined_mode(tmp_path):
             "controller", "--task", "window_open", "--start", *flags, *extra]
     for extra in (["--when-ready", "--when-ready"], ["--auto-init", "--when-ready", "--when-ready"]):
         assert subprocess.run(cmd + extra).returncode != 0
+
+
+def test_trial_storage(tmp_path, monkeypatch):
+    from panda_deployment.experiment_log import update_csv
+    monkeypatch.setattr(session, "ROOT", tmp_path)
+    root = tmp_path / "outputs"
+    assert session.policy_output("reach").parent == root
+    for name in ("", ".", "..", "/tmp", "a/b", "a b", "a" * 81):
+        with pytest.raises(ValueError):
+            session.policy_output("reach", name)
+    folder = root / "trials/reach/Expert_01"
+    for i in range(2):
+        run = session.policy_output("reach", "Expert_01")
+        assert run.parent == folder
+        run.mkdir(parents=True)
+        update_csv(run, {"run_id": str(i)}, {"episode_success": True})
+    assert len(list(folder.glob("reach_real_*"))) == 2
+    assert len((folder / "summary.csv").read_text().splitlines()) == 3
+    assert not (root / "summary.csv").exists()
+    assert session.policy_output("reach", "Expert_02").parent != folder
+    (folder.parent / "linked").symlink_to(tmp_path)
+    with pytest.raises(ValueError):
+        session.policy_output("reach", "linked")
+
+
+def test_trial_cli(tmp_path):
+    import shutil
+    import subprocess
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copy(session.ROOT / "scripts/lab", scripts)
+    (scripts / "lab_startup_common.sh").write_text(
+        "load_lab_config() { ROS_STATE_TOPIC=/panda_hardware/state; ROS_SETUP=/dev/null; }\n"
+        "prepare_state_directory() { true; }\n")
+    (scripts / "lab_session.py").write_text("import sys; print(*sys.argv[1:])")
+    cmd = [scripts / "lab", "reach", "policy"]
+    assert subprocess.check_output(cmd).strip() == b"policy reach"
+    assert subprocess.check_output(cmd + ["--trial", "E1"]).strip() == b"policy reach --trial E1"
+    for args in (["--trial"], ["--trial", ""], ["--trial", "E1", "extra"]):
+        assert subprocess.run(cmd + args).returncode != 0

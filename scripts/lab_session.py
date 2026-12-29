@@ -356,6 +356,7 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
             ready = None
             auto_pending = False
             withdrawn = False
+            boundary = None
 
             def cancel_once(reason):
                 nonlocal once
@@ -367,8 +368,15 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                     print(f"{label} automatic start cancelled ({reason}).", flush=True)
 
             def observe(row):
-                nonlocal last_ready, withdrawn
+                nonlocal last_ready, withdrawn, boundary
                 scheduler = row.get("scheduler")
+                if ready is not None and scheduler == "arm_transition":
+                    # Never refresh READY or send an action from a mixed-state frame.
+                    boundary = row["task_start_sequence"]
+                    if (type(boundary) is not int or last_ready is None
+                            or not 0 <= time.monotonic_ns() - last_ready <= 200_000_000):
+                        raise RuntimeError("Authorization transition without fresh READY")
+                    return
                 last_ready = row.get("acquisition_monotonic_ns") if scheduler == "setup_ready" else None
                 # A later valid row in the same read must not hide a loss.
                 if ready is not None and last_ready is None and not row.get("policy"):
@@ -399,14 +407,18 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                     decision = next(rows)
                     age = time.monotonic_ns() - last_ready if last_ready is not None else None
                     fresh = age is not None and 0 <= age <= 200_000_000
-                    if armed or decision:
+                    if armed or decision or boundary is not None:
                         if ready is None or withdrawn or (not decision and not fresh):
                             raise RuntimeError("Authorization arrived without READY or after READY was withdrawn")
-                        if not armed:
+                        if not armed or boundary is not None:
                             snap = reader.fresh_controller_snapshot(directory, "armed")
                             if (not snap or snap["session_id"] != initial["session_id"]
                                     or snap["controller_state"]["session_id"] != session):
                                 raise RuntimeError("Unexpected decision before start")
+                            state = snap["controller_state"]
+                            if boundary is not None and (state.get("task_start_sequence") != boundary
+                                                         or state.get("task_steps") != 0):
+                                raise RuntimeError("Controller grant changed during authorization transition")
                         return snap, chain([decision], rows) if decision else rows
                     if not fresh:
                         if ready is not None:

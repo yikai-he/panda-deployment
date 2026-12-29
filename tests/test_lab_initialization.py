@@ -58,12 +58,12 @@ class Scene:
         self.setup = Initialization(d, path)
         self.clock = lab_async.DecisionClock(d, task_stream=True, setup=self.setup)
 
-    def tick(self, x=0, status="disarmed", epoch=0, steps=0):
+    def tick(self, x=0, status="disarmed", epoch=0, steps=0, lag=0, start=0):
         self.n += 1
         stamp = self.n * 125000000
         self.history.add(dict(state(stamp), status="ok", controller_sequence=self.n,
-                              controller_status=status, task_steps=steps, task_start_sequence=0))
-        f = replace(frame(self.n), acquisition_monotonic_ns=stamp, stream_epoch=epoch)
+                              controller_status=status, task_steps=steps, task_start_sequence=start))
+        f = replace(frame(self.n), acquisition_monotonic_ns=stamp-lag, stream_epoch=epoch)
         if self.task == "reach":
             x += .45  # synthetic camera translation adds another 100 mm in Base
         tracked = {k: replace(v, T_frame_object=T(x+i)) for i, (k,v) in enumerate(poses(self.task, self.n).items())}
@@ -361,3 +361,23 @@ def test_button_front_range_follows_expert():
         assert button_placement(primary, goal) == report
         assert report["in_training_range"] == (-.158 <= y <= .082)
         assert "Y -158..82 mm" in report["message"]
+
+@pytest.mark.parametrize("task", ["reach", "button", "push_cuboid", "window_open", "window_close", "hammer"])
+def test_discard_camera_frame_straddling_first_grant(tmp_path, monkeypatch, task):
+    scene = Scene(tmp_path, task)
+    scene.hold()
+    start = scene.n
+    monkeypatch.setattr(lab_async.time, "monotonic_ns", lambda: scene.n * 125000000)
+    crossing = scene.tick(status="armed", start=start, lag=43_869_326)
+    assert crossing["scheduler"] == "arm_transition" and crossing["task_start_sequence"] == start
+    assert "policy" not in crossing and not scene.calls and scene.clock.session is None
+    assert "policy" in scene.tick(status="armed", start=start, lag=30_000_000)
+    assert len(scene.calls) == 1
+
+
+@pytest.mark.parametrize("steps,start", [(1, 11), (0, 10), (0, 12)])
+def test_bad_arm_boundary_remains_unaligned(tmp_path, steps, start):
+    scene = Scene(tmp_path, "reach")
+    scene.hold()
+    record = scene.tick(status="armed", steps=steps, start=start, lag=43_869_326)
+    assert record["scheduler"] == "unaligned" and not scene.calls

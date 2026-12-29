@@ -121,9 +121,16 @@ class StateHistory:
                 row = dict(tcp_base_m=state[:3], width_m=float(state[3]))
                 if (all(r["status"] == "ok" and type(r["controller_sequence"]) is int for r in (identity, anchor))
                         and identity["controller_sequence"] <= anchor["controller_sequence"]
-                        and identity["controller_status"] == anchor["controller_status"]
                         and identity["pause_sequence"] == anchor["pause_sequence"]):
-                    row["robot_state"] = dict(anchor, task_steps=identity["task_steps"])
+                    start = anchor["task_start_sequence"]
+                    if identity["controller_status"] == anchor["controller_status"]:
+                        row["robot_state"] = dict(anchor, task_steps=identity["task_steps"])
+                    elif (identity["controller_status"] == "disarmed" and anchor["controller_status"] == "armed"
+                          and anchor["pause_sequence"] is None and anchor["task_steps"] == 0
+                          and type(start) is int and identity["controller_sequence"] <= start < anchor["controller_sequence"]
+                          and self.status == "armed" and self.authorization == 1 and self.progress == (start, 0)):
+                        # This bracket identifies an authorization boundary, never an action sample.
+                        row["arm_transition"] = start
                 return row, self.generation, [t, end]
             raise ValueError("camera timestamp outside robot history")
 
@@ -266,6 +273,12 @@ class DecisionClock:
             row, state_generation, bracket = history.aligned(stamp, now)
         except ValueError as exc:
             return skip("unaligned", str(exc))
+        if (setup and self.task_stream and setup.phase == "ready" and "arm_transition" in row
+                and setup.generation == (packet.generation, state_generation)
+                and setup.ready_stream == (f.frame_id, f.stream_epoch)):
+            record.update(scheduler="arm_transition", task_start_sequence=row["arm_transition"],
+                          robot_bracket_ns=bracket)
+            return record
         self.tcp_base = row["tcp_base_m"]
         state = row.get("robot_state") or {}
         if setup and not state:

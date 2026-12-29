@@ -69,7 +69,8 @@ def test_refuse_start(reason):
 
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("task", HOME_TASKS)
-@pytest.mark.parametrize("gap", ["lost", "burst", "expired", "auto_burst", "arm_loss", "auto_expired", "arm_decision", "arm_expired"])
+@pytest.mark.parametrize("gap", ["lost", "burst", "expired", "auto_burst", "arm_loss", "auto_expired", "arm_decision", "arm_expired",
+                               "arm_boundary", "arm_boundary_wrong", "arm_boundary_stale", "arm_boundary_loss"])
 def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, gap):
     configure_grip(monkeypatch)
     monkeypatch.setattr(session, "ROOT", tmp_path)
@@ -95,11 +96,23 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
         events = iter(["initial", "setup_ready", "armed"])
 
     def snapshot(*args):
+        if gap.startswith("arm_boundary") and args[1:] == ("armed",):
+            if gap == "arm_boundary_wrong":
+                armed["controller_state"]["task_start_sequence"] += 1
+            return armed
         event = next(events)
         if event == "initial":
             return snap
         if event == "armed":
-            if gap == "arm_expired":
+            if gap.startswith("arm_boundary"):
+                if gap == "arm_boundary_stale":
+                    now[0] += 1
+                armed["controller_state"].update(task_start_sequence=42, task_steps=0)
+                with next(tmp_path.glob("outputs/*/frames.jsonl")).open("a") as out:
+                    print(json.dumps(dict(scheduler="arm_transition", task_start_sequence=42)), file=out)
+                    if gap == "arm_boundary_loss":
+                        print(json.dumps(dict(scheduler="unaligned")), file=out)
+            elif gap == "arm_expired":
                 now[0] += 1
             elif gap.startswith("arm_"):
                 with next(tmp_path.glob("outputs/*/frames.jsonl")).open("a") as out:
@@ -123,7 +136,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     ros = Mock()
     ros.is_shutdown.return_value = False
     once, manual = Mock(), Mock()
-    once.get_num_connections.return_value = int(gap.startswith("auto_"))
+    once.get_num_connections.return_value = int(gap.startswith(("auto_", "arm_boundary")))
     manual.get_num_connections.return_value = 1
     ros.Publisher.side_effect = lambda topic, *a, **kw: once if topic == session.ready_topic(task) + "_once" else manual
     ros.Subscriber.return_value.get_num_connections.return_value = 1
@@ -146,6 +159,11 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     send = Mock(return_value={"episode_outcome": "horizon"})
     monkeypatch.setattr(session.reader, "send_task_actions", send)
     blocked = changed and task in ("button", "push_cuboid")
+    if not changed and gap.startswith("arm_boundary_"):
+        with pytest.raises(RuntimeError, match="grant changed|without fresh READY|cancelled"):
+            session.policy(ros, str, task)
+        send.assert_not_called()
+        return
     if (gap.startswith("auto_") and not blocked) or (gap in ("arm_loss", "arm_expired") and not changed):
         with pytest.raises(RuntimeError, match="cancelled|withdrawn"):
             session.policy(ros, str, task)
@@ -160,6 +178,9 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     else:
         session.policy(ros, str, task)
         send.assert_called_once()
+        if gap == "arm_boundary":
+            assert next(send.call_args.kwargs["rows"]) is None
+            assert once.publish.call_count == manual.publish.call_count == 1
         if gap == "arm_decision":
             assert next(send.call_args.kwargs["rows"]) == {"action": [1]}
     grant.assert_not_called()

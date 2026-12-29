@@ -46,16 +46,25 @@ def idle(state, task="reach"):
             and m["gripper_width_m"] == (.08 if task in DYNAMIC_TASKS else 0.))
 
 
+def require_node(nodes, topic, expected, role="publisher"):
+    actual = nodes.get(topic, [])
+    if actual != [expected]:
+        raise RuntimeError(f"{topic} expected {role} {expected}, got {len(actual)} {actual}")
+
+
+def check_policy_topics(pubs, subs, sender, task):
+    require_node(pubs, ready_topic(task), sender)
+    require_node(pubs, ACTION_PREVIEW_TOPIC, sender)
+    require_node(subs, ACTION_PREVIEW_TOPIC, CONTROLLER, "subscriber")
+
+
 def check_start(graph, state, sender, session, age, task="reach"):
+    """Manual start has no preceding controller-state polling loop."""
     pubs, subs = map(dict, graph[:2])
     if not sender or not sender.startswith(f"/{task}_policy_"):
         raise RuntimeError(f"Unexpected {task} READY sender {sender!r}")
-    for nodes, topic, expected in ((pubs, ready_topic(task), sender), (pubs, ACTION_PREVIEW_TOPIC, sender),
-                                   (subs, ACTION_PREVIEW_TOPIC, CONTROLLER), (pubs, HARDWARE_STATE_TOPIC, CONTROLLER)):
-        actual = nodes.get(topic, [])
-        if actual != [expected]:
-            role = "publisher" if nodes is pubs else "subscriber"
-            raise RuntimeError(f"{topic} expected {role} {expected}, got {len(actual)} {actual}")
+    require_node(pubs, HARDWARE_STATE_TOPIC, CONTROLLER)
+    check_policy_topics(pubs, subs, sender, task)
     if not idle(state, task) or session != state["session_id"] or not 0 <= age <= .1:
         raise RuntimeError("Expected fresh disarmed/Idle state from the current session")
 
@@ -105,9 +114,7 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
             current = graph(ros)
             pubs = dict(current[0])
             owners = pubs.get(ready_topic(task) + "_once", [])
-            if pubs.get(HARDWARE_STATE_TOPIC) != [CONTROLLER]:
-                actual = pubs.get(HARDWARE_STATE_TOPIC, [])
-                raise RuntimeError(f"{HARDWARE_STATE_TOPIC} expected publisher {CONTROLLER}, got {len(actual)} {actual}")
+            require_node(pubs, HARDWARE_STATE_TOPIC, CONTROLLER)
             if not waiting:
                 if owners or pubs.get(ACTION_PREVIEW_TOPIC) or pubs.get(ready_topic(task)):
                     raise RuntimeError(f"Start this waiter before a new {task} policy")
@@ -147,9 +154,8 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
             now = time.monotonic()
             received = signal[0] if signal else now
             if first is not None:
-                actual = pubs.get(ready_topic(task), [])
-                if actual != [sender]:
-                    raise RuntimeError(f"{ready_topic(task)} expected publisher {sender}, got {len(actual)} {actual}")
+                if not signal:
+                    require_node(pubs, ready_topic(task), sender)
                 if not 0 <= received - previous <= .15:
                     raise RuntimeError(f"{task} READY lost (gap {(received - previous)*1000:.1f} ms)")
             if signal:
@@ -165,7 +171,8 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
                         or not 0 <= time.time_ns() - int(stamp) <= 200_000_000):
                     raise RuntimeError(f"Invalid, stale or cancelled {task} READY")
                 previous = received
-                check_start(current, latest, sender, session, age, task)
+                # Every state in this poll was validated above, including the latest.
+                check_policy_topics(pubs, dict(current[1]), sender, task)
                 if first is None:
                     first = received
                 elif received - first >= .1 and not ros.is_shutdown():

@@ -240,6 +240,7 @@ def test_missing_or_excessive_gripper_settings(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
+    "extra_action_sender", "missing_action_subscriber", "ready_changed", "duplicate_state", "transient_fault",
     "queued", "real_gap", "stale_queue", "combined", "child_exit", "start", "preview", "late_policy", "late_ready", "late_preview", "late_stop", "old_policy", "fault", "stop", "controller_changed",
     "stale", "delayed", "lost", "cancel", "sender_changed", "latched", "wrong_session", "shutdown",
 ])
@@ -291,6 +292,11 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
                 s["controller_status"] = "stopped"
             if case == "stale":
                 s["timestamp_ns"] -= 150_000_000
+        if case == "transient_fault" and t == 2:
+            # A healthy update in the same poll must not hide a preceding fault.
+            callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
+                data=json.dumps(dict(payload=dict(s, fault_reason="fault"))),
+                _connection_header=dict(callerid=session.CONTROLLER)))
         callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
             data=json.dumps(dict(payload=s)), _connection_header=dict(callerid=session.CONTROLLER)))
         if controller and not t:
@@ -323,7 +329,17 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
             name = sender + "other" if case == "sender_changed" and tick[0] >= 2 else sender
             pubs += [(t, [name]) for t in (session.ready_topic(task) + "_once", session.ready_topic(task),
                                            session.ACTION_PREVIEW_TOPIC)]
-        return pubs, [(session.ACTION_PREVIEW_TOPIC, [session.CONTROLLER])], []
+        subs = [(session.ACTION_PREVIEW_TOPIC, [session.CONTROLLER])]
+        if tick[0] == 3:  # Change the graph on the very poll that would grant.
+            if case == "extra_action_sender":
+                dict(pubs)[session.ACTION_PREVIEW_TOPIC].append("/other")
+            if case == "missing_action_subscriber":
+                subs.clear()
+            if case == "ready_changed":
+                dict(pubs)[session.ready_topic(task)][:] = ["/other"]
+            if case == "duplicate_state":
+                dict(pubs)[session.HARDWARE_STATE_TOPIC].append("/other")
+        return pubs, subs, []
 
     ros.Subscriber.side_effect = subscribe
     monkeypatch.setattr(session, "graph", topology)

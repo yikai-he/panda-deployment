@@ -67,7 +67,7 @@ def test_refuse_start(reason):
 
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize("task", HOME_TASKS)
-@pytest.mark.parametrize("gap", ["lost", "burst", "expired"])
+@pytest.mark.parametrize("gap", ["lost", "burst", "expired", "auto_burst", "arm_loss", "auto_expired", "arm_decision", "arm_expired"])
 def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, gap):
     configure_grip(monkeypatch)
     monkeypatch.setattr(session, "ROOT", tmp_path)
@@ -89,20 +89,29 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     monkeypatch.setattr(session.time, "monotonic_ns", lambda: now[0] * 10**9)
     monkeypatch.setattr(session.time, "sleep", lambda _: None)
     events = iter(["initial", "setup_ready", "lost", "setup_ready", "armed"])
+    if gap.startswith("arm_"):
+        events = iter(["initial", "setup_ready", "armed"])
 
     def snapshot(*args):
         event = next(events)
         if event == "initial":
             return snap
         if event == "armed":
+            if gap == "arm_expired":
+                now[0] += 1
+            elif gap.startswith("arm_"):
+                with next(tmp_path.glob("outputs/*/frames.jsonl")).open("a") as out:
+                    if gap == "arm_loss":
+                        print(json.dumps(dict(scheduler="unaligned")), file=out)
+                    print(json.dumps(dict(scheduler="tracking", policy={"action": [1]})), file=out)
             return armed
         now[0] += 200
         with next(tmp_path.glob("outputs/*/frames.jsonl")).open("a") as out:
             stamp = session.time.monotonic_ns()
-            if event == "lost" and gap == "burst":
+            if event == "lost" and gap in ("burst", "auto_burst"):
                 print(json.dumps(dict(scheduler="lost")), file=out)
                 event = "setup_ready"
-            elif event == "lost" and gap == "expired":
+            elif event == "lost" and gap in ("expired", "auto_expired"):
                 event = "setup_ready"
                 stamp -= 200_000_001
             print(json.dumps(dict(scheduler=event, acquisition_monotonic_ns=stamp)), file=out)
@@ -112,6 +121,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     ros = Mock()
     ros.is_shutdown.return_value = False
     once, manual = Mock(), Mock()
+    once.get_num_connections.return_value = int(gap.startswith("auto_"))
     manual.get_num_connections.return_value = 1
     ros.Publisher.side_effect = lambda topic, *a, **kw: once if topic == session.ready_topic(task) + "_once" else manual
     ros.Subscriber.return_value.get_num_connections.return_value = 1
@@ -133,6 +143,14 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     monkeypatch.setattr(session.subprocess, "run", grant)
     send = Mock(return_value={"episode_outcome": "horizon"})
     monkeypatch.setattr(session.reader, "send_task_actions", send)
+    blocked = changed and task in ("button", "push_cuboid")
+    if (gap.startswith("auto_") and not blocked) or (gap in ("arm_loss", "arm_expired") and not changed):
+        with pytest.raises(RuntimeError, match="cancelled|withdrawn"):
+            session.policy(ros, str, task)
+        send.assert_not_called()
+        grant.assert_not_called()
+        once.unregister.assert_called_once()
+        return
     if changed:
         with pytest.raises(RuntimeError, match="session changed"):
             session.policy(ros, str, task)
@@ -140,10 +158,13 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     else:
         session.policy(ros, str, task)
         send.assert_called_once()
+        if gap == "arm_decision":
+            assert next(send.call_args.kwargs["rows"]) == {"action": [1]}
     grant.assert_not_called()
+    if gap.startswith(("arm_", "auto_")):
+        return
     assert now[0] == 600
     assert manual.publish.call_count == (3 if gap == "burst" else 2)
-    blocked = changed and task in ("button", "push_cuboid")
     once.publish.assert_called_once_with("cancel" if blocked else "controller 123")
     once.unregister.assert_called_once()
     assert ros.Publisher.call_args[0][0] == session.ready_topic(task)
@@ -216,7 +237,7 @@ def test_missing_or_excessive_gripper_settings(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
-    "combined", "child_exit", "start", "preview", "late_policy", "late_ready", "late_preview", "late_stop", "old_policy", "fault", "stop", "controller_changed",
+    "queued", "real_gap", "stale_queue", "combined", "child_exit", "start", "preview", "late_policy", "late_ready", "late_preview", "late_stop", "old_policy", "fault", "stop", "controller_changed",
     "stale", "delayed", "lost", "cancel", "sender_changed", "latched", "wrong_session", "shutdown",
 ])
 @pytest.mark.parametrize("task", HOME_TASKS)
@@ -240,7 +261,11 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
         controller.poll.side_effect = lambda: 1 if case == "child_exit" and tick[0] == 2 else None
         session.XYZ_SOCKET.touch()
     ros.is_shutdown.side_effect = lambda: case == "shutdown" and tick[0] >= 2
-    monkeypatch.setattr(session.time, "monotonic", lambda: tick[0] * .06)
+    def clock():
+        if tick[0] >= 2 and case in ("queued", "real_gap", "stale_queue"):
+            return .06 + (.16 if case == "real_gap" else .12)
+        return tick[0] * .06
+    monkeypatch.setattr(session.time, "monotonic", clock)
     monkeypatch.setattr(session.time, "time_ns", lambda: tick[0] * 60_000_000)
     monkeypatch.setattr(session.time, "monotonic_ns", lambda: tick[0] * 60_000_000)
 
@@ -287,6 +312,9 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
         publish()
 
     def topology(_):
+        if tick[0] == 2 and case in ("queued", "stale_queue"):
+            delay = .04 if case == "queued" else .101
+            monkeypatch.setattr(session.time, "monotonic", lambda: clock() + delay)
         pubs = [(session.HARDWARE_STATE_TOPIC, [session.CONTROLLER])]
         if case == "old_policy" or tick[0] >= policy_tick:
             name = sender + "other" if case == "sender_changed" and tick[0] >= 2 else sender
@@ -304,6 +332,11 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
             socket.assert_not_called()
         else:
             channel.send.assert_called_once()
+        return
+    if case == "queued":
+        session.run_once(ros, str, task, preview=False)
+        channel.send.assert_called_once()
+        assert tick[0] == 2
         return
     if case == "combined":
         session.run_once(ros, str, task, preview=False, controller=controller)

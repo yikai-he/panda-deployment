@@ -136,12 +136,16 @@ def wait_ready(ros, string, task, *, grant=None, controller=None):
                 sender = owners[0]
             if sender and (owners != [sender] or not sender.startswith(f"/{task}_policy_")):
                 raise RuntimeError(f"{task} policy changed or disconnected")
+            # Measure continuity at receipt, not after graph polling and scheduling.
+            signal = signals.popleft() if signals else None
+            now = time.monotonic()
+            received = signal[0] if signal else now
             if first is not None and (pubs.get(ready_topic(task)) != [sender]
-                                      or time.monotonic() - previous > .15):
+                                      or not 0 <= received - previous <= .15):
                 raise RuntimeError(f"{task} READY lost")
-            if signals:
-                received, msg = signals.popleft()
-                if time.monotonic() - received > .1:
+            if signal:
+                msg = signal[1]
+                if not 0 <= now - received <= .1:
                     raise RuntimeError(f"Stale {task} READY")
                 header = msg._connection_header
                 # Echo the controller clock to reject delayed GPU messages without
@@ -331,20 +335,25 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
             # Drain idle records continuously. Never replay a backlog after a long wait.
             last_ready = None
             ready = None
+            auto_pending = False
+            withdrawn = False
 
             def cancel_once(reason):
                 nonlocal once
                 if once is not None:
                     once.unregister()
                     once = None
+                    if auto_pending:
+                        raise RuntimeError(f"{label} automatic start cancelled ({reason}). Start a new session.")
                     print(f"{label} automatic start cancelled ({reason}).", flush=True)
 
             def observe(row):
-                nonlocal last_ready
+                nonlocal last_ready, withdrawn
                 scheduler = row.get("scheduler")
                 last_ready = row.get("acquisition_monotonic_ns") if scheduler == "setup_ready" else None
                 # A later valid row in the same read must not hide a loss.
                 if ready is not None and last_ready is None and not row.get("policy"):
+                    withdrawn = True
                     cancel_once(scheduler)
 
             rows = reader.live_policy_rows(log, latest=True, on_record=observe)
@@ -359,20 +368,24 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                     state = snap["controller_state"]
                     if state["session_id"] != session:
                         raise RuntimeError("Controller session changed")
-                    if ready is not None and state["controller_status"] == "armed":
-                        return snap, rows
-                    if not idle(state, task):
+                    armed = state["controller_status"] == "armed"
+                    if not armed and not idle(state, task):
                         raise RuntimeError("Unexpected state before start")
+                    # Drain invalidations even when armed arrives before this poll.
+                    withdrawn = False
                     decision = next(rows)
-                    if decision:
-                        # The controller may have armed between the state and log reads.
-                        snap = reader.fresh_controller_snapshot(directory, "armed")
-                        if (ready is None or not snap or snap["session_id"] != initial["session_id"]
-                                or snap["controller_state"]["session_id"] != session):
-                            raise RuntimeError("Unexpected decision before start")
-                        return snap, chain([decision], rows)
                     age = time.monotonic_ns() - last_ready if last_ready is not None else None
-                    if age is None or not 0 <= age <= 200_000_000:
+                    fresh = age is not None and 0 <= age <= 200_000_000
+                    if armed or decision:
+                        if ready is None or withdrawn or (not decision and not fresh):
+                            raise RuntimeError("Authorization arrived without READY or after READY was withdrawn")
+                        if not armed:
+                            snap = reader.fresh_controller_snapshot(directory, "armed")
+                            if (not snap or snap["session_id"] != initial["session_id"]
+                                    or snap["controller_state"]["session_id"] != session):
+                                raise RuntimeError("Unexpected decision before start")
+                        return snap, chain([decision], rows) if decision else rows
+                    if not fresh:
                         if ready is not None:
                             cancel_once("no READY" if age is None else f"frame age {age / 1e6:.1f} ms")
                             ready.unregister()
@@ -391,12 +404,15 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                                   f"then on Opti: {command(task)} run --reviewed-home", flush=True)
                         ready.publish(session)
                         if once is not None:
+                            # A connected one-shot waiter may already have sent its grant.
+                            auto_pending = auto_pending or (eligible and bool(once.get_num_connections()))
                             once.publish(f"{session} {state['timestamp_ns']}" if eligible else "cancel")
                     time.sleep(.02)
                 raise RuntimeError("ROS shut down before start")
             finally:
                 if ready is not None:
                     ready.unregister()
+                    ready = None
 
         def send(record):
             return reader.send_action_preview(ros, string, directory, live_log=log, execute_xyz=True,

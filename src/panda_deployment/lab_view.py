@@ -121,7 +121,7 @@ def render(builder, episode, rgb, K, objects, tcp, goal, status, progress, sampl
     return image
 
 
-def _display(queue, builder, episode, video=None):
+def _display(queue, builder, episode, videos=()):
     import cv2
     corners = cad_corners(builder.targets)
     options = dict(debug=False, boxes=True, show_goal=True)
@@ -129,7 +129,7 @@ def _display(queue, builder, episode, video=None):
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(WINDOW, 1280, 720)
     fullscreen = False
-    writer = None
+    writers = {}
     try:
         while True:
             try:
@@ -139,18 +139,24 @@ def _display(queue, builder, episode, video=None):
                 image = render(builder, episode, *item, corners=corners, **options)
                 cv2.imshow(WINDOW, image)
                 # Record only the task, never an indefinite wait at SETUP READY.
-                if video and (writer is not None or item[5] == "tracking"):
-                    try:
-                        if writer is None:
-                            writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"),
+                if videos and item[5] == "tracking":
+                    for path in videos:
+                        try:
+                            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"),
                                                      CONTROL["control_freq"], image.shape[1::-1])
                             if not writer.isOpened():
+                                writer.release()
                                 raise RuntimeError("mp4v encoder unavailable")
-                        frame = cv2.cvtColor(item[0], cv2.COLOR_RGB2BGR) if video.stem == "raw" else image
-                        writer.write(frame)
+                            writers[path] = writer
+                        except (cv2.error, RuntimeError) as exc:
+                            print(f"Recording disabled for {path.name}: {exc}", file=sys.stderr)
+                    videos = ()
+                for path, writer in tuple(writers.items()):
+                    try:
+                        writer.write(cv2.cvtColor(item[0], cv2.COLOR_RGB2BGR) if path.stem == "raw" else image)
                     except (cv2.error, RuntimeError) as exc:
-                        print(f"Video disabled: {exc}", file=sys.stderr)
-                        video = None
+                        print(f"Recording stopped for {path.name}: {exc}", file=sys.stderr)
+                        writers.pop(path).release()
             except Empty:
                 pass
             key = chr(cv2.waitKey(1) & 255).lower()
@@ -164,18 +170,18 @@ def _display(queue, builder, episode, video=None):
                 name = toggles[key]
                 options[name] = not options[name]
     finally:
-        if writer is not None:
+        for writer in writers.values():
             writer.release()
         cv2.destroyAllWindows()
 
 
 class Viewer:
-    def __init__(self, decisions, video=None):
+    def __init__(self, decisions, videos=()):
         self.decisions = decisions
         ctx = multiprocessing.get_context("spawn")
         self.queue = ctx.Queue(maxsize=1)
         self.queue.cancel_join_thread()
-        self.process = ctx.Process(target=_display, args=(self.queue, decisions.builder, decisions.episode, video), daemon=True)
+        self.process = ctx.Process(target=_display, args=(self.queue, decisions.builder, decisions.episode, videos), daemon=True)
         self.process.start()
         self.start = time.monotonic()
         self.frames = self.actions = 0
@@ -236,12 +242,13 @@ def start_view(decisions, output=None):
         return None
     try:
         mode = os.getenv("PANDA_VIDEO", "off")
-        if mode not in ("raw", "overlay", "off"):
+        modes = {"off": (), "raw": ("raw",), "overlay": ("overlay",), "both": ("raw", "overlay")}
+        if mode not in modes:
             print("Unknown PANDA_VIDEO mode, recording disabled", file=sys.stderr)
-        video = output / f"{mode}.mp4" if output and mode in ("raw", "overlay") else None
-        if video:
-            print("Recording viewer frames during task:", video, flush=True)
-        return Viewer(decisions, video)
+        videos = tuple(output / f"{name}.mp4" for name in modes.get(mode, ())) if output else ()
+        if videos:
+            print("Recording viewer frames during task:", *videos, flush=True)
+        return Viewer(decisions, videos)
     except Exception as exc:
         print(f"Cannot start live display: {exc}", file=sys.stderr)
         return None

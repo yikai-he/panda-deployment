@@ -108,25 +108,34 @@ def test_display_hotkeys_and_cad_coordinates(tmp_path, monkeypatch):
     assert not hidden[150:].any() and not rgb.any()
 
 
-@pytest.mark.parametrize("mode", ["raw", "overlay"])
+@pytest.mark.parametrize("mode", ["raw", "overlay", "both"])
 def test_video_playback(tmp_path, monkeypatch, mode):
     import cv2
     d = session(tmp_path, "reach")
     rgb = np.zeros((360, 640, 3), np.uint8)
-    rgb[:, :, 0] = 100
     queue = Queue()
-    for phase in ("setup_ready", "tracking", "tracking"):
-        queue.put((rgb, np.eye(3), {}, None, None, phase, {}, [], "", {}))
+    for phase, red in (("setup_ready", 0), ("tracking", 100), ("tracking", 200)):
+        rgb[:, :, 0] = red
+        queue.put((rgb.copy(), np.eye(3), {}, None, None, phase, {}, [], "", {}))
     queue.put(None)
     for name in ("namedWindow", "resizeWindow", "imshow", "getWindowProperty", "waitKey", "destroyAllWindows"):
         monkeypatch.setattr(cv2, name, lambda *_: 1)
-    path = tmp_path / (mode + ".mp4")
-    _display(queue, d.builder, d.episode, path)
-    cap = cv2.VideoCapture(str(path))
-    try:
-        assert cap.get(cv2.CAP_PROP_FRAME_COUNT) == 2
-        ok, image = cap.read()
-        assert ok and image[200, 320, 2] > 85
-        assert (image[:40, :, 1].max() > 100) == (mode == "overlay")
-    finally:
-        cap.release()
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("PANDA_VIDEO", mode)
+    monkeypatch.setattr("panda_deployment.lab_view.Viewer",
+                        lambda d, videos: _display(queue, d.builder, d.episode, videos))
+    start_view(d, tmp_path)
+    names = {"raw", "overlay"} if mode == "both" else {mode}
+    assert {p.stem for p in tmp_path.glob("*.mp4")} == names
+    for name in names:
+        cap = cv2.VideoCapture(str(tmp_path / (name + ".mp4")))
+        try:
+            assert cap.get(cv2.CAP_PROP_FRAME_COUNT) == 2
+            assert cap.get(cv2.CAP_PROP_FPS) == 8
+            for red in (100, 200):
+                ok, image = cap.read()
+                assert ok and image.shape == rgb.shape
+                assert abs(int(image[200, 320, 2]) - red) < 15
+                assert (image[:40, :, 1].max() > 100) == (name == "overlay")
+        finally:
+            cap.release()

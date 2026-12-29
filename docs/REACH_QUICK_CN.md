@@ -23,6 +23,7 @@ Policy 窗口初始大小为 1280 × 720，可拖动缩放。按 F 切换全屏�
 | `./scripts/reach policy` | 关闭 |
 | `PANDA_VIDEO=raw ./scripts/reach policy` | raw.mp4，纯彩色画面 |
 | `PANDA_VIDEO=overlay ./scripts/reach policy` | overlay.mp4，包含窗口当前显示的标注 |
+| `PANDA_VIDEO=both ./scripts/reach policy` | 同时保存 raw.mp4 和 overlay.mp4，使用同一批显示帧 |
 
 录像由可视化子进程完成，需有图形显示。从首个 tracking 决策开始，按 8 fps 编码显示帧，保留原始分辨率，不录音或深度。显示繁忙会丢帧，重注册等待中可能重复上一帧，视频时长可能与实际时长不同。分析时序请使用日志。
 

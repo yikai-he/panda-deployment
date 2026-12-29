@@ -80,19 +80,21 @@ def test_hammer_stale_second_target_invalidates_history():
         TaskObservationBuilder("hammer", dict(CAL, status="uncalibrated"), GOAL)
 
 
+class Tensor:
+    def __init__(self, value):
+        self.value = np.array(value)
+    def detach(self):
+        return self
+    def cpu(self):
+        return self
+    def numpy(self):
+        return self.value
+
+
 def test_mask_rejects_grip_and_ambiguity():
     model = SimpleNamespace(task="segment", names={0: "hammer_grip"})
     with pytest.raises(ValueError, match="hammer_body"):
         InstanceMask(model, "hammer_body", "cpu", 0.3, MaskValidationConfig())
-    class Tensor:
-        def __init__(self, value):
-            self.value = np.array(value)
-        def detach(self):
-            return self
-        def cpu(self):
-            return self
-        def numpy(self):
-            return self.value
     result = SimpleNamespace(boxes=SimpleNamespace(conf=Tensor([0.9, 0.8])),
                              masks=SimpleNamespace(data=Tensor(np.ones((2, 10, 10)))))
     model.names = {0: "hammer_body"}
@@ -139,7 +141,7 @@ def test_mask_rejects_grip_and_ambiguity():
     assert detector.detect(frame()) is None
 
 
-@pytest.mark.parametrize("name", ["nail", "red_cube", "red_button", "cuboid", "window_handle_marker"])
+@pytest.mark.parametrize("name", ["nail", "red_cube", "red_button", "cuboid"])
 def test_other_masks_only_use_default_size(name):
     received = []
     model = SimpleNamespace(task="segment", names={0: name},
@@ -147,6 +149,32 @@ def test_other_masks_only_use_default_size(name):
     detector = InstanceMask(model, name, "cpu", .30, MaskValidationConfig())
     assert detector.detect(frame()) is None
     assert [p["imgsz"] for p in received] == [640]
+
+
+def test_window_marker_retry_preserves_score_and_ambiguity_checks():
+    name = "window_handle_marker"
+    scores = {640: [.2079], 1280: [.8648, .1524]}
+    calls = []
+
+    def predict(**kwargs):
+        calls.append(kwargs)
+        values = scores[kwargs["imgsz"]]
+        return [SimpleNamespace(boxes=SimpleNamespace(conf=Tensor(values)),
+                                masks=SimpleNamespace(data=Tensor(np.ones((len(values), 10, 10)))))]
+
+    model = SimpleNamespace(task="segment", names={0: name}, predict=predict)
+    detector = InstanceMask(model, name, "cpu", .30, MaskValidationConfig())
+    assert detector.detect(frame()).confidence == .8648
+    assert [c["imgsz"] for c in calls] == [640, 1280]
+    assert calls[0]["source"] is calls[1]["source"]
+    assert all(c["conf"] == .30 for c in calls)
+    scores[1280][1] = .7
+    with pytest.raises(ValueError, match="Ambiguous"):
+        detector.detect(frame())
+    calls.clear()
+    scores[640] = [.8]
+    assert detector.detect(frame()).confidence == .8
+    assert [c["imgsz"] for c in calls] == [640]
 
 
 def test_replay_dual_registration_loss_and_recovery(tmp_path):

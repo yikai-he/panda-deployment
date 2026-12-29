@@ -33,13 +33,14 @@ class InstanceMask:
         if not 0 < nms_iou <= 1:
             raise ValueError("Invalid NMS IoU threshold")
         self.whole_hammer = name == "hammer_body"
+        self.sizes = (640, 1280) if name in ("hammer_body", "window_handle_marker") else (640,)
         self.nms_iou = nms_iou
         self.model, self.device = model, device
         self.confidence, self.mask_config = confidence, mask_config
 
     def predict_masks(self, source):
-        """Retry the same RGB image at higher resolution only for a missed hammer."""
-        for size in ((640, 1280) if self.whole_hammer else (640,)):
+        """Retry the same image only when no candidate meets the score threshold."""
+        for size in self.sizes:
             results = self.model.predict(source=source, conf=self.confidence, iou=self.nms_iou,
                                          device=self.device, imgsz=size, retina_masks=True, verbose=False)
             if not results or results[0].masks is None or results[0].boxes is None:

@@ -300,3 +300,47 @@ def test_completed_policy_position_cannot_confirm_home(monkeypatch, prepared_sit
     with pytest.raises(RuntimeError, match="active_not_open"):
         init.stable_endpoint(ros, NS)
     ros.Publisher.assert_not_called()
+
+
+@pytest.mark.parametrize("task", ["reach", "button", "hammer", "push_cuboid", "window_open", "window_close"])
+def test_ma_cycle_even_if_already_open(monkeypatch, task):
+    ros = driver(monkeypatch, [])
+    monkeypatch.setattr(init.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(init.time, "sleep", Mock())
+    opened = ("open", 3)
+    monkeypatch.setattr(init, "stable_endpoint", Mock(side_effect=[opened, opened, ("reset", 3), opened]))
+    monkeypatch.setattr(init, "run", Mock(return_value=0))
+    monkeypatch.setattr(init, "prepare", Mock(return_value=0))
+    assert init.initialize_after_home(ros, NS, NS, task) == 0
+    pub = ros.Publisher.return_value
+    assert [vars(c.args[0]) for c in pub.publish.call_args_list] == [
+        *[dict(rACT=0) for _ in range(11)], dict(rACT=1, rGTO=1, rATR=0, rPR=0, rSP=255, rFR=5)]
+    assert [c.args[0] for c in init.time.sleep.call_args_list] == [.05]*11 + [.5, .5]
+    init.run.assert_called_once_with(ros, NS, NS, False, wait_open=True)
+    if task in ("reach", "button"):
+        init.prepare.assert_called_once_with(ros, NS, NS, task, automatic=True)
+    else:
+        init.prepare.assert_not_called()
+    pub.unregister.assert_called_once()
+
+
+def test_no_activation_without_reset_feedback(monkeypatch):
+    ros = driver(monkeypatch, [])
+    monkeypatch.setattr(init.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(init.time, "sleep", Mock())
+    monkeypatch.setattr(init, "stable_endpoint", Mock(return_value=("open", 3)))
+    with pytest.raises(RuntimeError, match="reset not confirmed"):
+        init.initialize_after_home(ros, NS, NS, "reach")
+    assert [c.args[0].rACT for c in ros.Publisher.return_value.publish.call_args_list] == [0]*11
+
+
+@pytest.mark.parametrize("fault", [dict(gFLT=80), dict(gOBJ=2), None])
+def test_wait_open_requires_confirmed_feedback(monkeypatch, fault):
+    final = dict(gACT=1, gSTA=3, gGTO=1, gPR=0, gPO=3, gOBJ=3)
+    ros = driver(monkeypatch, [{}, dict(gACT=1, gSTA=1), dict(final, **(fault or {}))])
+    if fault:
+        with pytest.raises(RuntimeError, match="Unexpected gripper"):
+            init.run(ros, NS, NS, False, wait_open=True)
+    else:
+        assert init.run(ros, NS, NS, False, wait_open=True) == 0
+    ros.Publisher.assert_not_called()

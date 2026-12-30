@@ -6,7 +6,7 @@ usage() {
     echo 'Usage: ./scripts/lab TASK COMMAND'
     echo 'TASK: reach | push_cuboid | button | window_open | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
-    echo 'LIVE: reviewed controller startup automatically prepares the gripper and Home. Motion may begin without prompts.'
+    echo 'LIVE: reviewed controller startup attempts error recovery, prepares Home and cycles the empty gripper. Motion may begin without prompts.'
     echo 'LIVE: the first new matching policy starts one episode on READY by default. No separate run required.'
     echo 'Opti: controller --reviewed-home --confirm-fci-and-collision-settings [--preview-ready | --when-ready]'
     echo 'Controller --preview-ready checks READY without granting policy motion. Initialization can still move.'

@@ -88,9 +88,12 @@ def test_startup_requires_local_terminal(monkeypatch):
         panda_cartesian_home.main(["--prepare-controller","--task","hammer","--confirm-fci-and-collision-settings"])
 
 
+@pytest.mark.parametrize("before_init", [True, False])
 @pytest.mark.parametrize("task,zero,opened", [
     ("button", False, False), ("button", True, True), ("window_close", False, True), ("hammer", False, True)])
-def test_guard_latches_feedback_loss(monkeypatch, task, zero, opened):
+def test_guard_latches_feedback_loss(monkeypatch, task, zero, opened, before_init):
+    if before_init:
+        opened = not opened  # Keep the opposite endpoint until after Home.
     from types import SimpleNamespace
     import sys
     import time
@@ -116,12 +119,12 @@ def test_guard_latches_feedback_loss(monkeypatch, task, zero, opened):
     monkeypatch.setitem(sys.modules, "rospy", ros)
     monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg",
                         SimpleNamespace(Robotiq2FGripper_robot_input=object))
-    monkeypatch.setattr(panda_gripper_init, "stable_endpoint", lambda *_: ("open", 3) if opened else ("closed", 228))
+    monkeypatch.setattr(panda_gripper_init, "stable_endpoint", lambda *_, **kw: ("open", 3) if opened else ("closed", 228))
     monkeypatch.setattr(lab_site, "check_ros_transport", Mock())
     monkeypatch.setattr(gripper, "load_gripper_profile", Mock())
     monkeypatch.setattr(gripper, "gripper_feedback", lambda msg: msg)
     with pytest.raises(RuntimeError, match="lost task gripper"):
-        with panda_cartesian_home.gripper_guard(task, wrist_zero=zero) as check:
+        with panda_cartesian_home.gripper_guard(task, wrist_zero=zero, before_init=before_init) as check:
             check()
             sub.receive(dict(sample, registers=dict(sample["registers"],gOBJ=2)))
             sub.receive(sample)
@@ -705,14 +708,14 @@ def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp
     assert rc == (9 if failure else 0)
     calls = [c.args[0] for c in launch.call_args_list]
     assert len(calls) == (failure or 4)
-    assert calls[0][-4:] == ["scripts/controller_state_test.py", task, "--read", "mock"]
+    reviewed = ["--reviewed-home", "--confirm-fci-and-collision-settings"]
+    assert calls[0][-5:] == ["--task", task, "--recover-startup", *reviewed]
     if len(calls) > 1:
-        assert calls[1][-3:] == ["--task", task, "--check-sdk"]
+        assert calls[1][-4:] == ["scripts/controller_state_test.py", task, "--read", "mock"]
     if len(calls) > 2:
-        assert calls[2][-3:] == ["--prepare-task", task, "--auto-init"]
+        assert calls[2][-6:] == ["--task", task, "--prepare-controller", *reviewed, "--auto-init"]
     if len(calls) > 3:
-        assert calls[3][-6:] == ["--task", task, "--prepare-controller", "--reviewed-home",
-                                 "--confirm-fci-and-collision-settings", "--auto-init"]
+        assert calls[3][-3:] == ["--prepare-task", task, "--after-home"]
     if failure:
         spawn.assert_not_called()
     else:
@@ -786,3 +789,38 @@ def test_hammer_open_x_home_rejects_legacy_policy_id():
     assert LAB_POLICY_IDS["hammer"] == "panda-hammer-lab-real-v2-fix2-open-x"
     assert "panda-hammer-lab-v3-sim" not in TASK_BY_POLICY
     assert "panda-hammer-lab-v3-sim-open-x" not in TASK_BY_POLICY
+
+
+def test_cartesian_lab_completion_uses_sdk_and_rest(rig):
+    # Both measured and commanded remain outside the former endpoint limits.
+    rows = [frame(i, math.radians(.6), .004) for i in range(9)]
+    run(rig, "reach", rows, Mock(return_value=True))
+    rig.robot.move.assert_called_once_with("home", asynchronous=True)
+    assert rig.events[-1] == "completed"
+
+
+@pytest.mark.parametrize("mode", ["Idle", "Reflex", "Move", "UserStopped", "Guiding"])
+def test_startup_recovery_only_when_inactive(mode):
+    robot = Mock()
+    robot.state.robot_mode.name = mode
+    robot.poll_motion.return_value = True
+    monitor = Mock()
+    if mode in ("Idle", "Reflex"):
+        panda_cartesian_home.recover_startup(robot, monitor)
+        robot.recover_from_errors.assert_called_once_with()
+        assert monitor.call_count == 2
+    else:
+        with pytest.raises(RuntimeError, match="Startup recovery"):
+            panda_cartesian_home.recover_startup(robot, monitor)
+        robot.recover_from_errors.assert_not_called()
+    robot.move.assert_not_called()
+
+
+def test_startup_recovery_failure_never_retries():
+    robot = Mock()
+    robot.state.robot_mode.name = "Reflex"
+    robot.recover_from_errors.return_value = False
+    with pytest.raises(RuntimeError, match="recovery failed"):
+        panda_cartesian_home.recover_startup(robot, Mock())
+    robot.recover_from_errors.assert_called_once_with()
+    robot.move.assert_not_called()

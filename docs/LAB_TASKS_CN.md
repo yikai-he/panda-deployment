@@ -65,9 +65,9 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 ### 夹爪端点与准备条件
 
 - Reach 和 Button 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Window Open、Window Close 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
-- 连续三帧已到位时直接继续，不发指令。启动命令代表操作者已核实空载、净空、独占控制和夹爪参数。处于另一端点或刚激活张开但缺少指令回显时，程序自动准备目标端点。从复位状态开始时还可能自动激活并全行程开合。程序重新读取反馈，到位后才继续。
+- 启动前确认夹爪空载、回位路径和 Home 全行程净空、独占控制及夹爪参数。回位期间保持当前稳定开度，监视反馈。即使已经在 Home、夹爪已经张开，程序也会在 Home 准备完成后发送 11 次 rACT=0，每次间隔 50 ms，等待 0.5 s 并确认复位。随后以 rACT=1、rGTO=1、rPR=0、rSP=255、rFR=5 激活，等待 0.5 s 并确认张开回显。Reach 和 Button 再闭合到任务端点。
 - 上轮策略停在中间位置时，夹爪准备允许从已到位的中间位置启动。例如 gPR=gPO=85，要求反馈新鲜、已激活、无故障、gGTO=1、gOBJ=3、gCU=0，且位置在端点容差区之外。准备前后各检查至少三帧，发令前再次核对。寄存器不能证明夹爪空载，启动前须现场核实。
-- 中间位置只可作为准备起点。控制器仍须确认任务要求的全开或全闭端点后才能进入 Home。独立的 `gripper` 命令只检查目标端点，不会自动调整夹爪。
+- 中间位置只可作为准备起点。控制器须确认任务要求的全开或全闭端点后才能启动策略。独立的 `gripper` 命令只检查目标端点，不会自动调整夹爪。
 - 反馈过期、接触、正在运动、未知中间位置、其他发布者占用或反馈变化都会中止启动。不要自动释放可能夹持的物体。每轮 run 再检查起始端点。若需重新准备，先确认停稳并退出旧控制器，再运行 controller 命令。
 
 每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。
@@ -80,7 +80,7 @@ Reach 的 `episode.json` 保存 `minimum_tcp_distance_m` 和 `last_tcp_distance_
 
 六个实机任务都可以只用两个终端。以 Window Open 为例，切换任务时两机使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前不要使用单轮预授权。
 
-1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。只读状态和 SDK 检查通过后，程序自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
+1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。SDK 检查通过后，在无活动运动且模式为 Idle 或 Reflex 时调用一次错误恢复。再采集 10 帧确认 Idle、无当前错误及停稳，完成任务 Home，最后执行夹爪全行程初始化。失败即中止，运行时故障不会触发这次启动恢复。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
 2. 等 Opti 显示 `Waiting for a new window_open policy` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
 初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。六个实机任务在 READY 待命时，若缺少相机采集时刻之后的机器人状态，最多等待 25 ms。Reach 和 Button 仅在未授权待命时等待，四个动态夹爪任务在运动时也等待。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)重新启动带 `--preview-ready` 的控制器复查握手。
@@ -97,7 +97,7 @@ Reach 的 `episode.json` 保存 `minimum_tcp_distance_m` 和 `last_tcp_distance_
 
 所有任务共用 Base EE XYZ (435, −38, 149) mm。相对 MA Home 绕 Base Z 的角度为 Window Open / Close +90°、Hammer / Reach / Push Cuboid / Button 0°。可用 `./scripts/panda_reset --cartesian-home --task hammer` 等命令离线预览。
 
-- 实测及指令均在目标 3 mm 和 0.5° 内时跳过运动。任务接纳时仍会复查。
+- 实测及指令均在目标 3 mm 和 0.5° 内时跳过运动。普通直线 Home 以 SDK 完成和停稳为准，记录实际偏差。策略首步不再用这两个绝对误差拒绝启动，仍检查工作空间、指令跟踪、停稳和夹爪，姿态需要转腕时拒绝。
 - 姿态偏差在 5° 内时显示直线回位预览。启动前核验整条路径，程序复核通过后自动执行。独立直线执行入口已移除。
 - 超过 5° 时，允许从任意偏航角起转。实测与指令位置均须在 Home XYZ 的 3 mm 内，二者相对指令偏航对应的竖直姿态偏差均须在 0.005 rad 内。预览显示当前关节、目标关节、J7 转角和独立时限。启动前须核验全程净空、线缆、空载夹爪和关节轨迹。程序在发令前重新采样，保持前六个关节目标不变，仅改变 J7。只规划最短转角，超出关节范围时拒绝运动。读回 SDK 绝对目标与预览不一致时中止。J1–J6 的位置及速度、J7 跟踪和姿态继续受监督。异常时不提交替代关节轨迹。
 - 规划超时为 15 秒加上转角弧度除以 0.006，连续 3 秒没有足够进展即中止。超时值不代表预计耗时。
@@ -200,7 +200,7 @@ Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已
 
 ## 授权前初始化
 
-七个 Lab 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限为 0.5°。Hammer 使用 MA Home 0°，夹爪张开。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
+独立 Reach 运动测试保留原有起点检查。Lab 的 J7 转腕保留起点、路径和交接检查。普通直线回位后应查看日志中的位置与姿态误差，持续偏移时核对实测位置、指令位置和提交目标。
 
 单独运行 `panda_policy --inference-only` 会初始化目标，不发动作。正式 `./scripts/lab TASK policy` 由父进程管理发送端，默认控制器下无需再做确认。**SETUP READY** 不是等待人工检查的提示。若要在运动前复核 `setup.png` 和目标坐标，先按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)单独预演。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
 

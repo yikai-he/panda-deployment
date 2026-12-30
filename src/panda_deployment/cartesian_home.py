@@ -52,7 +52,7 @@ class HomePoseLimits:
 # Pose tolerances used for direct Home and pre-submission drift checks.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
-# Shared by Lab task admission and independent Cartesian Home.
+# Lab skip detection and wrist geometry. Cartesian completion uses SDK + rest.
 LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=math.radians(.5),
                          wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.,
                          measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
@@ -264,7 +264,9 @@ def run_home(sdk, robot, limits, route, emit, *, warnings=None, startup_confirm=
                 wrist.check_rest(sample, raw, command, orientation, route)
                 if max(abs(x-y) for x,y in zip(raw.q_d, wrist.end)) > WRIST_JOINT_ENDPOINT_RAD:
                     raise RuntimeError("wrist endpoint mismatch")
-            if not route.at_home(sample, command, orientation, expected_xyzw=target):
+            # Lab Cartesian moves finish on SDK completion and confirmed rest.
+            # Wrist handoff above and independent maintenance retain geometry checks.
+            if not lab_start and not route.at_home(sample, command, orientation, expected_xyzw=target):
                 raise RuntimeError(
                     "Cartesian Home endpoint mismatch: "
                     f"measured {1000*math.dist(sample.ee_position_base_m, HOME):.3f} mm, "

@@ -18,7 +18,7 @@
 
 ## 从启动到停止
 
-1. Opti 的 [start_controller](../../scripts/lab_task.py) 依次运行状态采样、SDK 检查、夹爪准备和任务 Home，成功后才启动 [ROS 节点](../../launch/panda_hardware_controller.launch)。初始化可能运动，常驻控制器的本地停止通道此时尚未建立。
+1. Opti 的 [start_controller](../../scripts/lab_task.py) 依次运行 SDK 检查及启动错误恢复、状态采样、任务 Home 和夹爪复位激活，成功后才启动 [ROS 节点](../../launch/panda_hardware_controller.launch)。初始化可能运动，常驻控制器的本地停止通道此时尚未建立。
 2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_task_log=log)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
 3. Opti 默认经 `run_once` 等待新策略 READY 后发送一次授权。控制器显式指定 `--preview-ready` 时只验证 READY，不发送授权。兼容的独立手动入口经 `xyz-access --authorize-task`，不能和等待流程混用。二者和 `lab TASK stop` 都依赖[本地套接字](../../src/panda_deployment/controller_ipc.py)。
 4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显、暂停恢复、制动及停止确认。

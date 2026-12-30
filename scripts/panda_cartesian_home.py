@@ -25,22 +25,31 @@ from panda_deployment.motion_warnings import EventLog, ReachWarnings
 
 
 @contextmanager
-def gripper_guard(task, *, wrist_zero=False):
+def gripper_guard(task, *, wrist_zero=False, before_init=False):
     import rospy
     from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as Input
     from panda_deployment import gripper
-    from scripts.panda_gripper_init import stable_endpoint
+    from scripts.panda_gripper_init import stable_endpoint, endpoint as classify
     from panda_deployment.lab_site import check_ros_transport
 
     check_ros_transport(networked=True)
 
     gripper.load_gripper_profile()
     rospy.init_node("panda_task_home", anonymous=True, disable_rostime=True, disable_signals=True)
-    # Standalone zero retains its reviewed empty/open tool precondition.
-    opened = wrist_zero or task in DYNAMIC_TASKS
-    endpoint, expected = ("open", gripper.lab_open) if opened else ("closed", gripper.lab_closed)
-    if stable_endpoint(rospy, Input)[0] != endpoint:
-        raise RuntimeError("unexpected task gripper endpoint")
+    if before_init:
+        # Keep the existing empty, stationary configuration until Home finishes.
+        initial = stable_endpoint(rospy, Input, allow_intermediate=True)
+
+        def expected(sample, now):
+            try:
+                return (classify(sample, allow_intermediate=True), sample["registers"]["gPO"]) == initial
+            except RuntimeError:
+                return False
+    else:
+        opened = wrist_zero or task in DYNAMIC_TASKS
+        endpoint, expected = ("open", gripper.lab_open) if opened else ("closed", gripper.lab_closed)
+        if stable_endpoint(rospy, Input)[0] != endpoint:
+            raise RuntimeError("unexpected task gripper endpoint")
     latest = None
     failed = False
 
@@ -82,6 +91,16 @@ def confirm_startup(kind, *, automatic=False):
     return True
 
 
+def recover_startup(robot, monitor):
+    # The next process independently requires fresh, stationary Idle samples.
+    monitor()
+    if not robot.poll_motion() or robot.state.robot_mode.name not in ("Idle", "Reflex"):
+        raise RuntimeError("Startup recovery requires Idle or Reflex and no active motion")
+    if robot.recover_from_errors() is False:
+        raise RuntimeError("Startup recovery failed")
+    monitor()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, prog="panda_reset --cartesian-home")
     parser.add_argument("--task", choices=HOME_TASKS)
@@ -91,6 +110,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
+    mode.add_argument("--recover-startup", action="store_true", help="Live SDK check and one startup error recovery")
     mode.add_argument("--prepare-controller", action="store_true",
                       help="prepare task Home with live gripper monitoring and local route confirmation")
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
@@ -98,14 +118,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.auto_init and (not args.prepare_controller or args.wrist_zero):
         parser.error("--auto-init requires task controller preparation")
-    if args.prepare_controller != args.reviewed_home:
+    live = args.prepare_controller or args.recover_startup
+    if live != args.reviewed_home:
         parser.error("Home motion quarantined after unexpected joint motion. Do not retry.")
-    if args.prepare_controller and args.task is None:
+    if live and args.task is None:
         parser.error("--prepare-controller needs an explicit --task")
-    if args.prepare_controller and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
+    if live and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
     args.task = args.task or "reach"
-    if args.wrist_zero and args.task != "button":
+    if args.wrist_zero and (args.task != "button" or args.recover_startup):
         parser.error("--wrist-zero requires --task button")
     route = LAB_TASK_START
     limits = Limits.lab_task(args.task)
@@ -113,7 +134,7 @@ def main(argv=None):
                    required_gripper="open" if args.wrist_zero or args.task in DYNAMIC_TASKS else "closed",
                    wrist_zero=args.wrist_zero, home_id="ma-cartesian", target_ee_base_m=HOME,
                    target_xyzw=XYZW if args.wrist_zero else home_orientation(limits),
-                   reference="Absolute", execution_disabled=not args.prepare_controller,
+                   reference="Absolute", execution_disabled=not live, startup_recovery=args.recover_startup,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
                    tcp_workspace_min_base_m=limits.tcp_workspace[0],
                    tcp_workspace_max_base_m=limits.tcp_workspace[1],
@@ -124,7 +145,7 @@ def main(argv=None):
                    route=dict(**asdict(route), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
                               workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
-    if args.check_sdk:
+    if args.check_sdk or args.recover_startup:
         if not check_sdk()["matches_target_python_abi_and_versions"]:
             raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
         import franky
@@ -146,7 +167,7 @@ def main(argv=None):
         WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q, route.wrist_factor).motion(franky)
         preview["sdk_constructors_checked"] = True
     print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
-    if not args.prepare_controller:
+    if not live:
         return 0
     address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
     if not address:
@@ -166,8 +187,13 @@ def main(argv=None):
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
-        with gripper_guard(args.task, wrist_zero=args.wrist_zero) as monitor:
+        with gripper_guard(args.task, wrist_zero=args.wrist_zero,
+                           before_init=args.auto_init or args.recover_startup) as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True)
+            if args.recover_startup:
+                recover_startup(robot, monitor)
+                emit("startup_recovery_complete")
+                return 0
             run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
                      startup_confirm=lambda kind: confirm_startup(kind, automatic=args.auto_init),
                      monitor=monitor,

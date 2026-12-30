@@ -8,7 +8,7 @@ import time
 import uuid
 
 from .cartesian_home import (
-    HOME, LAB_TASK_START, check_pose, LAB_REST_SAMPLES, LAB_START_JOINT_RAD_S, REST_TRANSIENT_RAD_S,
+    HOME, LAB_TASK_START, check_pose, needs_wrist, LAB_REST_SAMPLES, LAB_START_JOINT_RAD_S, REST_TRANSIENT_RAD_S,
     LAB_REST_WAIT_NS, rest_confirmed,
 )
 from .control_protocol import (
@@ -229,9 +229,9 @@ class Controller:
             check_motion_safety(self.sample, self.raw, self.limits)
             if policy in LAB_POLICY_IDS.values():
                 validate_lab_start(self.limits)
-                cmd, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START)
+                _, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START)
                 expected = start_xyzw(TASK_BY_POLICY[policy])
-                if not LAB_TASK_START.at_home(self.sample, cmd, quat, expected_xyzw=expected):
+                if needs_wrist(self.sample, quat, expected):
                     return "lab_reach_not_at_home"
                 issue = self._rest_issue()
                 if self.status == "armed" and self.rest_deadline is not None and time.monotonic_ns() >= self.rest_deadline:

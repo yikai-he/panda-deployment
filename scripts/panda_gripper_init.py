@@ -42,7 +42,7 @@ def inspect(sample):
     return "invalid"
 
 
-def run(ros, input_type, output_type, activate, task=None):
+def run(ros, input_type, output_type, activate, task=None, *, wait_open=False):
     gripper.check_gripper_topics(ros)
     samples = deque(maxlen=32)
     sub = ros.Subscriber(gripper.ROBOTIQ_INPUT, input_type,
@@ -66,6 +66,13 @@ def run(ros, input_type, output_type, activate, task=None):
                 print(json.dumps(dict(status=status, raw_hex=f"0x{r['gFLT']:02X}",
                                       high=r["gFLT"] >> 4, low=r["gFLT"] & 15, **r)), flush=True)
                 last = r
+            if wait_open:
+                if gripper.lab_open(sample, time.monotonic_ns()):
+                    return 0
+                if (r["gFLT"] or r["gOBJ"] in (1, 2) or status == "invalid"
+                        or (r["gSTA"] == 3 and r["gPR"] != 0)):
+                    raise RuntimeError(f"Unexpected gripper feedback during activation: {r}")
+                continue
             if activate and (r["gOBJ"] in (1, 2) or (status == "reset" and r["gOBJ"] != 0)):
                 raise RuntimeError("Contact or abnormal state during gripper activation")
             if task is not None:
@@ -119,7 +126,7 @@ def endpoint(sample, *, allow_intermediate=False):
             return "closed"
         if gripper.lab_open(sample, time.monotonic_ns()):
             return "open"
-        # A completed policy position is a preparation source only, never a Home endpoint.
+        # A completed intermediate position may be held during Home, never at policy start.
         if (allow_intermediate and status == "active_not_open" and r["gGTO"] == 1
                 and r["gOBJ"] == 3 and r["gCU"] == 0 and r["gPR"] == r["gPO"]
                 and gripper.intermediate_position(r["gPO"])):
@@ -209,6 +216,50 @@ def prepare(ros, input_type, output_type, task, *, automatic=False):
     return 0
 
 
+def initialize_after_home(ros, input_type, output_type, task):
+    """Run the MA reset/open sequence before selecting the policy endpoint."""
+    if not sys.stdin.isatty():
+        raise RuntimeError("Gripper reset requires a local terminal")
+    load_lab_controller(task, None)
+    session_grip(task)
+    initial = stable_endpoint(ros, input_type, allow_intermediate=True)
+    pub = ros.Publisher(gripper.ROBOTIQ_OUTPUT, output_type, queue_size=1, latch=False)
+
+    def connected():
+        if ros.is_shutdown() or pub.get_num_connections() != 1:
+            raise RuntimeError("Lost exclusive gripper connection during initialization")
+
+    try:
+        until = time.monotonic() + 5
+        while not ros.is_shutdown() and pub.get_num_connections() == 0 and time.monotonic() < until:
+            time.sleep(.01)
+        connected()
+        if stable_endpoint(ros, input_type, allow_intermediate=True) != initial:
+            raise RuntimeError("Gripper state changed before reset")
+        print("Home complete. Resetting and activating Robotiq through full travel.", flush=True)
+        for _ in range(11):
+            connected()
+            pub.publish(output_type(rACT=0))
+            time.sleep(.05)
+        time.sleep(.5)
+        if stable_endpoint(ros, input_type)[0] != "reset":
+            raise RuntimeError("Gripper reset not confirmed")
+        connected()
+        gripper.check_gripper_owner(ros)
+        pub.publish(output_type(rACT=1, rGTO=1, rATR=0, rPR=0, rSP=255, rFR=5))
+        time.sleep(.5)
+        connected()
+        # Read fresh frames after activation. Never close on an unconfirmed opening.
+        run(ros, input_type, output_type, False, wait_open=True)
+    finally:
+        pub.unregister()
+    if stable_endpoint(ros, input_type)[0] != "open":
+        raise RuntimeError("Gripper opening not confirmed after activation")
+    if task in DYNAMIC_TASKS:
+        return 0
+    return prepare(ros, input_type, output_type, task, automatic=True)
+
+
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -216,7 +267,10 @@ def main():
     mode.add_argument("--prepare-task", choices=TASKS, help="Check endpoint and prompt before any motion")
     mode.add_argument("--activate", action="store_true", help="Activate from a fault-free reset state with full gripper travel")
     parser.add_argument("--auto-init", action="store_true")
+    parser.add_argument("--after-home", action="store_true", help="Reset and activate after reviewed Home")
     args = parser.parse_args()
+    if args.after_home and (not args.prepare_task or args.auto_init):
+        parser.error("--after-home requires --prepare-task without --auto-init")
     if args.auto_init and not args.prepare_task:
         parser.error("--auto-init requires --prepare-task")
     try:
@@ -229,6 +283,8 @@ def main():
                 "Activation cycles the gripper through its full travel. Confirm empty jaws and clearance. Type activate to confirm: ") != "activate"):
             return 2
         rospy.init_node("panda_gripper_init", anonymous=True, disable_rostime=True)
+        if args.after_home:
+            return initialize_after_home(rospy, Input, Output, args.prepare_task)
         if args.prepare_task:
             return prepare(rospy, Input, Output, args.prepare_task, automatic=args.auto_init)
         return run(rospy, Input, Output, args.activate, args.task)

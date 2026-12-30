@@ -64,3 +64,14 @@ Only the NPZ loader ships in the Python package among these four modules. Run th
 Use `panda_deployment.franky_sdk` for the previous `project_franky` functions. The old `final_brake.install` and `final_brake.make_brake` functions are now `franky_sdk.install_brake` and `franky_sdk.make_brake`. The loader checks the pinned SDK before loading the native brake extension. Importing the module alone loads neither native component.
 
 The standalone state reader packages a JSON manifest of runtime library hashes. It can replay recorded samples without the Python package. The SDK and state inspection commands keep their previous paths.
+
+## P7 diagnostic imports
+
+| Responsibility | Previous module | Current location |
+|---|---|---|
+| Reach motion warnings and asynchronous events | `reach_warnings` | `motion_warnings.EventLog`, `motion_warnings.ReachWarnings` |
+| Hammer descent warnings and replay | `hammer_shadow` | `motion_warnings.DescentScreen`, `motion_warnings.finite`, `motion_warnings.summarize_descent` |
+| Contact window and threshold report | `threshold_report` | `contact_trace.threshold_report` |
+| Wrist trace during Home | `home_trace` | `cartesian_home.HomeTrace` |
+
+The warning module uses only the Python standard library so offline Hammer replay can run without ROS, NumPy or Franky. The Opti contact writer computes peaks and formats the threshold report in its background thread. The ROS topic and the `threshold_report` and `hammer_shadow` JSON fields retain their names. Episode accounting stays in `diagnostics`. The 4090 reads reports and writes trial summaries through `experiment_log`.

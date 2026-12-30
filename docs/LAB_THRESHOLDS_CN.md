@@ -57,7 +57,7 @@
 | 正常末步制动 | 原生模块沿用上述平移动力学，旋转每轴 0.125 rad/s、0.2 rad/s²、100 rad/s³。规划时长 < 1.97 s，速度范数 ≤ 80 mm/s，终点额外保持 20 个回调，复核 EE 和各 TCP 边界。SDK 退出后须有时间推进的 Idle 及关节静止反馈 |
 | 诊断告警 | 接纳或观测间隔 > 1.5 周期即 187.5 ms。跟踪趋势每 ≥ 50 ms 取样，5 点严格上升且净增 > 0.5 mm 告警。目标剩余距离 > 0.5 mm 且至少 500 ms 内极差 ≤ 0.5 mm 提示停滞 |
 
-源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [策略坐标](../src/panda_deployment/policy.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/reach_warnings.py)
+源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [策略坐标](../src/panda_deployment/policy.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/motion_warnings.py)
 
 ## 4. 转腕与夹爪
 

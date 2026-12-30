@@ -154,3 +154,14 @@ def test_no_stale_or_unmatched_report():
     assert matching_report(messages, motion, timeout=0) is None
     assert matching_report(deque([json.dumps(dict(motion, report="old"))]),
                            dict(motion, status="stopped"), timeout=0) is None
+
+
+def test_contact_peaks_preserve_missing_axes_and_zeroes():
+    from panda_deployment.contact_trace import VECTORS, _peak_abs
+
+    empty = {key: [None] * size for key, size in VECTORS.items()}
+    assert _peak_abs([]) == empty
+    blank = dict.fromkeys(VECTORS)
+    a = dict(blank, O_F_ext_hat_K=[0., -3., None, 1., None, -2.])
+    b = dict(blank, O_F_ext_hat_K=[None, 2., None, -4., 0., 3.])
+    assert _peak_abs([blank, a, b]) == dict(empty, O_F_ext_hat_K=[0., 3., None, 4., 0., 3.])

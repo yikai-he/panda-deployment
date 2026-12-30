@@ -8,7 +8,7 @@ from typing import Optional, TYPE_CHECKING
 
 from .task_progress import episode_outcome
 from .perception.transforms import transform_point
-from .reach_warnings import NEAR_FRACTION, ReachWarnings
+from .motion_warnings import NEAR_FRACTION, ReachWarnings
 from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, LAB_REACH_RADIUS_M, STREAM_POLICIES
 from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ
 from .franky_motion import ActiveTargetError, ee_distances, translation_delta

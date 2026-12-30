@@ -10,7 +10,6 @@ from helpers.cartesian import frame, waypoint_mock
 from scripts import lab_task, panda_cartesian_home
 from panda_deployment import cartesian_home as home
 from panda_deployment.franky_motion import Limits
-from panda_deployment.home_trace import HomeTrace
 from panda_deployment.lab_tasks import DYNAMIC_TASKS, start_xyzw
 
 
@@ -266,7 +265,7 @@ def test_full_synthetic_handoff(rig, monkeypatch, source, target):
         settled.append(True)
         yield wrist_frame(9+n, end)
     settled = []
-    trace = HomeTrace(target, home.LAB_TASK_START)
+    trace = home.HomeTrace(target, home.LAB_TASK_START)
     mock_wrist_move(rig, monkeypatch, rows(), target, [True,True]+[False]*(n-1)+[True], trace)
     assert trace.rows[-1]["event"] == "completed" and not trace.dropped
     assert sum(r["event"] == "sample" for r in trace.rows) == n + 10
@@ -398,7 +397,7 @@ def test_wrist_velocity_fault_preserves_triggering_sample(rig, monkeypatch, meas
 
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed):
-    trace = HomeTrace("window_close", home.LAB_TASK_START)
+    trace = home.HomeTrace("window_close", home.LAB_TASK_START)
     rows = [wrist_frame(i, 0.) for i in range(11)]
     rows[7].dq[6] = -2.019
     rows[7].dq_d[6] = -.008
@@ -423,7 +422,7 @@ def test_wrist_trace_retains_trip_and_stop(rig, monkeypatch, tmp_path, confirmed
 
 
 def test_trace_bounded_and_no_report_for_non_wrist(tmp_path):
-    trace = HomeTrace("window_close", home.LAB_TASK_START, capacity=2)
+    trace = home.HomeTrace("window_close", home.LAB_TASK_START, capacity=2)
     trace.observe(wrist_frame(1, 0.))
     assert trace.save(tmp_path) is None
     trace.event("wrist_preview", target_q_rad=[0.]*7)
@@ -450,7 +449,7 @@ def test_wrist_measured_limit_and_trace_agree(tmp_path, measured, desired, trip)
             plan.check_axes(sample, raw, route)
     else:
         plan.check_axes(sample, raw, route)
-    trace = HomeTrace("window_close", route)
+    trace = home.HomeTrace("window_close", route)
     trace.event("wrist_preview", target_q_rad=plan.end)
     trace.phase = "motion"
     trace.observe(raw)

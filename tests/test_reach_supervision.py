@@ -121,7 +121,7 @@ def test_reach_only_config_needs_no_single_move_budget(tmp_path):
 
 
 def test_warning_transitions_and_fixed_target_window():
-    from panda_deployment.reach_warnings import ReachWarnings
+    from panda_deployment.motion_warnings import ReachWarnings
     events = []
     monitor = ReachWarnings(lambda *args, **kw: events.append((args, kw["warning_code"])))
     limits = Mock(tracking_error_limit_m=.02, target_error_limit_m=.02)
@@ -148,7 +148,7 @@ def test_warning_transitions_and_fixed_target_window():
 
 def test_warning_queue_shutdown_and_full_channel():
     from threading import Event
-    from panda_deployment.reach_warnings import EventLog
+    from panda_deployment.motion_warnings import EventLog
     started, release = Event(), Event()
 
     def slow_handler(*args):
@@ -169,7 +169,7 @@ def test_warning_queue_shutdown_and_full_channel():
 
 def test_scene_51_reversal_alert_is_persistent_not_chattering():
     from types import SimpleNamespace
-    from panda_deployment.reach_warnings import ReachWarnings
+    from panda_deployment.motion_warnings import ReachWarnings
     path = Path(__file__).resolve().parents[1] / "offline_experiments/reach_ruckig/results/051.npz"
     if not path.exists():
         pytest.skip("local Phase 4C archive unavailable")

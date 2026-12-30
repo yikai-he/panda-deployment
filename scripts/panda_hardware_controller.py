@@ -21,7 +21,7 @@ from panda_deployment.control_protocol import (
 )
 from panda_deployment.lab_site import check_ros_transport
 from panda_deployment.lab_tasks import CONTROL, HARDWARE_POLICIES, HOME_TASKS, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
-from panda_deployment.reach_warnings import EventLog
+from panda_deployment.motion_warnings import EventLog
 from panda_deployment.contact_trace import ContactTrace
 from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import configuration_summary

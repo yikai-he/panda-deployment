@@ -15,14 +15,13 @@ from dataclasses import asdict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.cartesian_home import (
-    DIRECT_HOME_START_LIMIT_DEG, HOME, LAB_TASK_START, XYZW, home_orientation, factors, home_motion, run_home,
+    DIRECT_HOME_START_LIMIT_DEG, HOME, HomeTrace, LAB_TASK_START, XYZW, home_orientation, factors, home_motion, run_home,
 )
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
-from panda_deployment.home_trace import HomeTrace
 from panda_deployment.lab_tasks import DYNAMIC_TASKS, HOME_TASKS
 from panda_deployment.robot_state import XYZ_SOCKET
-from panda_deployment.reach_warnings import EventLog, ReachWarnings
+from panda_deployment.motion_warnings import EventLog, ReachWarnings
 
 
 @contextmanager

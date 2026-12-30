@@ -25,7 +25,7 @@
 |---|---|---|
 | position_limits.tracking_error_limit_m | 0.020 m | Reach 必填，实测到当前指令 EE，m |
 | position_limits.target_error_limit_m | 0.020 m | Reach 必填，实测到活动目标 EE，m |
-| 预警比例及两项预警阈值 | 0.8，均为 0.016 m | 复用 reach_warnings.NEAR_FRACTION，分别乘现场限值，非 JSON 输入 |
+| 预警比例及两项预警阈值 | 0.8，均为 0.016 m | 复用 motion_warnings.NEAR_FRACTION，分别乘现场限值，非 JSON 输入 |
 | initial_displacement_limit_m、motion_displacement_limit_m、reset_entry_limit_m | 各 0.020 m | 同属 position_limits，普通配置必填，分别用于起点漂移、非流式位移和复位入口，m |
 | position_limits.translation_budget_m | 0.020 m | 单步、复位等必填。无复位的 Reach 连续控制和独立预览可省略，连续目标不受该值限制，m |
 | workspace_min_base_m、workspace_max_base_m | [0,0,0] 至 [1,1,1] | 必填，Robot Base XYZ 三轴下界严格小于上界，m |

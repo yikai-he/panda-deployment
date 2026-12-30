@@ -134,7 +134,7 @@ def test_skip_policy_is_explicit(tmp_path, monkeypatch):
 @pytest.mark.parametrize("task", site.TASKS)
 def test_templates_share_evaluation_defaults_only(tmp_path, task):
     from panda_deployment.lab_site import episode_settings
-    site.initialize(tmp_path)
+    site.initialize(tmp_path, with_examples=True)
     template = site.read(tmp_path / f"episodes/{task}.yaml")
     builtin = episode_settings(task, site.task_path(task))
     for key in ("task", "success_frames", "goal_world_m", "goal_mode", "window_handle_offset_z_m"):
@@ -143,3 +143,18 @@ def test_templates_share_evaluation_defaults_only(tmp_path, task):
     if task in site.DYNAMIC_TASKS:
         assert template["pad_offsets_by_width_m"][0] == [None] * 4
         assert None not in builtin["pad_offsets_by_width_m"][0]
+
+def test_daily_init_skips_example_dependencies(tmp_path, monkeypatch):
+    original = site.read
+    def read_daily(path):
+        assert not path.name.endswith("_limits.example.json")
+        return original(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(site, "read", read_daily)
+        assert len(site.initialize(tmp_path)) == 5
+    assert not (tmp_path / "episodes").exists()
+    camera = tmp_path / "camera.yaml"
+    camera.write_text("local edits")
+    assert len(site.initialize(tmp_path, with_examples=True)) == len(site.TASKS)
+    assert camera.read_text() == "local edits"
+    assert site.initialize(tmp_path, with_examples=True) == []

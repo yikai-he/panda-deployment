@@ -30,6 +30,14 @@ python3 -m pip install -e '.[policy,vision,yolo]'
 python3 scripts/lab_setup.py init --serial f1422689
 ```
 
+默认只补齐 `camera.yaml`、`calibration.yaml`、`nail_axis.yaml`、`lab_measurements.yaml` 和 `foundationpose.yaml`。已有文件保持原样。日常任务使用内置回合设置。需要离线回放或独立诊断时，可另行生成七个任务的示例。
+
+```bash
+python3 scripts/lab_setup.py init --with-examples
+```
+
+旧命令中的 `--ipc DIR` 也会启用示例生成，只为新建的回合模板写入目录。正式运行仍从 `lab.env` 获取 ROS 状态目录。
+
 序列号取自旧 lab.env，到现场核对。第一次运行可以加 `--sdk` 指向 pyrealsense2 包的绝对目录，已有 camera.yaml 请直接编辑。L515 使用 2.54.2.5684。[pyproject.toml](../pyproject.toml) 的通用 realsense 可选依赖要求更高版本，请使用已验证的 L515 专用包目录。按 [ROS Reader 模板](../configs/lab.env.example) 准备 configs/local/lab.env，填写 LAB_ROOT、ROS_MASTER_URI 和 ROS_IP，并限制为本用户可读写。预检只解析指定变量的简单赋值，支持引用前面定义的变量，不执行 shell。实际启动 Reader 时脚本会加载该文件，只使用已审核的本地内容，并执行 `chmod 600 configs/local/lab.env`。相机及 FoundationPose 的配置以对应 YAML 为准。
 
 - 七任务共用 camera.yaml。核对序列号、SDK 和 L515 彩色光学坐标系。lab.env 为 ROS Reader 提供 ROS_STATE_DIR 与 ROS_STATE_TOPIC。新建 episode 默认继承该 IPC 目录。已有 episode 中显式填写的 ipc_directory 必须和 Reader 一致。

@@ -353,7 +353,7 @@ def test_hammer_build_uses_one_foundationpose(monkeypatch, tmp_path):
     targets = {k: (k, checkpoint, label) for k, label in
                [("hammer_body", "hammer_body"), ("nail_disk", "nail")]}
     cfg = dict(device="cpu", confidence=.3, objects={k: {} for k in targets})
-    monkeypatch.setattr(lab, "resources", lambda *_: (cfg, targets))
+    monkeypatch.setattr(lab, "resources", lambda *_, **kw: (cfg, targets))
     monkeypatch.setattr(lab, "foundationpose_runtime", lambda _: (tmp_path, tmp_path, None))
     monkeypatch.setattr(lab, "nail_axis", lambda _: SimpleNamespace(estimate=lambda *_: None))
     models = iter(SimpleNamespace(task="segment", names={0: label}) for _, _, label in targets.values())
@@ -493,3 +493,25 @@ def test_shared_model_checked_once_per_batch_and_again_on_change(tmp_path, monke
     model.write_bytes(b"fixture")
     with pytest.raises(ValueError, match="Registry mismatch for push_cube"):
         task_resources(tasks, profile)
+
+
+def test_one_task_config_per_session(tmp_path, monkeypatch):
+    from panda_deployment import lab_tasks
+    from panda_deployment.lab_policy import LabPolicy
+
+    task = "reach"
+    config = lab_tasks.load_task(task)
+    calibration = tmp_path / "calibration.yaml"
+    calibration.write_text(json.dumps(CAL))
+    episode = tmp_path / "episode.yaml"
+    episode.write_text(json.dumps(dict(task=task, goal_world_m=GOAL, decisions="states")))
+    (tmp_path / "states").write_text(json.dumps(dict(frame_number=1)))
+    monkeypatch.setattr(lab_tasks, "load_task", lambda *a, **k: pytest.fail("task reloaded"))
+    model = LabPolicy(task, mock=True, task_config=config)
+    decisions = cli.Decisions(task, episode, calibration, True, preview=model, task_config=config)
+    assert decisions.episode.spec is config["training_goal"]
+    assert decisions.builder.targets == config["observation_targets"]
+    _, targets = resources(task, ROOT / "configs/lab_perception.yaml", task_config=config)
+    LabPipeline(task, targets, task_config=config)
+    with pytest.raises(ValueError, match="mismatch"):
+        LabPolicy("hammer", mock=True, task_config=config)

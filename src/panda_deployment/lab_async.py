@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 
+from .experiment_log import write_frame
 from .lab_tasks import CONTROL, HOME_TASKS, LAB_POLICY_IDS, TASKS, CLOSED_OFFSET, DYNAMIC_TASKS
 from .perception.interfaces import TrackingStatus
 from .perception.task_observation import vector3
@@ -511,7 +512,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
                     paused = True
                 summary["previews"] += int("preview" in record)
                 summary["observation_errors"] += int("observation_error" in record)
-                print(json.dumps(record, allow_nan=False), file=log, flush=True)
+                write_frame(log, record, decisions)
                 if viewer and packet:
                     viewer.send(packet, clock.tcp_base, record, setup, latest.count)
                 if setup_only and setup.phase == "ready":
@@ -535,7 +536,7 @@ def run_live(source, build_pipeline, decisions, output, limit=None, *, task_stre
         summary["frames"] = worker.result()
     summary["effective_hz"] = ((summary["observations"] - 1) * 1e9 / (now - first_decision)
                                if first_decision is not None and now > first_decision else None)
-    summary.update(decisions.episode.metrics.report())
+    summary.update(decisions.episode.report())
     if task_stream:
         summary.update(recovery.report(now), step_limit=clock.step_limit,
                        post_success_steps=clock.post_success_steps,

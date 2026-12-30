@@ -90,12 +90,16 @@ def test_formal_episode_metadata_and_partial_summary(tmp_path, monkeypatch, fail
 
     def simulate(frames, build, decisions, *a, **kw):
         assert (output / "experiment.json").is_file()
+        with (output / "frames.jsonl").open("w") as stream:
+            for i, value in enumerate((0., .0125, .033)):
+                log.write_frame(stream, dict(episode=dict(completed_intervals=i, distance_m=value)), decisions)
+            log.write_frame(stream, {"scheduler": "lost"}, decisions)
         decisions.episode.metrics.record(3, True)
         if failure:
             raise failure("terminated")
         decisions.episode.metrics.record(200, False)
         return dict(status="horizon", executed_steps=200, timing_ms=dict(policy=dict(p50=1., p95=2.)),
-                    **decisions.episode.metrics.report())
+                    **decisions.episode.report())
 
     monkeypatch.setattr(cli, "run_live", simulate)
     with pytest.raises(failure) if failure else nullcontext():
@@ -105,6 +109,7 @@ def test_formal_episode_metadata_and_partial_summary(tmp_path, monkeypatch, fail
     summary = json.loads((output / "episode.json").read_text())
     row, = table(tmp_path)
     assert info["run_id"] == row["run_id"] == summary["run_id"]
+    assert summary["minimum_tcp_distance_m"] == .0125 and summary["last_tcp_distance_m"] == .033
     assert row["checkpoint_sha256"] == hashlib.sha256(b"fixture").hexdigest()
     assert info["config_sha256"]["episode"] == log.digest(episode)
     assert row["seed"] == "0" and row["stage"] == "07" and row["experiment"] == "trial"
@@ -202,3 +207,19 @@ def test_training_deviation_warns_and_allows_auto(tmp_path, task, x, y, travel):
     log.write_json(tmp_path / "episode.json", dict(task=task, evaluation_complete=True, task_success=False))
     log.print_summary(tmp_path)
     assert "WARNING outside training range" in (tmp_path / "summary.txt").read_text()
+
+@pytest.mark.parametrize("value", [None, .015])
+def test_new_reach_summary_never_reopens_frames(tmp_path, monkeypatch, value):
+    path = tmp_path / "frames.jsonl"
+    path.touch()
+    log.write_json(tmp_path / "episode.json", dict(task="reach", minimum_tcp_distance_m=value,
+                                                   last_tcp_distance_m=value))
+    original = type(path).open
+
+    def checked_open(self, *args, **kwargs):
+        assert self != path
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "open", checked_open)
+    log.print_summary(tmp_path)
+    assert ("15.00 mm" in (tmp_path / "summary.txt").read_text()) == (value is not None)

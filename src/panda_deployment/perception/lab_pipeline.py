@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from ..lab_tasks import ROOT, load_task
+from ..lab_tasks import ROOT, resolve_task
 from .assets import resources
 from .foundationpose import FoundationPoseConfig, FoundationPoseEstimator, foundationpose_model_files
 from .nail_axis import AutoNailAxis, NailAxis, NailTracker
@@ -111,15 +111,16 @@ def timed_stage(call, metrics, key):
 
 
 class LabPipeline:
-    def __init__(self, task, pipelines):
-        if set(pipelines) != set(load_task(task)["observation_targets"]):
+    def __init__(self, task, pipelines, *, task_config=None):
+        if set(pipelines) != set(resolve_task(task, task_config)["observation_targets"]):
             raise ValueError("Task target mismatch")
         self.pipelines = pipelines
         self.stage_ms = {}
 
     @classmethod
-    def build(cls, task, config_path, output, *, axis=None):
-        cfg, targets = resources(task, config_path)
+    def build(cls, task, config_path, output, *, axis=None, task_config=None):
+        task_config = resolve_task(task, task_config)
+        cfg, targets = resources(task, config_path, task_config=task_config)
         for mesh, checkpoint, name in targets.values():
             if not checkpoint.is_file():
                 raise FileNotFoundError(checkpoint)
@@ -147,7 +148,7 @@ class LabPipeline:
             pipelines[key] = PerceptionPipeline(
                 key, detector, estimator, PipelineConfig(mask=LAB_MASK, pose=pose,
                                                          recovery=RecoveryConfig(cooldown_frames=2)))
-        pipeline = cls(task, pipelines)
+        pipeline = cls(task, pipelines, task_config=task_config)
         for key, tracker in pipelines.items():
             if isinstance(tracker, NailTracker):
                 detector = tracker.detector

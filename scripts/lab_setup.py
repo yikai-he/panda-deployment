@@ -15,12 +15,30 @@ CONFIG = ROOT / "configs"
 LOCAL = CONFIG / "local"
 
 
-def initialize(local, serial=None, ipc=None, sdk=None):
+def initialize(local, serial=None, ipc=None, sdk=None, *, with_examples=False):
     camera = read(CONFIG / "realsense_l515.yaml")
     camera["live"]["camera"].update(serial=serial, sdk_package_dir=sdk)
     files = {"camera.yaml": camera}
     for key in ("calibration", "nail_axis", "lab_measurements", "foundationpose"):
         files[key + ".yaml"] = read(CONFIG / (key + ".example.yaml"))
+    # --ipc historically configured the replay templates, never lab.env.
+    if with_examples or ipc:
+        files.update(episode_examples(ipc))
+    created = []
+    for name, value in files.items():
+        path = local / name
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8") as out:
+                yaml.safe_dump(value, out, sort_keys=False)
+        except FileExistsError:
+            continue
+        created.append(name)
+    return created
+
+
+def episode_examples(ipc):
+    files = {}
     for task in TASKS:
         episode = episode_defaults(task)
         if ipc:
@@ -34,17 +52,7 @@ def initialize(local, serial=None, ipc=None, sdk=None):
             episode["pad_offsets_by_width_m"] = limits["pad_offsets_by_width_m"]
         else:
             episode["tcp_offset_ee_m"] = CLOSED_OFFSET if task == "button" else limits["tcp_offset_ee_m"]
-    created = []
-    for name, value in files.items():
-        path = local / name
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            with path.open("x", encoding="utf-8") as out:
-                yaml.safe_dump(value, out, sort_keys=False)
-        except FileExistsError:
-            continue
-        created.append(name)
-    return created
+    return files
 
 
 def check_calibration(local):
@@ -71,7 +79,7 @@ def check_controller(task, compare):
 def check_policy(task, checkpoint):
     from panda_deployment.lab_policy import check_checkpoint
     cfg = load_task(task, checkpoint=checkpoint)
-    return check_checkpoint(task, Path(cfg["artifact"]))
+    return check_checkpoint(task, Path(cfg["artifact"]), task_config=cfg)
 
 
 def inspect(tasks=TASKS, role="both", checkpoint=None, skip_policy=False):
@@ -114,7 +122,8 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     init = modes.add_parser("init", help="Create only missing local templates")
     init.add_argument("--serial")
-    init.add_argument("--ipc")
+    init.add_argument("--with-examples", action="store_true", help="Also generate offline episode templates")
+    init.add_argument("--ipc", help="IPC directory for offline templates (implies --with-examples)")
     init.add_argument("--sdk")
     check = modes.add_parser("check", help="Static checks only. Any failure exits with code 1.")
     check.add_argument("--role", choices=["controller","gpu","both"], default="both")
@@ -124,7 +133,7 @@ def main():
     policy.add_argument("--skip-policy", action="store_true", help="Check site configuration only")
     args = parser.parse_args()
     if args.mode == "init":
-        for name in initialize(LOCAL, args.serial, args.ipc, args.sdk):
+        for name in initialize(LOCAL, args.serial, args.ipc, args.sdk, with_examples=args.with_examples):
             print("Created", LOCAL / name)
         return 0
     if args.checkpoint and (not args.task or args.role == "controller"):

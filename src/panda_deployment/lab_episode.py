@@ -11,7 +11,7 @@ from .lab_site import episode_settings, ipc_directory, read
 from .policy_state import RosPolicyState
 from .perception.interfaces import TrackingStatus
 
-from .lab_tasks import CONTROL, DYNAMIC_TASKS, WINDOW_TASKS, GoalStreak, HorizonMetrics, load_task, task_path
+from .lab_tasks import CONTROL, DYNAMIC_TASKS, WINDOW_TASKS, GoalStreak, HorizonMetrics, resolve_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
 from .policy import LAB_WORLD_FROM_BASE, checked_observation
 
@@ -22,14 +22,16 @@ PUSH_HEIGHT_M = .005
 class Episode:
     """Freeze the goal once. Evaluate the observed state before issuing a preview."""
 
-    def __init__(self, task, data, world_camera, nail=None):
+    def __init__(self, task, data, world_camera, nail=None, *, task_config=None):
         self.task = task
-        self.spec = load_task(task)["training_goal"]
+        self.spec = resolve_task(task, task_config)["training_goal"]
         self.radius = .008 if task == "window_open" else self.spec.get("success_opening_m", self.spec.get("radius_m"))
         self.push_delta = self.spec.get("delta_base_m")
         self.goal = None
         self.axis = None
         self.metrics = HorizonMetrics()
+        self.distances = (dict(minimum_tcp_distance_m=None, last_tcp_distance_m=None)
+                          if task == "reach" else {})
         self.steps = 0
         self.terminal = None
         self.streak = GoalStreak(data.get("success_frames", 3))
@@ -107,6 +109,9 @@ class Episode:
         flags = self.check_evidence(evidence)
         return next((k for k in ("blocked", "object_lost", "invalid_contact") if flags.get(k)), None)
 
+    def report(self):
+        return dict(self.metrics.report(), **self.distances)
+
     def advance(self, obs, preview=None, evidence=None, *, executed_steps=None):
         if preview is not None and preview.task != self.task:
             raise ValueError("Episode and policy task mismatch")
@@ -174,14 +179,16 @@ class Episode:
 
 
 class Decisions:
-    def __init__(self, task, episode, calibration, replay, *, preview=None, nail=None, task_stream=False):
+    def __init__(self, task, episode, calibration, replay, *, preview=None, nail=None, task_stream=False,
+                 task_config=None):
         self.preview = preview
-        data = episode_settings(task, episode, task_stream=task_stream)
+        task_config = resolve_task(task, task_config)
+        data = episode_settings(task, episode, task_stream=task_stream, task_config=task_config)
         if task == "hammer" and (data.get("nail_rotation_base") is not None
                                  or "nail_disk" in (data.get("T_cad_task_object") or {})):
             raise ValueError("Nail pose already uses the calibrated disk frame. Remove nail overrides.")
         self.builder = TaskObservationBuilder(
-            task, read(calibration), [0., 0., 0.],
+            task, read(calibration), [0., 0., 0.], task_config=task_config,
             cad_from_task=data.get("T_cad_task_object"),
             window_handle_offset_z_m=data.get("window_handle_offset_z_m", 0.),
             stabilize_yaw=data.get("stabilize_yaw", False))
@@ -196,7 +203,7 @@ class Decisions:
         if data.get("setup_from"):
             self.reference = load_reference(episode.parent / data["setup_from"], self.builder, nail)
             data.update(goal_mode="fixed", goal_world_m=self.reference["goal_world_m"])
-        self.episode = Episode(task, data, self.builder.world_camera, nail)
+        self.episode = Episode(task, data, self.builder.world_camera, nail, task_config=task_config)
         if task == "window_open" and self.reference:
             axis = vector3(self.reference["placement"]["opening_axis_base"])
             if not np.isclose(np.linalg.norm(axis), 1):

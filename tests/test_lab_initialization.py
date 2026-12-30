@@ -206,7 +206,7 @@ def test_setup_only_live_threads(tmp_path, monkeypatch):
     monkeypatch.setattr(RosPolicyState, "sample", sample)
     monkeypatch.setattr(lab_perception, "validate_camera", lambda options: camera)
     monkeypatch.setattr(lab_perception, "LiveFrameSource", lambda backend, *, no_frame_timeout_s: backend)
-    monkeypatch.setattr(lab_perception.LabPipeline, "build", lambda *args: SimpleNamespace(process_frame=process))
+    monkeypatch.setattr(lab_perception.LabPipeline, "build", lambda *args, **kwargs: SimpleNamespace(process_frame=process))
     (tmp_path / "site").write_text(json.dumps(CAL))
     (tmp_path / "camera").write_text("live: {camera: {frame_id: camera}}")
     (tmp_path / "ep").write_text(json.dumps(dict(task="push_cube", goal_world_m="auto",

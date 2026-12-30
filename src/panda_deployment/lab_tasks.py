@@ -1,6 +1,4 @@
 """lab-v3 deployment contracts. No ROS, SDK or training imports."""
-from copy import deepcopy
-from functools import lru_cache
 from pathlib import Path
 
 # These IDs are the wire contract between the sender and controller.
@@ -177,18 +175,21 @@ def bundled_checkpoint(task, root=None):
     return experts / task / "best.pt"
 
 
-@lru_cache(maxsize=len(TASKS))
-def _parse_task(text):
-    # Key by contents so file edits are visible even in a long-lived process.
-    import yaml
-    return yaml.safe_load(text)
+def resolve_task(task, task_config):
+    """Reuse the validated session configuration or load it for a standalone entry."""
+    if task_config is None:
+        return load_task(task)
+    if task_config["task"] != task:
+        raise ValueError("Task configuration mismatch")
+    return task_config
 
 
 def load_task(task, root=ROOT, *, checkpoint=None):
     """Use the version-controlled task contract on both hosts."""
+    import yaml
     expected_mode = mode(task)
     path = task_path(task, root)
-    cfg = deepcopy(_parse_task(path.read_text(encoding="utf-8")))
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(cfg, dict) or cfg.get("task") != task or cfg.get("gripper_mode") != expected_mode:
         raise ValueError(f"{path}: expected {task} / {expected_mode}")
     fields = {"training_goal", "task", "artifact", "gripper_mode", "observation_targets"}

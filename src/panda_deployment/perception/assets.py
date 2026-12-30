@@ -6,10 +6,10 @@ from pathlib import Path
 
 import yaml
 
-from ..lab_tasks import ROOT, load_task
+from ..lab_tasks import ROOT, resolve_task
 
 
-def task_resources(tasks, config_path):
+def task_resources(tasks, config_path, *, task_config=None):
     """Check every binding, reading shared CAD and model files once per invocation."""
     @lru_cache(maxsize=None)
     def digest(path):
@@ -22,7 +22,7 @@ def task_resources(tasks, config_path):
     bindings = {}
     for task in tasks:
         targets = {}
-        for key in load_task(task)["observation_targets"]:
+        for key in resolve_task(task, task_config)["observation_targets"]:
             spec = cfg["objects"][key]
             mesh = folder / f"{key}.obj"
             if digest(mesh) != manifest["objects"][key]["sha256"]:
@@ -45,6 +45,6 @@ def task_resources(tasks, config_path):
     return cfg, bindings
 
 
-def resources(task, config_path):
-    cfg, bindings = task_resources((task,), config_path)
+def resources(task, config_path, *, task_config=None):
+    cfg, bindings = task_resources((task,), config_path, task_config=task_config)
     return cfg, bindings[task]

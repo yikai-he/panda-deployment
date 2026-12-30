@@ -7,7 +7,7 @@ import shlex
 from string import Template
 
 from .control_protocol import HARDWARE_STATE_TOPIC, finite_vector
-from .lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, WINDOW_TASKS, load_task, task_path
+from .lab_tasks import CLOSED_OFFSET, DYNAMIC_TASKS, WINDOW_TASKS, resolve_task, task_path
 
 
 def check_ros_transport(environ=None, *, networked=False):
@@ -58,7 +58,7 @@ def episode_defaults(task):
     return data
 
 
-def episode_settings(task, path, *, task_stream=False):
+def episode_settings(task, path, *, task_stream=False, task_config=None):
     if path == task_path(task):
         from .lab_tasks import DYNAMIC_TOOL
         data = episode_defaults(task)
@@ -73,7 +73,7 @@ def episode_settings(task, path, *, task_stream=False):
     if data["task"] != task:
         raise ValueError("Episode task mismatch")
     if task == "reach":
-        cfg = load_task(task)
+        cfg = resolve_task(task, task_config)
         # The default lab datum is the base mounting plane. Explicit custom
         # episodes may still supply a different table height or a fixed goal.
         if "goal_world_m" not in data and cfg["goal_world_m"] == "auto" and "goal_mode" not in data:

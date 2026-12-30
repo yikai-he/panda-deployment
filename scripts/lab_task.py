@@ -197,7 +197,7 @@ def policy_command(args, parser):
         if diagnostics or not single_file:
             return report(preview(cfg, args.contract, args.action))
         from panda_deployment.lab_policy import check_checkpoint
-        return report(dict(**check_checkpoint(args.task, artifact), checkpoint=str(artifact),
+        return report(dict(**check_checkpoint(args.task, artifact, task_config=cfg), checkpoint=str(artifact),
                            execution_disabled=True, inference_check="passed"))
     if not single_file:
         raise ValueError("需要 --checkpoint 或已配置的策略文件")
@@ -205,7 +205,7 @@ def policy_command(args, parser):
         from .lab_perception import run_perception
     else:
         from lab_perception import run_perception
-    return run_perception(args.task, checkpoint=artifact, task_stream=True,
+    return run_perception(args.task, task_config=cfg, checkpoint=artifact, task_stream=True,
                           live=args.live or ROOT / "configs/local/camera.yaml",
                           episode=args.episode or task_path(args.task),
                           output=args.output or ROOT / "outputs" / f"{args.task}-{time.time_ns()}",

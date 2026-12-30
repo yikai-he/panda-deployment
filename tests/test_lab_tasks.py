@@ -111,7 +111,7 @@ def test_local_config(tmp_path, monkeypatch):
     task = load_task("reach", tmp_path)
     assert task["artifact"] == str(tmp_path / "experts/reach/best.pt")
     from panda_deployment import lab_site
-    monkeypatch.setattr(lab_site, "load_task", lambda key: load_task(key, tmp_path))
+    monkeypatch.setattr("panda_deployment.lab_tasks.load_task", lambda key: load_task(key, tmp_path))
     episode = tmp_path / "episode.yaml"
     episode.write_text("task: reach")
     resolved = lab_site.episode_settings("reach", episode, task_stream=True)

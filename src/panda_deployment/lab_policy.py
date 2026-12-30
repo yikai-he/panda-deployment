@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .action_adapter import lab_action_preview, lab_masked_action
-from .lab_tasks import bundled_checkpoint, CONTROL, ROOT, check_training, load_task
+from .lab_tasks import bundled_checkpoint, CONTROL, ROOT, check_training, resolve_task
 from .policy import LAYERS, checked_action, checked_observation, evaluate_mean
 
 BC_KIND = "general_policy_multi_head_mse_v1"
@@ -166,10 +166,10 @@ def load_actor(cfg, checkpoint):
 
 
 class LabPolicy:
-    def __init__(self, task, *, mock=False, checkpoint=None):
+    def __init__(self, task, *, mock=False, checkpoint=None, task_config=None):
         if mock == (checkpoint is not None):
             raise ValueError("Select exactly one of mock or checkpoint")
-        cfg = load_task(task)
+        cfg = resolve_task(task, task_config)
         self.task = task
         self.closed = cfg["gripper_mode"] == "fixed_closed"
         if not mock and task == "reach" and Path(checkpoint).is_dir():
@@ -201,9 +201,9 @@ class LabPolicy:
         return dict(task=self.task, source=self.source, execution_disabled=True, **result)
 
 
-def check_checkpoint(task, path):
+def check_checkpoint(task, path, *, task_config=None):
     if not path.is_file():
         raise ValueError(f"Missing policy for {task} at {path}")
-    model = LabPolicy(task, checkpoint=path)
+    model = LabPolicy(task, checkpoint=path, task_config=task_config)
     model.act(np.zeros(39, dtype=np.float32))
     return model.metadata

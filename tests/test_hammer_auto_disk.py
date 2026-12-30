@@ -118,10 +118,13 @@ def test_policy_build_shares_auto_axis_without_local_file(tmp_path, decisions, m
     monkeypatch.setattr(cli,"validate_camera",lambda _: object())
     monkeypatch.setattr(cli,"LiveFrameSource",lambda *a,**kw: nullcontext([]))
     monkeypatch.setattr(cli,"nail_axis",lambda _: pytest.fail("tried to load fixed axis"))
-    monkeypatch.setattr(cli.LabPipeline,"build",lambda *a,axis: axis)
-    monkeypatch.setattr(cli,"LabPolicy",lambda *a,**kw: SimpleNamespace(source="native_sac",task="hammer"))
+    monkeypatch.setattr(cli.LabPipeline, "build", lambda *a, axis, task_config: (axis, task_config))
+    monkeypatch.setattr(cli, "LabPolicy", lambda *a, **kw: SimpleNamespace(
+        source="native_sac", task="hammer", config=kw["task_config"]))
     def live(frames,build,d,output,limit,**kw):
-        assert kw["task_stream"] and build() is d.nail
+        axis, config = build()
+        assert kw["task_stream"] and axis is d.nail
+        assert config is d.preview.config and config["training_goal"] is d.episode.spec
         assert d.nail.zero is None and d.episode.goal is None
         assert "nail_axis_config" not in json.loads((output/"experiment.json").read_text())["config_sha256"]
         raise RuntimeError("checked startup")

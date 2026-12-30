@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..lab_tasks import load_task
+from ..lab_tasks import resolve_task
 from ..policy import LAB_WORLD_FROM_BASE
 from .cube_symmetry import upright_button_rotation, upright_cuboid_rotation, upright_reach_rotation
 from .interfaces import TrackingStatus
@@ -30,13 +30,13 @@ def nearest_yaw(rotation, previous, order):
 class TaskObservationBuilder:
     """One instance per episode. Call only for decisions, never every camera tick."""
 
-    def __init__(self, task, calibration, goal_world_m, *, cad_from_task=None,
+    def __init__(self, task, calibration, goal_world_m, *, cad_from_task=None, task_config=None,
                  stabilize_yaw=False, nail_rotation_base=None, window_handle_offset_z_m=0.):
         self.window_handle_offset_z_m = float(window_handle_offset_z_m)
         if not np.isfinite(self.window_handle_offset_z_m) or (
                 self.window_handle_offset_z_m and (task not in ("window_close", "window_open") or cad_from_task)):
             raise ValueError("Invalid or duplicate window marker correction")
-        cfg = load_task(task)
+        cfg = resolve_task(task, task_config)
         self.task = task
         self.targets = cfg["observation_targets"]
         if calibration["status"] != "calibrated" or not str(calibration.get("reference") or "").strip():

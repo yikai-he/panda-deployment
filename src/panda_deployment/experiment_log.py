@@ -36,9 +36,11 @@ def digest(path):
 
 
 def metadata(task, source, checkpoint, files, *, experiment=None, stage=None, seed=None):
+    paths = {key: Path(path) for key, path in files.items() if path and Path(path).is_file()}
+    hashes = {path: digest(path) for path in set(paths.values())}
     info = dict(run_id=uuid.uuid4().hex, started_utc=datetime.now(timezone.utc).isoformat(),
                 task=task, source=source, experiment=experiment, stage=stage, seed=seed,
-                config_sha256={k: digest(v) for k, v in files.items() if v and Path(v).is_file()})
+                config_sha256={k: hashes[path] for k, path in paths.items()})
     if checkpoint:
         path = Path(checkpoint)
         if path.is_dir():
@@ -146,6 +148,37 @@ def log_execution(frames, send):
                     print(f"Cannot read {path}: {exc}", file=sys.stderr)
 
 
+def _track_distance(totals, record):
+    progress = record.get("episode") or {}
+    distance = progress.get("distance_m")
+    if progress.get("completed_intervals") and distance is not None:
+        totals["last_tcp_distance_m"] = distance
+        minimum = totals.get("minimum_tcp_distance_m")
+        if minimum is None or distance < minimum:
+            totals["minimum_tcp_distance_m"] = distance
+
+
+def write_frame(log, record, decisions):
+    """Flush before accounting so the sender sees the same rows as before."""
+    print(json.dumps(record, allow_nan=False), file=log, flush=True)
+    if decisions is not None and decisions.episode.task == "reach":
+        _track_distance(decisions.episode.distances, record)
+
+
+def reach_distances(output, data):
+    # Only older trials lack the fields. Null means no post-action observation.
+    path = output / "frames.jsonl"
+    if "minimum_tcp_distance_m" not in data and path.is_file():
+        data = {}
+        with path.open(encoding="utf-8") as frames:
+            for line in frames:
+                try:
+                    _track_distance(data, json.loads(line))
+                except ValueError:
+                    continue
+    return data.get("minimum_tcp_distance_m"), data.get("last_tcp_distance_m")
+
+
 def matching_report(messages, motion, timeout=1.0):
     """Only wait after a failed motion, never on a live action path."""
     if motion.get("status") != "failed":
@@ -193,19 +226,10 @@ def print_summary(output, result=None, report=None):
         if data.get("post_success_steps") is not None:
             lines.append(f"Confirmed at step {data.get('success_confirmed_step') or '-'}    "
                          f"Stop limit {data['step_limit']}    Post-success budget {data['post_success_steps']}")
-        if data.get("task") == "reach" and (output / "frames.jsonl").is_file():
-            minimum = last = None
-            with (output / "frames.jsonl").open(encoding="utf-8") as frames:
-                for line in frames:
-                    try:
-                        ep = json.loads(line).get("episode") or {}
-                    except ValueError:
-                        continue
-                    if ep.get("completed_intervals", 0) and ep.get("distance_m") is not None:
-                        last = ep["distance_m"] * 1000
-                        minimum = last if minimum is None else min(minimum, last)
-            if last is not None:
-                lines.append(f"Minimum TCP distance {minimum:.2f} mm    Last TCP distance {last:.2f} mm")
+        if data.get("task") == "reach":
+            minimum, last = reach_distances(output, data)
+            if minimum is not None and last is not None:
+                lines.append(f"Minimum TCP distance {minimum*1000:.2f} mm    Last TCP distance {last*1000:.2f} mm")
         if "pause_count" in data:
             lines.append(f"Pauses {data['pause_count']}    Recoveries {data['recovery_count']}    "
                          f"Total pause time {data['pause_duration_s']:.2f} s")

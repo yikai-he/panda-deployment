@@ -35,7 +35,11 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 - 中间位置只可作为准备起点。控制器仍须确认任务要求的全开或全闭端点后才能进入 Home。独立的 `gripper` 命令只检查目标端点，不会自动调整夹爪。
 - 反馈过期、接触、正在运动、未知中间位置、其他发布者占用或反馈变化都会中止启动。不要自动释放可能夹持的物体。每轮 run 再检查起始端点。若需重新准备，先确认停稳并退出旧控制器，再运行 controller 命令。
 
-每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
+每次回合生成独立的 `outputs/<task>_real_<id>/`，终端和 summary.txt 显示英文摘要。
+
+Reach 的 `episode.json` 保存 `minimum_tcp_distance_m` 和 `last_tcp_distance_m`，单位为米。沿用帧日志中已执行至少一步且有距离读数的记录，跳过第零步。中断时保留已记录的统计，无有效数据时为 `null`。摘要换算成毫米，只有旧回合缺少汇总字段时才回读 `frames.jsonl`。
+
+录像、重注册暂停和停止行为沿用 Reach 的共用流程。暂停期间可能自动续跑，人员应保持在工作区外。
 
 ## 自动初始化与单轮预授权
 

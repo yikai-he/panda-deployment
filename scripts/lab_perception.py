@@ -2,7 +2,6 @@
 import argparse
 import os
 from contextlib import nullcontext
-import json
 from pathlib import Path
 import sys
 import time
@@ -10,11 +9,11 @@ import time
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.experiment_log import print_summary, metadata, update_csv, write_json
+from panda_deployment.experiment_log import print_summary, metadata, update_csv, write_frame, write_json
 from panda_deployment.lab_async import pose_record, run_live
 from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.lab_tasks import WINDOW_TASKS, ROOT, TASKS, task_path
+from panda_deployment.lab_tasks import WINDOW_TASKS, ROOT, TASKS, resolve_task, task_path
 from panda_deployment.lab_site import validate_camera
 from panda_deployment.perception.lab_pipeline import LabPipeline, foundationpose_runtime, nail_axis, resources
 from panda_deployment.perception.sources import LiveFrameSource, RecordedSequenceSource
@@ -56,14 +55,14 @@ def run(frames, pipeline, decisions, log, limit):
         record["processing_ms"] = (end - start) / 1e6
         if frame.acquisition_monotonic_ns is not None:
             record["age_ms"] = (end - frame.acquisition_monotonic_ns) / 1e6
-        print(json.dumps(record, allow_nan=False), file=log, flush=True)
+        write_frame(log, record, decisions)
         summary["frames"] = count
         summary["observations"] += int("observation" in record)
         summary["previews"] += int("preview" in record)
         summary["observation_errors"] += int("observation_error" in record)
         if decisions and decisions.episode.terminal:
             summary.update(status=decisions.episode.terminal, task_success=record["episode"]["task_success"])
-            summary.update(decisions.episode.metrics.report())
+            summary.update(decisions.episode.report())
             return summary
         if limit and count >= limit:
             summary["status"] = "frame_limit"
@@ -71,7 +70,7 @@ def run(frames, pipeline, decisions, log, limit):
     if decisions and decisions.states and not limit:
         raise ValueError(f"Unmatched decision frames: {sorted(decisions.states)[:10]}")
     if decisions:
-        summary.update(decisions.episode.metrics.report())
+        summary.update(decisions.episode.report())
     return summary
 
 
@@ -109,7 +108,7 @@ def main():
         parser.error(str(exc))
 
 
-def run_perception(task, *, episode, output, live=None, checkpoint=None, task_stream=False,
+def run_perception(task, *, episode, output, task_config=None, live=None, checkpoint=None, task_stream=False,
                    config=ROOT / "configs/lab_perception.yaml",
                    calibration=ROOT / "configs/local/calibration.yaml",
                    replay=None, mock_policy=False, sync_live=False, limit=None,
@@ -125,18 +124,19 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         raise ValueError("--task-stream requires an async Lab-v3 task, live episode and real checkpoint")
     if sync_live and not (live and episode):
         raise ValueError("--sync-live requires --live and --episode")
+    task_config = resolve_task(task, task_config)
     preview = None
     if mock_policy or checkpoint:
         if not episode:
             raise ValueError("Policy previews require --episode with --live or --replay")
-        preview = LabPolicy(task, mock=mock_policy, checkpoint=checkpoint)
+        preview = LabPolicy(task, mock=mock_policy, checkpoint=checkpoint, task_config=task_config)
     if not output or (limit is not None and limit < 1):
         raise ValueError("Provide a new --output directory and a positive limit if specified")
     decisions = None
     auto_disk = task == "hammer" and (task_stream or setup_only) and episode == task_path(task)
     if episode:
         axis = nail_axis(yaml.safe_load(config.read_text())) if task == "hammer" and not auto_disk else None
-        decisions = Decisions(task, episode, calibration, replay,
+        decisions = Decisions(task, episode, calibration, replay, task_config=task_config,
                               preview=preview, nail=axis, task_stream=task_stream or setup_only)
     if replay:
         source = nullcontext(RecordedSequenceSource(replay))
@@ -158,9 +158,8 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
     print("Output", output, flush=True)
 
     def build():
-        if auto_disk:
-            return LabPipeline.build(task, config, output, axis=decisions.nail)
-        return LabPipeline.build(task, config, output)
+        return LabPipeline.build(task, config, output, task_config=task_config,
+                                 axis=decisions.nail if auto_disk else None)
 
     source_name = preview.source if preview else "observation_only"
     if task_stream:
@@ -173,6 +172,18 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
         info = metadata(task, source_name, checkpoint, files, experiment=experiment, stage=stage, seed=seed)
         write_json(output / "experiment.json", info)
 
+    def save_summary(summary):
+        summary.update(task=task, source=source_name)
+        if task_stream:
+            summary["run_id"] = info["run_id"]
+        try:
+            write_json(output / "episode.json", summary)
+            if task_stream:
+                update_csv(output, info, summary)
+        finally:
+            if task_stream and not os.getenv("PANDA_PARENT_SUMMARY"):
+                print_summary(output)
+
     try:
         if live and decisions and not sync_live:
             with source as frames:
@@ -184,29 +195,19 @@ def run_perception(task, *, episode, output, live=None, checkpoint=None, task_st
                 summary = run(frames, pipeline, decisions, log, limit)
     except (Exception, KeyboardInterrupt) as exc:
         if task_stream:
-            summary = decisions.episode.metrics.report()
+            summary = decisions.episode.report()
             if getattr(decisions, "recovery", None):
                 summary.update(decisions.recovery.report(time.monotonic_ns()))
             summary.update(status="interrupted" if isinstance(exc, KeyboardInterrupt) else "error",
                            evaluation_complete=False, task_success=None, error_type=type(exc).__name__,
-                           error=str(exc), task=task, source=source_name, run_id=info["run_id"])
+                           error=str(exc))
             try:
-                write_json(output / "episode.json", summary)
-                update_csv(output, info, summary)
+                save_summary(summary)
             except OSError as write_error:
                 print(f"Cannot save interrupted episode: {write_error}", file=sys.stderr)
-            if not os.getenv("PANDA_PARENT_SUMMARY"):
-                print_summary(output)
         raise
     if decisions:
-        summary.update(task=task, source=source_name)
-        if task_stream:
-            summary["run_id"] = info["run_id"]
-        write_json(output / "episode.json", summary)
-        if task_stream:
-            update_csv(output, info, summary)
-            if not os.getenv("PANDA_PARENT_SUMMARY"):
-                print_summary(output)
+        save_summary(summary)
     return 0
 
 

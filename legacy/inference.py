@@ -14,8 +14,7 @@ from panda_deployment.lab_tasks import CONTROL, LAB_REACH_RADIUS_M, GoalStreak, 
 from panda_deployment.perception.cube_symmetry import CUBE_ROTATIONS
 from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from panda_deployment.perception.transforms import compose, rotation_xyzw, validate_transform
-from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.policy_artifacts import CubePolicy
+from panda_deployment.lab_policy import CubePolicy, LabPolicy
 from panda_deployment.policy import check_lab_reach_frames, checked_action, checked_observation, task_control
 from panda_deployment.policy_state import RosPolicyState, _position, _positive_seconds
 

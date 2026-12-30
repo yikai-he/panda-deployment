@@ -59,15 +59,20 @@ class Episode:
                 raise ValueError("Missing measured table height")
         if task in WINDOW_TASKS and auto:
             self.axis = self.world_base[:3, 0].copy()
-        if task == "hammer" and nail is not None and nail.zero is None:
-            self.axis = -self.world_base[:3, 0].copy()
-        if task == "hammer" and nail is not None and nail.zero is not None:
-            zero = world_camera @ nail.zero
-            self.axis = -zero[:3, 0]
-            if auto:
-                self.goal = zero[:3, 3] + self.spec["nail_target_m"] * self.axis
-        if task == "hammer" and auto and nail is None:
-            raise ValueError("Automatic Hammer goal requires the calibrated nail axis")
+        if task == "hammer":
+            if nail is None:
+                if auto:
+                    raise ValueError("Automatic Hammer goal requires the calibrated nail axis")
+            elif nail.zero is None:
+                self.axis = -self.world_base[:3, 0].copy()
+            else:
+                zero = world_camera @ nail.zero
+                self.axis = -zero[:3, 0]
+                if auto:
+                    self.set_nail_goal(zero[:3, 3])
+
+    def set_nail_goal(self, center_world):
+        self.goal = center_world + self.spec["nail_target_m"] * self.axis
 
     def select_push_distance(self, mm):
         if self.task != "push_cuboid" or self.mode != "auto" or self.goal is not None:
@@ -294,10 +299,8 @@ class Decisions:
             return {"observation_error": str(exc)}
         result = self.episode.advance(obs, self.preview, row.get("evidence"),
                                       executed_steps=row.get("executed_steps") if self.reader else None)
-        if self.builder.reach_orientation is not None:
-            result["reach_orientation"] = self.builder.reach_orientation
-        if getattr(self.builder, "cuboid_orientation", None) is not None:
-            result["cuboid_orientation"] = self.builder.cuboid_orientation
-        if getattr(self.builder, "button_orientation", None) is not None:
-            result["button_orientation"] = self.builder.button_orientation
+        for key in ("reach_orientation", "cuboid_orientation", "button_orientation"):
+            orientation = getattr(self.builder, key, None)
+            if orientation is not None:
+                result[key] = orientation
         return result

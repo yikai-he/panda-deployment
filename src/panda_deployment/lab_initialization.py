@@ -288,8 +288,7 @@ class Initialization:
             self.guard(history, packet, now)
             self.nail.freeze(center)
             self.geometry = geometry(self.builder, self.nail)
-            self.episode.goal = (transform_point(self.builder.world_base, center)
-                                 + self.episode.spec["nail_target_m"] * self.episode.axis)
+            self.episode.set_nail_goal(transform_point(self.builder.world_base, center))
         self.episode.freeze_goal(point)
         goal = transform_point(self.base_world, self.episode.goal)
         window_report = None

@@ -32,27 +32,26 @@ flowchart TD
 | lab_async.py | Align observations, reject stale samples and follow a single authorization |
 | lab_initialization.py | Estimate stable positions, capture or reuse a goal and save setup.json before authorization |
 | lab_episode.py | Initialize the goal, build observations and score the fixed horizon |
-| lab_policy.py | Validate the actor contract, select a BC head or SAC actor and mask actions |
+| lab_policy.py | Check PT checkpoints and Reach NPZ directories, select a BC head or SAC actor and mask actions |
 | action_adapter.py | Apply measured TCP geometry and convert actions to targets |
 | franky_sdk.py | Stage and verify the private Franky runtime, inspect the ABI and load the brake extension on request |
 | franky_readonly.py | Decode read-only measurements and estimate velocity |
 | franky_motion.py | Validate limits and supervise Cartesian motion primitives |
 | controller.py | Admit, supervise and stop motion |
 | gripper.py | Check Robotiq feedback, ownership and gripper commands |
-| policy_artifacts.py | Check NPZ manifests and load directory-based Reach models |
 
 The ROS node owns device connections and the polling loop. The controller
 reports accepted steps. A completed evaluation includes the fresh post-stop
 observation at the effective step limit. By default, the episode ends at step 200 or ten steps after the first confirmed success, whichever comes first. See [evaluation modes](../LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估). Calibration and physical acceptance remain site
 responsibilities. See [site checks](../LAB_SETUP_CN.md).
 
-## P5 module migration
+## P5 and P8 module migration
 
 The Lab launcher and the offline CLI commands keep their existing paths. For Python callers, the following imports have moved.
 
 | Previous module | Current module |
 |---|---|
-| `panda_deployment.legacy.artifacts` | `panda_deployment.policy_artifacts` |
+| `panda_deployment.legacy.artifacts`, `panda_deployment.policy_artifacts` | `panda_deployment.lab_policy` |
 | `panda_deployment.legacy.inference` | `legacy.inference` |
 | `panda_deployment.legacy.scheduler` | `legacy.dry_run_sac_control` |
 | `panda_deployment.episode_reset` | `maintenance.episode_reset` |

@@ -1,4 +1,6 @@
 """Standalone Lab-v3 inference for diagnostics and the hardware policy session."""
+from __future__ import annotations
+
 import hashlib
 import json
 from pathlib import Path
@@ -6,10 +8,131 @@ from pathlib import Path
 import numpy as np
 
 from .action_adapter import lab_action_preview, lab_masked_action
-from .lab_tasks import bundled_checkpoint, CONTROL, ROOT, check_training, resolve_task
-from .policy import LAYERS, checked_action, checked_observation, evaluate_mean
+from .control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_TASK, REACH_TASKS
+from .lab_tasks import bundled_checkpoint, CONTROL, ROOT, check_training, resolve_task, validate_contract
+from .policy import (
+    LAYERS, TASK, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M,
+    checked_action, checked_observation, evaluate_mean, task_control,
+)
 
 BC_KIND = "general_policy_multi_head_mse_v1"
+
+
+FORMAT = "panda-sac-npz-v1"
+CONTROLLER = "cartesian-dls-pd-v1"
+REACH_CONTROLLER = "maniskill-pad-delta"
+PARITY_TOLERANCE = 1e-5
+NATIVE_CONTRACT = {
+    "format": "native-sac-v1", "robot": "panda", "hidden_sizes": [256, 256],
+    "activation": "relu", "heads": ["mean", "log_std"],
+    "distribution": "tanh-squashed-diagonal-gaussian", "log_std_bounds": [-20, 2],
+    "environment_identity": "panda-playground-b-policy20-scale0.005-reach-v1",
+    "control_clock": "policy20",
+    "observation": {"size": 39, "layout": "panda-native-39-xyzw", "normalization": "none"},
+    "action": {"size": 4, "layout": "xyz-0.005-gripper-driver", "bounds": [-1, 1], "xyz_scale_m": task_control(TASK).xyz_scale_m},
+}
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_native_contract(contract: dict, environment: dict) -> None:
+    if contract != NATIVE_CONTRACT or (
+        environment.get("task") != TASK or environment.get("robot") != "panda"
+        or environment.get("backend") != "mjx-jax" or environment.get("clock") != "policy20"
+        or environment.get("action_scale") != 0.005
+        or environment.get("controller", CONTROLLER) != CONTROLLER
+        or environment.get("task_version", 1) != 1
+    ):
+        raise ValueError(f"unsupported checkpoint contract, expected {TASK} / {CONTROLLER} / policy20")
+
+
+def reach_environment(contract: dict) -> dict:
+    if isinstance(contract, dict) and contract.get("schema") == "lab-v3":
+        control = task_control(LAB_REACH_TASK)
+        native = validate_contract("reach", contract)
+        return dict(task=LAB_REACH_TASK, backend="maniskill-physx", home=contract["home"],
+                    reference=control.reference, action_scale=control.xyz_scale_m,
+                    control_freq=control.policy_hz, sim_freq=native["sim_freq"], horizon=native["horizon"])
+    control = task_control(REACH_TASK)
+    expected = {
+        "schema": 1, "robot": "Franka Panda", "gripper": "Robotiq 2F-85",
+        "simulator": "ManiSkill-PhysX", "task": REACH_TASK, "object_variant": "red-cube",
+        "object_model": "40mm-box-50g", "reward": "reach-v3-tanh-success",
+        "observation": "world-pad-midpoint-m,width/0.085,obj1-xyz-xyzw,zero7,previous18,goal3",
+        "action": "world-xyz-delta,absolute-gripper-minus-open-plus-close",
+        "reference": control.reference, "action_scale": control.xyz_scale_m,
+        "control_freq": control.policy_hz, "sim_freq": 96, "horizon": 200,
+        "workspace": [list(TRAINING_TARGET_MIN_M), list(TRAINING_TARGET_MAX_M)],
+        "fixed_palm_wxyz": [0, 1, 0, 0], "benchmark": "tcp-xyz<=50mm",
+    }
+    if not isinstance(contract, dict) or any(contract.get(key) != value for key, value in expected.items()):
+        raise ValueError("unsupported ManiSkill Reach red-cube checkpoint contract")
+    return {"task": REACH_TASK, "robot": "panda", "backend": "maniskill-physx",
+            "object_variant": "red-cube", "reward": contract["reward"], "reference": control.reference,
+            "action_scale": control.xyz_scale_m, "control_freq": control.policy_hz,
+            "sim_freq": contract["sim_freq"], "horizon": contract["horizon"]}
+
+
+def verify_artifact_contract(manifest: dict) -> str:
+    environment = manifest["environment"]
+    task = environment["task"]
+    control = task_control(task)
+    controller = CONTROLLER if task == PUSH_TASK else REACH_CONTROLLER
+    if (manifest["format"] != FORMAT or manifest["inference"] != "tanh_mean"
+            or manifest["controller"] != controller or manifest["policy_hz"] != control.policy_hz):
+        raise ValueError("unsupported policy artifact or inference mode")
+    if task == PUSH_TASK:
+        verify_native_contract(manifest["source_contract"], environment)
+    elif environment != reach_environment(manifest["source_contract"]):
+        raise ValueError("Reach artifact environment disagrees with its source contract")
+    return task
+
+
+def load_mean_layers(weights: Path, torch) -> list:
+    layers = []
+    with np.load(weights, allow_pickle=False) as archive:
+        required = {f"{name}{i}" for i in range(len(LAYERS) - 1) for name in ("weight", "bias")}
+        if set(archive.files) != required:
+            raise ValueError("unexpected policy weight keys")
+        for i, (n_in, n_out) in enumerate(zip(LAYERS, LAYERS[1:])):
+            weight, bias = archive[f"weight{i}"], archive[f"bias{i}"]
+            for name, value, shape in (("weight", weight, (n_out, n_in)), ("bias", bias, (n_out,))):
+                if value.shape != shape or value.dtype != np.float32 or not np.isfinite(value).all():
+                    raise ValueError(f"invalid policy {name}{i}, expected finite float32 {shape}")
+            layers.append((torch.from_numpy(weight), torch.from_numpy(bias)))
+    return layers
+
+
+class CubePolicy:
+    """Single-task SAC mean head. PyTorch is imported only for policy inference."""
+
+    source = "native_sac"
+
+    def __init__(self, path: Path, *, expected_task: str | None = None) -> None:
+        manifest_path = path / "manifest.json"
+        self.metadata = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.task = verify_artifact_contract(self.metadata)
+        if expected_task is not None and expected_task != self.task:
+            raise ValueError(f"policy config task {expected_task!r} does not match artifact task {self.task!r}")
+        parity = self.metadata["parity"]
+        if not (parity["samples"] > 0 and parity["task_id"] is None
+                and 0 <= parity["mean_abs_error"] <= parity["max_abs_error"] <= PARITY_TOLERANCE):
+            raise ValueError("policy artifact has no passing native inference parity results")
+        weights = path / "model.npz"
+        if sha256_file(weights) != self.metadata["model_sha256"]:
+            raise ValueError("policy model digest mismatch")
+        if self.task in REACH_TASKS and sha256_file(path / "parity.npz") != self.metadata["parity_sha256"]:
+            raise ValueError("policy parity digest mismatch")
+
+        import torch
+
+        self.torch = torch
+        self.layers = load_mean_layers(weights, torch)
+
+    def act(self, observation: np.ndarray) -> np.ndarray:
+        return evaluate_mean(self.torch, self.layers, observation, self.task)
 
 
 def checked_tensor(state, name, shape):
@@ -26,6 +149,13 @@ def _checked_layer(state, name, weight_shape):
     """Linear and LayerNorm biases both match the first weight dimension."""
     return (checked_tensor(state, name + ".weight", weight_shape),
             checked_tensor(state, name + ".bias", weight_shape[:1]))
+
+
+def _normalized_backbone(state, prefix, width):
+    """Sawyer SAC and BC use the same layer indices with different activations."""
+    layers = [_checked_layer(state, f"{prefix}.{i}", (width, 39 if i == 0 else width))
+              for i in (0, 3, 5, 7)]
+    return layers, _checked_layer(state, f"{prefix}.1", (width,))
 
 
 class MockPolicy:
@@ -62,13 +192,12 @@ class SACExpert:
                 and torch.all(checked_tensor(state, "action_bias", (4,)) == 0)):
             raise ValueError("Unexpected action scaling")
         self.torch = torch
-        indices = (0, 3, 5, 7) if self.sawyer else (0, 2)
-        widths = [39, *config["hidden_sizes"], 4]
-        names = [f"backbone.{i}" for i in indices] + ["fc_mean"]
-        self.layers = [_checked_layer(state, name, (out, inp))
-                       for name, inp, out in zip(names, widths, widths[1:])]
         if self.sawyer:
-            self.norm = _checked_layer(state, "backbone.1", (256,))
+            self.layers, self.norm = _normalized_backbone(state, "backbone", 256)
+        else:
+            self.layers = [_checked_layer(state, f"backbone.{i}", (out, inp))
+                           for i, inp, out in zip((0, 2), LAYERS, LAYERS[1:])]
+        self.layers.append(_checked_layer(state, "fc_mean", (4, 256)))
 
     def act(self, obs):
         if not self.sawyer:
@@ -113,16 +242,14 @@ class BCPolicy:
             if not torch.all(checked_tensor(state, name, (4,)) == bound):
                 raise ValueError("BC action bounds must be [-1, 1]")
 
-        self.layers = [_checked_layer(state, f"shared_network.{i}", (width, 39 if i == 0 else width))
-                       for i in (0, 3, 5, 7)]
-        self.norm = _checked_layer(state, "shared_network.1", (width,))
+        self.layers, self.norm = _normalized_backbone(state, "shared_network", width)
         self.output = _checked_layer(state, f"mean_heads.{self.head}", (4, width))
         if "parity" in metadata:
             parity = metadata["parity"]
             rows = checked_tensor(parity, "observations", (8, 39))
             expected = checked_tensor(parity["actions"], task, (8, 4))
             actual = np.stack([self.act(row.numpy()) for row in rows])
-            if not np.allclose(actual, expected.numpy(), atol=1e-5, rtol=0):
+            if not np.allclose(actual, expected.numpy(), atol=PARITY_TOLERANCE, rtol=0):
                 raise ValueError("BC inference differs from training reference")
 
     def act(self, obs):
@@ -139,15 +266,19 @@ class BCPolicy:
 
 
 def load_actor(cfg, checkpoint):
+    path = Path(checkpoint)
+    if cfg["task"] == "reach" and path.is_dir():
+        return CubePolicy(path, expected_task=LAB_REACH_TASK)
+
     import torch
 
-    path = Path(checkpoint).resolve()
+    path = path.resolve()
     if path.parent.parent == (ROOT / "experts").resolve() and path.name == "best.pt":
         manifest = json.loads((ROOT / "experts/manifest.json").read_text())
         record = manifest.get(cfg["task"])
         if not record or path != bundled_checkpoint(cfg["task"], ROOT):
             raise ValueError(f"Bundled Expert task mismatch: {path}")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != record["checkpoint_sha256"]:
+        if sha256_file(path) != record["checkpoint_sha256"]:
             raise ValueError(f"Bundled Expert checksum mismatch: {path}")
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict):
@@ -172,14 +303,8 @@ class LabPolicy:
         cfg = resolve_task(task, task_config)
         self.task = task
         self.closed = cfg["gripper_mode"] == "fixed_closed"
-        if not mock and task == "reach" and Path(checkpoint).is_dir():
-            from .control_protocol import LAB_REACH_TASK
-            from .policy_artifacts import CubePolicy
-            self.actor = CubePolicy(Path(checkpoint), expected_task=LAB_REACH_TASK)
-            self.source = "native_sac"
-        else:
-            self.actor = MockPolicy() if mock else load_actor(cfg, checkpoint)
-            self.source = self.actor.source
+        self.actor = MockPolicy() if mock else load_actor(cfg, checkpoint)
+        self.source = self.actor.source
         self.task_id = getattr(self.actor, "head", None)
         self.metadata = dict(source=self.source, task=task, task_id=self.task_id)
 

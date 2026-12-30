@@ -4,7 +4,7 @@ import json
 import numpy as np
 from .common import OUT, CFG, artifact, error, check, write, digest
 from .statistics_io import load
-from panda_deployment.policy_artifacts import CubePolicy
+from panda_deployment.lab_policy import CubePolicy
 
 
 def verify(task):

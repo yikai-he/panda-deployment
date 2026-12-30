@@ -14,7 +14,7 @@ from maniskill_parallel_rl.controllers.cartesian import pad_points
 from maniskill_parallel_rl.envs.tabletop import make
 from maniskill_parallel_rl.config import ROLLOUT_SETTINGS
 from maniskill_parallel_rl.contract import contract
-from panda_deployment.policy_artifacts import CubePolicy
+from panda_deployment.lab_policy import CubePolicy
 from offline_experiments.policy_supervision.common import artifact, check
 
 HERE = Path(__file__).resolve().parent

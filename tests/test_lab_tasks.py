@@ -547,8 +547,7 @@ def test_reach_npz_directory_without_legacy_session(tmp_path, monkeypatch):
     pytest.importorskip("torch")
     import sys
     import numpy as np
-    from panda_deployment.lab_policy import LabPolicy
-    from panda_deployment.policy_artifacts import FORMAT, REACH_CONTROLLER, reach_environment, sha256_file
+    from panda_deployment.lab_policy import LabPolicy, FORMAT, REACH_CONTROLLER, reach_environment, sha256_file
 
     monkeypatch.setitem(sys.modules, "legacy.inference", None)
     contract = native("reach")

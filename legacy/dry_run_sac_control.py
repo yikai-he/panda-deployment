@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.control_protocol import PERIOD_NS, positive_int
 from panda_deployment.action_adapter import ActionAdapter
 from panda_deployment.perception.transforms import transform_point
-from panda_deployment.policy_artifacts import verify_artifact_contract
+from panda_deployment.lab_policy import verify_artifact_contract
 from panda_deployment.policy import TASK, checked_observation, task_control
 from panda_deployment.robot_state import parse_pose7
 

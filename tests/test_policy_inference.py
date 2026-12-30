@@ -14,7 +14,7 @@ from panda_deployment.control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_T
 from legacy.inference import PolicyInputs, PolicySession
 from panda_deployment.perception.interfaces import TrackingStatus
 from panda_deployment.perception.transforms import rotation_matrix_xyzw, rotation_xyzw
-from panda_deployment.policy_artifacts import CubePolicy, PARITY_TOLERANCE, sha256_file
+from panda_deployment.lab_policy import CubePolicy, PARITY_TOLERANCE, sha256_file
 from legacy import replay_perception
 
 from helpers.perception import pair, TEMPLATE

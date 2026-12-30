@@ -16,7 +16,7 @@ from panda_deployment import franky_motion as fm
 from panda_deployment.lab_tasks import TASKS
 from panda_deployment.control_protocol import ActionPreview, LAB_REACH_TASK, REACH_TASK, decode, encode
 from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary
-from panda_deployment.policy_artifacts import reach_environment, verify_artifact_contract
+from panda_deployment.lab_policy import reach_environment, verify_artifact_contract
 from panda_deployment.policy import task_control
 from scripts import panda_hardware_controller as hc
 

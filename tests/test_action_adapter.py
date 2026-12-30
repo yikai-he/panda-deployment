@@ -6,7 +6,7 @@ import pytest
 from legacy.dry_run_sac_control import ControlScheduler, TimedAction
 from panda_deployment.action_adapter import ActionAdapter, robotiq_rpr
 from panda_deployment.control_protocol import PERIOD_NS, REACH_TASK, RobotMeasurement
-from panda_deployment.policy_artifacts import CONTROLLER, FORMAT, NATIVE_CONTRACT, TASK
+from panda_deployment.lab_policy import CONTROLLER, FORMAT, NATIVE_CONTRACT, TASK
 from legacy import dry_run_sac_control as dry
 
 START = 1_000_000_000

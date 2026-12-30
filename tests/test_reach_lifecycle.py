@@ -1,9 +1,10 @@
 """Reach termination diagnostics, with no device or live ROS."""
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
-
+from panda_deployment.perception.transforms import transform_point
 from panda_deployment.diagnostics import EpisodeDiagnostics
 
 from scripts import panda_hardware_controller as hc
@@ -12,10 +13,10 @@ from scripts import panda_hardware_controller as hc
 def test_lab_goal_is_geometry_only():
     d = EpisodeDiagnostics()
     d.geometry_adapter = hc.load_preview_adapter(
-        hc.Path(hc.__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml")
+        Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml")
     d.begin("a", 0, "action-task", hc.LAB_REACH_TASK, 1, None)
     a = d.geometry_adapter
-    a.diagnostic_goal_world_m = hc.transform_point(a.world_from_base, (.4, 0, .1)).tolist()
+    a.diagnostic_goal_world_m = transform_point(a.world_from_base, (.4, 0, .1)).tolist()
     sample = NS(robot_time_ms=12, robot_mode="Idle", ee_position_base_m=(.4, 0, .1 + a.tcp_offset_in_ee[2]),
                 ee_quaternion_base_xyzw=(1,0,0,0))
     d.endpoint(sample)

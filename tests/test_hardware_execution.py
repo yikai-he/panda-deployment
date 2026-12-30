@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
+from panda_deployment.control_protocol import MotionResult
 from panda_deployment import controller as motion_controller, gripper
 
 from scripts import ros_state_reader as client
@@ -587,9 +588,9 @@ def test_client_terminal_result(monkeypatch, tmp_path, reason, outcome):
         replies.append(json.dumps(dict(reply, request_id="other", accepted=False)))
         replies.append(json.dumps(dict(reply, request_id=req.request_id)))
         for sid, seq in [(session,4), ("c"*32,5)]:
-            results.append(hc.encode(hc.MotionResult(sid,seq,clock.time_ns(),"failed","old")))
+            results.append(hc.encode(MotionResult(sid,seq,clock.time_ns(),"failed","old")))
         status = "stopped" if reason in ("task_step_limit","stop_requested") else "failed"
-        results.append(hc.encode(hc.MotionResult(session,5,clock.time_ns(),status,reason)))
+        results.append(hc.encode(MotionResult(session,5,clock.time_ns(),status,reason)))
     from panda_deployment.experiment_log import log_execution
     frames = tmp_path / "frames.jsonl"
     frames.touch()
@@ -728,7 +729,7 @@ def test_task_sender_polls_empty_log_without_spending_publish_budget(tmp_path, m
         req = hc.decode(wire)
         published.append((req.state_sequence, clock.ns))
         if req.state_sequence == 5:
-            results.append(hc.encode(hc.MotionResult("session", 5, clock.time_ns(), "stopped", "task_step_limit")))
+            results.append(hc.encode(MotionResult("session", 5, clock.time_ns(), "stopped", "task_step_limit")))
 
     clock.sleep = sleep
     first = dict(session_id="reader", controller_state=dict(session_id="session", sequence=1))

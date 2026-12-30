@@ -6,6 +6,10 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from panda_deployment.cartesian_home import HOME
+from panda_deployment.control_protocol import COMMAND_TTL_NS, REACH_TASK, RobotCommand
+from panda_deployment.controller import ARM_WINDOW_NS
+from panda_deployment.franky_motion import check_motion_safety, check_reach_target, check_translation
 from panda_deployment.diagnostics import EpisodeDiagnostics, position_metrics
 
 from helpers.hardware import FakeRobot, reach_submission_fixture
@@ -26,7 +30,7 @@ def test_reach_active_target_excess_keeps_original_stop(tmp_path, monkeypatch):
     c.start = c.sample
     c.status = "moving"
     c.deadline_ns = hc.time.monotonic_ns() + 1_000_000_000
-    c.command = hc.RobotCommand(c.session_id, 1, hc.time.time_ns(), hc.COMMAND_TTL_NS,
+    c.command = RobotCommand(c.session_id, 1, hc.time.time_ns(), COMMAND_TTL_NS,
                                 (.28, .125, .5), (0., 0., 0., 1.))
     c.diagnostics.request(1, c.command.target_ee_position_base_m)
     c.diagnostics.accept(hc.time.monotonic_ns(), False)
@@ -43,13 +47,13 @@ def test_reach_expiry_invalid_and_clipping():
     adapter, controller, associated = reach_submission_fixture()
     controller._summary = Mock()
     diag = controller.diagnostics = EpisodeDiagnostics()
-    diag.begin("unit", 1, "action-task", hc.REACH_TASK, 5, None)
+    diag.begin("unit", 1, "action-task", REACH_TASK, 5, None)
     controller.status = "armed"
     now = hc.time.monotonic_ns()
-    controller.arm_until_ns = now + hc.ARM_WINDOW_NS
+    controller.arm_until_ns = now + ARM_WINDOW_NS
 
     def send(action, stamp):
-        req = hc.ActionPreview(controller.session_id, 2, "f"*32, action, True, True, hc.REACH_TASK)
+        req = hc.ActionPreview(controller.session_id, 2, "f"*32, action, True, True, REACH_TASK)
         return hc.submit_xyz_action(controller, adapter, req, [(2, stamp, associated)], 1, lambda: False)
 
     send((0, 0, 0, 0), now - hc.XYZ_HEARTBEAT_TIMEOUT_NS)
@@ -107,13 +111,13 @@ def test_reach_only_config_needs_no_single_move_budget(tmp_path):
     limits = load(tmp_path, config, reach_only=True, require_approved_dynamics=True)
     assert limits.translation_budget_m is None
     m = (.25, .125, .5)
-    hc.check_reach_target(m, m, (.35, .125, .5), limits)
+    check_reach_target(m, m, (.35, .125, .5), limits)
     with pytest.raises(ValueError, match="tracking_error_limit"):
-        hc.check_reach_target(m, (.275, .125, .5), (.35, .125, .5), limits)
+        check_reach_target(m, (.275, .125, .5), (.35, .125, .5), limits)
     with pytest.raises(ValueError, match="position_limits"):
         load(tmp_path, config)
     with pytest.raises(ValueError, match="required for bounded motion"):
-        hc.check_translation(m, m, (.251, .125, .5), limits)
+        check_translation(m, m, (.251, .125, .5), limits)
 
 
 def test_warning_transitions_and_fixed_target_window():
@@ -195,17 +199,17 @@ def test_lab_reach_speed_warning_recovery_and_stop():
     c.status = "moving"
     c.deadline_ns = hc.time.monotonic_ns() + 10**9
     c.raw = Mock(joint_contact=(0,)*7, joint_collision=(0,)*7, cartesian_contact=(0,)*6, cartesian_collision=(0,)*6)
-    c.raw.O_T_EE_c = [1,0,0,0, 0,1,0,0, 0,0,1,0, *hc.HOME,1]
+    c.raw.O_T_EE_c = [1,0,0,0, 0,1,0,0, 0,0,1,0, *HOME,1]
     c.stop = Mock()
     def observe(x, y=0):
         c.sample = SimpleNamespace(estimated_cartesian_velocity_base=SimpleNamespace(linear_m_s=(x,y,0.)),
-                                   robot_mode="Move", current_errors=(), ee_position_base_m=hc.HOME,
+                                   robot_mode="Move", current_errors=(), ee_position_base_m=HOME,
                                    ee_quaternion_base_xyzw=(0,0,0,1),
                                    host_observed_monotonic_ns=hc.time.monotonic_ns())
         c.diagnostics.observe_command(None, None, c.sample, limits.measured_ee_speed_warning_m_s)
     for x,y in ((.040,0), (.029,.029), (.041,0), (.0603598,0), (.080,0), (.040,0)):
         observe(x,y)
-        hc.check_motion_safety(c.sample, c.raw, limits, active=True)
+        check_motion_safety(c.sample, c.raw, limits, active=True)
     events = [call.args[0] for call in c.diagnostics.events.send.call_args_list
               if call.args[0].get("warning_code") == "measured_ee_speed_m_s"]
     assert [(e["severity"], e["event"]) for e in events] == [("WARNING","onset"), ("INFO","recovered")]

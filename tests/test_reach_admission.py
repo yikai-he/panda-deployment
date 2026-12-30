@@ -10,6 +10,8 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from panda_deployment.controller import validate_lab_start
+from panda_deployment.gripper import ROBOTIQ_MAX_AGE_NS
 from panda_deployment import franky_motion as fm
 from panda_deployment.lab_tasks import TASKS
 from panda_deployment.control_protocol import ActionPreview, LAB_REACH_TASK, REACH_TASK, decode, encode
@@ -113,10 +115,10 @@ def test_separate_velocity_supervision(tmp_path):
 
 def test_start_requires_reviewed_task_workspace_and_rest(rig):
     with pytest.raises(ValueError, match="outside task"):
-        hc.validate_lab_start(rig.limits)
+        validate_lab_start(rig.limits)
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1))
     with pytest.raises(ValueError, match="measured_ee_speed"):
-        hc.validate_lab_start(limits)
+        validate_lab_start(limits)
     limits = replace(limits, measured_ee_speed_limit_m_s=.01)
     robot = SimpleNamespace(state=frame(0, angle=0), poll_motion=Mock(return_value=True))
     ctrl = hc.Controller(rig.sdk, robot, limits, Mock(), mode=hc.ExecutionMode.TASK)
@@ -227,9 +229,9 @@ def test_lab_start_pose_tolerance(rig, task, measured, commanded, rotation, cmd_
 
 def test_admission_checks_start_not_reset_corridor(rig):
     limits = replace(rig.limits, workspace_min=(.43,-.04,.145), measured_ee_speed_limit_m_s=.01)
-    hc.validate_lab_start(limits)
+    validate_lab_start(limits)
     with pytest.raises(ValueError, match="tracking"):
-        hc.validate_lab_start(replace(limits, tracking_error_limit_m=.0005))
+        validate_lab_start(replace(limits, tracking_error_limit_m=.0005))
 
 
 @pytest.mark.parametrize("dx,angle,change,reason", [
@@ -255,7 +257,7 @@ def test_closed_feedback_requires_fresh_no_contact_endpoint(change):
     regs = dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=252)
     sample = dict(host_observed_monotonic_ns=now, registers=regs)
     assert hc.lab_closed(sample, now)
-    assert not hc.lab_closed(sample, now + hc.ROBOTIQ_MAX_AGE_NS + 1)
+    assert not hc.lab_closed(sample, now + ROBOTIQ_MAX_AGE_NS + 1)
     regs.update(change)
     assert not hc.lab_closed(sample, now)
 

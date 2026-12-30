@@ -7,13 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from panda_deployment.control_protocol import RobotMeasurement
 from scripts import panda_hardware_controller as hardware
 
 
 def reach_submission_fixture(*, pitch=0.0):
     config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_reach_cube_ros_smoke.yaml"
     adapter = hardware.load_preview_adapter(config)
-    associated = hardware.RobotMeasurement(time.time_ns(), (0.42378154, -0.03720713, 0.20778079), (0, 0, 0, 1),
+    associated = RobotMeasurement(time.time_ns(), (0.42378154, -0.03720713, 0.20778079), (0, 0, 0, 1),
                                            (0,) * 7, (0,) * 7, (0,) * 6, 0.04)
     current = replace(associated, timestamp_ns=associated.timestamp_ns + 80_000_000,
                       ee_position_base_m=(0.42438154, -0.03720713, 0.20838079),

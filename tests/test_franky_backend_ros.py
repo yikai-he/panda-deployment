@@ -19,7 +19,7 @@ from helpers.limits import equal_positions
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASK, ActionPreview,
-    RobotCommand, RobotState, decode, encode,
+    COMMAND_TTL_NS, RobotCommand, RobotState, decode, encode,
 )
 from panda_deployment.franky_motion import Limits
 from panda_deployment import franky_readonly
@@ -387,7 +387,7 @@ def test_reach_first_target_checks_workspace_without_distance_budget(
     controller.read()
     controller.read()
     command = RobotCommand(controller.session_id, 1, controller.measurement.timestamp_ns,
-                           hardware.COMMAND_TTL_NS, (target_x, 0.125, 0.5), (0, 0, 0, 1))
+                           COMMAND_TTL_NS, (target_x, 0.125, 0.5), (0, 0, 0, 1))
     result = controller.submit(encode(command), lambda: False, policy_task=hardware.LAB_REACH_TASK)
     assert result.reason == reason
     assert result.accepted == (reason is None)
@@ -816,3 +816,13 @@ def test_opti_endpoint_state_only_width(opti_endpoint, setup):
                                       and state.valid and state.measurement.gripper_width_m == width))
         assert latest.controller_status == "disarmed"
     assert not robot.moves
+
+
+def test_preview_startup_failure_releases_state_publisher():
+    ros, robot, state_pub = FakeRos(), FakeRobot(), Mock()
+    ros.Publisher = Mock(side_effect=[state_pub, RuntimeError("preview unavailable")])
+    with pytest.raises(RuntimeError, match="preview unavailable"):
+        run_controller(ros, str, Mock(), robot, Limits.lab_task("reach"), preview_adapter=Mock())
+    assert [call.args[0] for call in ros.Publisher.call_args_list] == [STATE, ACTION_PREVIEW_RESULT_TOPIC]
+    state_pub.unregister.assert_called_once_with()
+    assert not robot.moves and not robot.stops

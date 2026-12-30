@@ -12,6 +12,11 @@ fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     echo "Old MA absolute Cartesian Home (offline by default): panda_reset --cartesian-home --help"
     echo "Button zero yaw preview: ./scripts/panda_wrist_zero --check-sdk"
-    echo "Legacy interactive Cartesian reset:"
+    echo "Offline route checks: panda_reset --dry-run --help"
+    exit 0
 fi
-exec /usr/bin/python3 -B "$here/panda_hardware_controller.py" reset --interactive "$@"
+if [[ ${1:-} == --dry-run ]]; then
+    exec /usr/bin/python3 -B "$here/panda_hardware_controller.py" reset "$@"
+fi
+echo "Interactive episode reset retired. No motion requested." >&2
+exit 2

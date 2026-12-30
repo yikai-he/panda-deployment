@@ -18,7 +18,7 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
     HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, RegistrationHold, ActionPreview, MotionResult, decode, encode,
 )
-from panda_deployment.lab_tasks import LAB_POLICY_IDS, STREAM_POLICIES
+from panda_deployment.lab_tasks import HARDWARE_POLICIES, STREAM_POLICIES
 from panda_deployment.task_progress import episode_outcome
 from panda_deployment.robot_state import TOPIC, TOPIC_TYPES, LatestStateWriter, read_snapshot
 
@@ -163,24 +163,6 @@ def connection_issue(endpoints):
     return None
 
 
-def wait_for_xyz_result(ros, publisher, subscriber, results, request, wire):
-    deadline = time.monotonic() + 65
-    next_heartbeat = 0.0
-    while time.monotonic() < deadline and not ros.is_shutdown():
-        for result in session_results(results, request.session_id):
-            if result.command_sequence == request.state_sequence:
-                return asdict(result)
-        issue = connection_issue((publisher, subscriber))
-        if issue:
-            raise RuntimeError(f"{issue} while waiting for XYZ motion result")
-        now = time.monotonic()
-        if now >= next_heartbeat:
-            publisher.publish(wire)  # The accepted request is now a keepalive, never another submission.
-            next_heartbeat = now + 0.1
-        time.sleep(0.01)
-    raise RuntimeError("no XYZ motion result received")
-
-
 def wait_for_action_receipt(ros, replies, request):
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline and not ros.is_shutdown():
@@ -205,8 +187,8 @@ def wait_for_action_receipt(ros, replies, request):
 def fresh_task_decision(policy, now):
     if not policy or policy.get("finish") is not None or policy.get("observation_valid") is not True:
         return False
-    if policy.get("task") not in LAB_POLICY_IDS.values():
-        return valid_policy(policy, max_age_ns=PERIOD_NS * 5)
+    if policy.get("task") not in HARDWARE_POLICIES:
+        return False
     sample, ready = policy.get("sample_ns"), policy.get("action_ready_monotonic_ns")
     return (policy.get("execution_mode") == "inference_only" and policy.get("source") in ("native_sac", "bc")
             and type(sample) is int and type(ready) is int and sample <= ready <= now
@@ -272,7 +254,7 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                         and session == current["session_id"] == policy.get("controller")
                         and initial["session_id"] == snap["session_id"] == policy.get("reader")
                         and current.get("task_start_sequence") == policy.get("start") == snapshot.get("task_start_sequence")
-                        and current["sequence"] > last_sequence and policy.get("task") in LAB_POLICY_IDS.values()):
+                        and current["sequence"] > last_sequence and policy.get("task") in HARDWARE_POLICIES):
                     hold = RegistrationHold(session, current["sequence"], policy["start"], policy["task"])
                     pub.publish(encode(hold))
                     next_read_ns = time.monotonic_ns() + PERIOD_NS
@@ -297,7 +279,7 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
                                                 stop_step=policy.get("stop_step"),
                                                 pad_calibration_id=policy.get("pad_calibration_id"),
                                                 tcp_offset_ee_m=policy.get("tcp_offset_ee_m") if policy.get("task") in STREAM_POLICIES else None,
-                                                policy_task=None if policy.get("task") == PUSH_TASK else policy.get("task"))
+                                                policy_task=policy["task"])
                         sent[sequence] = request.request_id
                         pub.publish(encode(request))
                         published = time.monotonic_ns()
@@ -319,8 +301,10 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
 
 def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False, record=None,
                         wait_task=None):
-    if execute_xyz and live_log is None:
-        raise ValueError("XYZ execution requires a fresh live Policy action")
+    if execute_xyz != task:
+        raise ValueError("Only Lab task execution is supported")
+    if task and live_log is None:
+        raise ValueError("Lab task execution requires a fresh live Policy action")
     replies, results = deque(maxlen=8), deque(maxlen=8)
     sub = ros.Subscriber(ACTION_PREVIEW_RESULT_TOPIC, string_type, lambda msg: replies.append(msg.data), queue_size=1)
     pub = result_sub = None
@@ -341,12 +325,11 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
             time.sleep(0.01)
         status = "armed" if execute_xyz else "disarmed"
         if execute_xyz:
-            if task and wait_task is not None:
+            if wait_task is not None:
                 ready, rows = wait_task(endpoints)
             else:
-                if task:
-                    rows = live_policy_rows(live_log, latest=True)
-                    next(rows)  # Seek to EOF before authorization, including a possible first-frame success.
+                rows = live_policy_rows(live_log, latest=True)
+                next(rows)  # Seek to EOF before authorization, including a possible first-frame success.
                 print("Waiting for one local Policy authorization on the control computer", file=sys.stderr, flush=True)
                 deadline = time.monotonic() + 10
                 while True:
@@ -356,9 +339,8 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
                     if time.monotonic() >= deadline or ros.is_shutdown():
                         raise RuntimeError("no fresh armed state received within 10 s")
                     time.sleep(0.01)
-            if task:
-                return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready, rows=rows, record=record)
-        policy = wait_for_policy_action(live_log, ros, require_armed=execute_xyz) if live_log is not None else None
+            return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready, rows=rows, record=record)
+        policy = wait_for_policy_action(live_log, ros, require_armed=False) if live_log is not None else None
         snapshot = fresh_controller_snapshot(directory, status)
         if snapshot is None:
             raise RuntimeError(f"a fresh, {status} hardware state from the existing ROS Reader is required")
@@ -373,7 +355,7 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
                 raise RuntimeError("the Policy action is not associated with the current hardware Reader session")
             action = policy["action"]
         task_label = policy.get("task") if policy is not None else None
-        request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action, execute_xyz=execute_xyz,
+        request = ActionPreview(state["session_id"], sequence, uuid.uuid4().hex, action, execute_xyz=False,
                                 policy_task=None if task_label == PUSH_TASK else task_label)
         if ros.is_shutdown():
             raise RuntimeError("ROS shut down before submission")
@@ -382,10 +364,7 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
             raise RuntimeError(f"{issue} before submission")
         wire = encode(request)
         pub.publish(wire)
-        reply = wait_for_action_receipt(ros, replies, request)
-        if execute_xyz and reply["accepted"]:
-            reply["motion_result"] = wait_for_xyz_result(ros, pub, result_sub, results, request, wire)
-        return reply
+        return wait_for_action_receipt(ros, replies, request)
     finally:
         if pub is not None:
             pub.unregister()
@@ -403,7 +382,6 @@ def main(argv=None):
     mode.add_argument("--preview-action", type=float, nargs=4, metavar=("X", "Y", "Z", "GRIPPER"),
                       help="send four normalized values for a single preview")
     mode.add_argument("--preview-log", type=Path, help="preview a fresh live_results.jsonl action or async Lab-v3 frames.jsonl candidate")
-    mode.add_argument("--execute-xyz-log", type=Path, help="submit the next live Policy action after local XYZ authorization")
     mode.add_argument("--execute-task-log", type=Path, help="run the locally authorized bounded 4D task")
     args = parser.parse_args(argv)
     try:
@@ -412,17 +390,17 @@ def main(argv=None):
             stamp = state["received_monotonic_ns"]
             state["state_age_ms"] = None if stamp is None else (time.monotonic_ns() - stamp) / 1e6
             print(json.dumps(state, indent=2))
-        elif any(value is not None for value in (args.preview_action, args.preview_log, args.execute_xyz_log, args.execute_task_log)):
+        elif any(value is not None for value in (args.preview_action, args.preview_log, args.execute_task_log)):
             import rospy
             from std_msgs.msg import String
 
             rospy.init_node("panda_action_preview", argv=[sys.argv[0]], anonymous=True,
                             disable_rosout=True, disable_rostime=True)
-            execute_xyz = args.execute_xyz_log is not None or args.execute_task_log is not None
+            execute_xyz = args.execute_task_log is not None
 
             def send(record=None):
                 return send_action_preview(rospy, String, args.state_dir, action=args.preview_action,
-                                           live_log=args.preview_log or args.execute_xyz_log or args.execute_task_log,
+                                           live_log=args.preview_log or args.execute_task_log,
                                            execute_xyz=execute_xyz, task=args.execute_task_log is not None, record=record)
 
             if args.execute_task_log:
@@ -432,10 +410,7 @@ def main(argv=None):
                 result = send()
             print(json.dumps(result, indent=2))
             if execute_xyz:
-                motion = result.get("motion_result", {})
-                if args.execute_task_log is not None:
-                    return int(result.get("episode_outcome") not in ("horizon", "success"))
-                return int(motion.get("status") != "completed")
+                return int(result.get("episode_outcome") not in ("horizon", "success"))
             return int(not result["preview_accepted"])
         else:
             run_reader(args.state_dir, args.topic)

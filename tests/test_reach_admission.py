@@ -218,7 +218,11 @@ def test_lab_start_pose_tolerance(rig, task, measured, commanded, rotation, cmd_
     pos = 0 if policy in DYNAMIC_POLICIES else 255
     ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
                                registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=pos, gPO=pos))
-    assert ctrl.arm(policy=policy) == (None if allowed else "lab_reach_not_at_home")
+    if task == "push_cube":
+        assert ctrl.arm(policy=policy) == "lab_task_required"
+        robot.poll_motion.assert_not_called()
+    else:
+        assert ctrl.arm(policy=policy) == (None if allowed else "lab_reach_not_at_home")
 
 
 def test_admission_checks_start_not_reset_corridor(rig):
@@ -293,3 +297,16 @@ def test_lab_stream_orientation(task, stream, degrees, allowed):
         bound = 3 if stream else 1
         with pytest.raises(ValueError, match=rf"orientation deviation from start {degrees:.6f} deg exceeds {bound} deg"):
             fm.check_motion_envelope(*args, stream=stream)
+
+
+@pytest.mark.parametrize("mode,policy", [
+    (hc.ExecutionMode.TASK, None), (hc.ExecutionMode.TASK, REACH_TASK),
+    (hc.ExecutionMode.TASK, "unknown"), (hc.ExecutionMode.TASK, hc.PUSH_TASK),
+    (hc.ExecutionMode.STATE_ONLY, LAB_REACH_TASK), (hc.ExecutionMode.PREVIEW, LAB_REACH_TASK),
+])
+def test_retired_policies_and_read_only_modes_cannot_arm(mode, policy):
+    robot = Mock()
+    ctrl = hc.Controller(Mock(), robot, fm.Limits.lab_task("reach"), Mock(), mode=mode)
+    assert ctrl.arm(policy=policy) == "lab_task_required"
+    assert ctrl.status == "disarmed"
+    assert not robot.mock_calls

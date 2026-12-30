@@ -1,12 +1,10 @@
 import ast
 import json
-import logging
 import math
 import sys
 import threading
 import time
 import uuid
-from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,13 +13,13 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from panda_deployment import controller as motion_controller, episode_reset, gripper
+from panda_deployment import controller as motion_controller, gripper
 
 from helpers.limits import equal_positions
 
 from panda_deployment.control_protocol import (
-    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASK, ActionPreview, CommandReceipt,
-    MotionResult, RobotCommand, RobotState, decode, encode,
+    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASK, ActionPreview,
+    RobotCommand, RobotState, decode, encode,
 )
 from panda_deployment.franky_motion import Limits
 from panda_deployment import franky_readonly
@@ -30,8 +28,8 @@ from scripts import panda_hardware_controller as hardware
 from scripts import ros_state_reader
 from scripts.ros_state_reader import send_action_preview
 from scripts.panda_hardware_controller import (
-    ARM, COMMAND, RECEIPT, RESULT, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, STATE, STOP, check_ros_transport, run_controller,
-    send_gripper, send_target,
+    ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, STATE, check_ros_transport, run_controller,
+    send_gripper,
 )
 
 from helpers.hardware import FakeRobot, FakeRos, reach_submission_fixture
@@ -59,113 +57,32 @@ def matching(ros, topic, predicate):
 @pytest.fixture
 def setup(tmp_path, monkeypatch, request):
     param = getattr(request, "param", None)
-    if isinstance(param, int):
-        monkeypatch.setattr(motion_controller, "ARM_WINDOW_NS", param)
     path = tmp_path / "synthetic.json"
     config = {
         "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.02),
         "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
     }
-    reach_task = param == "reach-task"
-    if reach_task:
-        config["approved_dynamics"] = {"max_speed_m_s": 0.010, "max_acceleration_m_s2": 0.025, "max_jerk_m_s3": 0.25}
-        config["workspace_max_base_m"][0] = 0.260
     path.write_text(json.dumps(config))
-    limits = Limits.load(path, require_approved_dynamics=reach_task)
+    limits = Limits.load(path)
     robot = FakeRobot()
-    reset_mode = param in ("reset", "dynamic-reset")
-    task_mode = param == "task" or reach_task or reset_mode
-    execute_xyz = param == "xyz" or task_mode
-    robot.stream = task_mode
-
-    def cartesian_motion(affine, ref, **kwargs):
-        if reset_mode and kwargs["return_when_finished"]:
-            robot.stream = robot.hold = False
-        assert ref == "absolute"
-        if not robot.stream:
-            assert kwargs["return_when_finished"]
-        robot.finish_flags.append(kwargs["return_when_finished"])
-        assert kwargs["relative_dynamics_factor"] == limits.dynamics_factors
-        return affine[0]
-
-    sdk = SimpleNamespace(
-        Affine=lambda translation, quaternion: (translation, quaternion),
-        ReferenceType=SimpleNamespace(Absolute="absolute"), RelativeDynamicsFactor=lambda *args: args,
-        CartesianMotion=cartesian_motion, CartesianPoseStopMotion=lambda: "controlled_stop",
-    )
+    sdk = Mock()
     ros = FakeRos()
     errors = []
     preview_adapter = None
-    reset_options = {}
-    if reset_mode:
-        ros.reset_config = tmp_path / "reset.json"
-        data = {
-            "entry_ee_position_base_m": [0.25, 0.125, 0.5], "entry_tolerance_m": 0.0005,
-            "return_waypoints_base_m": [[0.2512, 0.125, 0.5]],
-            "initial_ee_position_base_m": [0.2524, 0.125, 0.5],
-            "ee_quaternion_base_xyzw": [0, 0, 0, 1],
-            "gripper": {"position": 10, "speed": 20, "force": 5},
-        }
-        if param == "dynamic-reset":
-            validator, ros.validator_mode = request.getfixturevalue("reset_validator")
-            for key in ("entry_ee_position_base_m", "entry_tolerance_m", "return_waypoints_base_m"):
-                del data[key]
-            data.update(mode="dynamic", validator_executable=validator.name,
-                        start_region_base_m={"min": [0.24, 0.12, 0.49], "max": [0.27, 0.13, 0.5]},
-                        clearance_region_base_m={"min": [0.23, 0.11, 0.49], "max": [0.28, 0.14, 0.51]},
-                        clearance_z_base_m=0.5)
-        ros.reset_config.write_text(json.dumps(data))
-        reset_options["reset_plan"] = episode_reset.ResetPlan.load(ros.reset_config, limits)
     if param == "hammer-preview":
         from panda_deployment.action_adapter import ActionAdapter
         preview_adapter = ActionAdapter.lab_task("hammer", pad_offsets_by_width_m=[[0,0,0,-.08], [.08,0,0,-.06]])
-    if param in ("preview", "reach-preview") or execute_xyz:
-        config_name = ("policy_reach_cube_ros_smoke.yaml" if param == "reach-preview" or reach_task
+    if param in ("preview", "reach-preview"):
+        config_name = ("policy_reach_cube_ros_smoke.yaml" if param == "reach-preview"
                        else "policy_push_cube_ros_smoke.yaml")
         config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
-        if execute_xyz:
-            monkeypatch.setattr(hardware.ipc, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
-            local_requests = deque()
-            local_replies = deque()
-            channel = Mock()
-            client = Mock()
-
-            def receive(_):
-                try:
-                    return local_requests.popleft()
-                except IndexError:
-                    raise BlockingIOError from None
-
-            def send(data, address):
-                channel.bind.assert_called_once_with(address)
-                local_requests.append((data, None))
-
-            channel.recvfrom.side_effect = receive
-            channel.sendto.side_effect = lambda data, address: local_replies.append((address, data))
-            client.sendto.side_effect = send
-            client.send.side_effect = lambda data: local_requests.append((data, client.bind.call_args.args[0]))
-
-            def reply(_):
-                address, data = wait(lambda: local_replies.popleft() if local_replies else None)
-                assert address == client.bind.call_args.args[0]
-                return data
-
-            client.recv.side_effect = reply
-            connection = Mock()
-            connection.__enter__ = Mock(return_value=client)
-            connection.__exit__ = Mock(return_value=False)
-            monkeypatch.setattr(hardware.ipc, "socket", SimpleNamespace(
-                AF_UNIX=object(), SOCK_DGRAM=object(), socket=Mock(side_effect=[channel] + [connection] * 6),
-            ))
 
     def serve():
         try:
-            run_controller(ros, str, object, lambda ok, message: SimpleNamespace(success=ok, message=message),
-                           sdk, robot, limits, state_only=param in ("state-only", "robotiq", "preview", "reach-preview", "hammer-preview") or execute_xyz,
-                           robotiq_message_type=SimpleNamespace if param in ("robotiq", "hammer-preview") or task_mode else None,
-                           preview_adapter=preview_adapter, execute_xyz=execute_xyz,
-                           robotiq_output_type=SimpleNamespace if task_mode else None, **reset_options)
+            run_controller(ros, str, sdk, robot, limits,
+                           robotiq_message_type=SimpleNamespace if param in ("robotiq", "hammer-preview") else None,
+                           preview_adapter=preview_adapter)
         except Exception as exc:
             errors.append(exc)
     thread = threading.Thread(target=serve, daemon=True)
@@ -187,81 +104,6 @@ def setup(tmp_path, monkeypatch, request):
         thread.join(timeout=2)
         assert not thread.is_alive()
         assert not errors
-
-
-def arm(ros):
-    assert ros.services[ARM](None).success
-    def armed_state():
-        state = matching(ros, STATE, lambda state: True)
-        return state if state is not None and state.controller_status == "armed" else None
-    return wait(armed_state)
-
-
-def receipt(ros, command, status=None):
-    value = wait(lambda: matching(ros, RECEIPT, lambda receipt: receipt.command_sequence == command.sequence
-                                  and (status is None or receipt.accepted is status)))
-    assert isinstance(value, CommandReceipt)
-    assert value.motion_completion == "not_reported"
-    return value
-
-
-def result(ros, command):
-    value = wait(lambda: matching(ros, RESULT, lambda result: result.command_sequence == command.sequence))
-    assert isinstance(value, MotionResult)
-    assert value.session_id == command.session_id
-    return value
-
-
-def publish(ros, command):
-    ros.subscribers[COMMAND](SimpleNamespace(data=encode(command)))
-
-
-def test_fake_ros_persistent_connection_and_separate_completion(setup):
-    ros, robot, initial = setup
-    pre_arm = time.time_ns()
-    disarmed = RobotCommand(initial.session_id, pre_arm, pre_arm, 1_000_000_000, (0.251, 0.125, 0.5), (0, 0, 0, 1))
-    publish(ros, disarmed)
-    assert receipt(ros, disarmed).reason == "controller_disarmed"
-    for target in ((0.251, 0.125, 0.5), (0.25, 0.125, 0.5)):
-        arm(ros)
-        if not robot.moves:
-            stale = RobotCommand(initial.session_id, pre_arm + 1, pre_arm, 1_000_000_000,
-                                 (0.251, 0.125, 0.5), (0, 0, 0, 1))
-            publish(ros, stale)
-            assert receipt(ros, stale).reason == "command_predates_arm"
-        robot.hold = True
-        command = send_target(ros, str, target)
-        assert receipt(ros, command, status=True).controller_status == "moving"
-        assert not any(topic == RESULT and decode(text).command_sequence == command.sequence
-                       for topic, text in ros.messages)
-        publish(ros, command)
-        assert receipt(ros, command, status=False).reason == "controller_moving"
-        robot.hold = False
-        completion = result(ros, command)
-        assert completion.status == "completed" and completion.final_error_m == pytest.approx(0)
-        wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
-                              and state.measurement is not None and state.measurement.ee_position_base_m == target))
-    assert len(robot.moves) == 2 and robot.stops == 0
-
-
-@pytest.mark.parametrize("event", ["stop", "contact", "shutdown"])
-def test_fake_ros_stop_fault_and_shutdown_cancel_one_motion(setup, event):
-    ros, robot, _ = setup
-    robot.hold = True
-    arm(ros)
-    command = send_target(ros, str, (0.251, 0.125, 0.5))
-    assert receipt(ros, command, status=True).accepted
-    if event == "stop":
-        assert ros.services[STOP](None).success
-    elif event == "shutdown":
-        ros.shutdown()
-    else:
-        robot.contact = True
-    final = result(ros, command)
-    assert final.status == ("failed" if event == "contact" else "stopped")
-    assert len(robot.moves) == robot.stops == 1
-    if event != "shutdown":
-        assert not ros.services[ARM](None).success
 
 
 def test_loopback_only_hardware_transport():
@@ -338,7 +180,7 @@ def test_two_host_action_preview_uses_reader_state_and_cumulative_tcp(setup, tmp
         finally:
             sub.unregister()
     assert not robot.moves and robot.stops == 0
-    assert not {COMMAND, ARM, STOP, ROBOTIQ_OUTPUT}.intersection(ros.publishers + ros.subscriptions)
+    assert not {"/panda_hardware/command", ROBOTIQ_OUTPUT}.intersection(ros.publishers + ros.subscriptions)
 
 
 @pytest.mark.parametrize("setup", ["preview"], indirect=True)
@@ -372,10 +214,6 @@ def test_action_preview_rejects_wrong_session_old_state_invalid_action_and_step_
     assert "step limit" in preview["rejection_reason"]
     assert preview["candidate_ee_target_base_m"] == pytest.approx([0.25, 0.1025, 0.5])
     assert not robot.moves and robot.stops == 0
-
-
-def xyz_access(flag):
-    assert hardware.main(["xyz-access", flag]) == 0
 
 
 def publish_action_request(ros, request):
@@ -502,81 +340,6 @@ def test_reach_zero_xyz_targets_measured_tcp_even_with_pending_motion(pending):
     assert candidate.candidate_robotiq_rpr == 255
 
 
-@pytest.mark.parametrize("setup", ["xyz"], indirect=True)
-def test_xyz_uses_local_authorization_new_action_and_separate_executed_targets(setup):
-    ros, robot, initial = setup
-    ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
-    preview = ActionPreview(initial.session_id, initial.sequence, uuid.uuid4().hex, [0, 1, 0, 1])
-    assert publish_action_request(ros, preview)["preview_accepted"]
-    unarmed = replace(preview, request_id=uuid.uuid4().hex, execute_xyz=True)
-    assert publish_action_request(ros, unarmed)["rejection_reason"] == "local_xyz_authorization_required"
-    assert not robot.moves and not ros.services
-    assert not {COMMAND, ARM, STOP, ROBOTIQ_OUTPUT}.intersection(ros.publishers + ros.subscriptions)
-
-    def authorize_from(x):
-        robot.x = x
-        before = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "disarmed"
-                                       and state.measurement.ee_position_base_m[0] == x
-                                       and state.measurement.cartesian_velocity_base == (0,) * 6))
-        xyz_access("--authorize-xyz")
-        return wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed" and state.valid
-                                     and state.sequence > before.sequence))
-
-    fresh = authorize_from(0.251)
-    old = replace(unarmed, request_id=uuid.uuid4().hex)
-    assert publish_action_request(ros, old)["rejection_reason"] == "xyz_action_must_follow_local_authorization"
-    valid = ActionPreview(fresh.session_id, fresh.sequence, uuid.uuid4().hex, [0, 0.4, 0, 1], execute_xyz=True)
-    receipt = publish_action_request(ros, valid)
-    assert receipt["xyz_receipt"] and receipt["accepted"] and receipt["gripper_execution_disabled"], receipt
-    assert receipt["target_ee_position_base_m"] == pytest.approx((0.253, 0.125, 0.5))
-    wait(lambda: matching(ros, RESULT, lambda result: result.status == "completed" and
-                          result.command_sequence == valid.state_sequence))
-    disarmed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
-                    and state.sequence > valid.state_sequence))
-    not_authorized = replace(valid, state_sequence=disarmed.sequence, request_id=uuid.uuid4().hex)
-    assert publish_action_request(ros, not_authorized)["rejection_reason"] == "local_xyz_authorization_required"
-
-    fresh = authorize_from(0.2534)
-    next_action = replace(valid, state_sequence=fresh.sequence, request_id=uuid.uuid4().hex)
-    receipt = publish_action_request(ros, next_action)
-    assert receipt["accepted"], receipt
-    assert receipt["target_ee_position_base_m"] == pytest.approx((0.255, 0.125, 0.5))
-    wait(lambda: matching(ros, RESULT, lambda result: result.status == "completed" and
-                          result.command_sequence == next_action.state_sequence))
-    assert len(robot.moves) == 2 and not robot.stops
-
-
-@pytest.mark.parametrize("setup", ["xyz"], indirect=True)
-@pytest.mark.parametrize("end", ["local_stop", "disconnect", "silence"])
-def test_xyz_stale_state_refused_and_motion_stops_on_cancel_or_sender_loss(setup, monkeypatch, end):
-    ros, robot, _ = setup
-    pub = ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
-    xyz_access("--authorize-xyz")
-    fresh = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "armed"))
-    request = ActionPreview(fresh.session_id, fresh.sequence, uuid.uuid4().hex, [0, 0.4, 0, 1], execute_xyz=True)
-    monkeypatch.setattr(motion_controller, "ACTION_PREVIEW_TTL_NS", 0)
-    assert publish_action_request(ros, request)["rejection_reason"] == "expired_or_unknown_xyz_state"
-    assert not robot.moves
-    monkeypatch.setattr(motion_controller, "ACTION_PREVIEW_TTL_NS", ACTION_PREVIEW_TTL_NS)
-    robot.hold = True
-    request = replace(request, request_id=uuid.uuid4().hex)
-    assert publish_action_request(ros, request)["accepted"]
-    if end == "local_stop":
-        xyz_access("--stop")
-    elif end == "disconnect":
-        ros.publishers.remove(ACTION_PREVIEW_TOPIC)
-    else:
-        monkeypatch.setattr(hardware, "XYZ_HEARTBEAT_TIMEOUT_NS", 100_000_000)
-        for _ in range(5):
-            pub.publish(encode(request))
-            time.sleep(0.03)
-        assert robot.stops == 0 and len(robot.moves) == 1
-    result = wait(lambda: matching(ros, RESULT, lambda result: result.command_sequence == fresh.sequence))
-    assert result.status == ("stopped" if end == "local_stop" else "failed")
-    assert result.reason == ("stop_requested" if end == "local_stop" else "xyz_action_sender_disconnected")
-    assert robot.stops == 1 and len(robot.moves) == 1
-
-
 @pytest.mark.parametrize(("sdk_error", "reason", "status"), [
     (None, "backend_motion_active", "disarmed"),
     (RuntimeError("Franky failed"), "backend_motion_check_failed", "fault"),
@@ -589,7 +352,8 @@ def test_task_idle_sample_does_not_override_native_motion_status(sdk_error, reas
     controller.read()
     controller.read()
     assert controller.measurement.robot_mode == "Idle"
-    assert controller.arm() == reason
+    controller._admission_issue = Mock(return_value=None)  # Isolate the native motion status gate.
+    assert controller.arm(policy=hardware.LAB_REACH_TASK) == reason
     assert controller.status == status
     robot.poll_motion.assert_called_once_with()
     assert not robot.moves and not robot.controlled_stops
@@ -617,13 +381,14 @@ def test_reach_first_target_checks_workspace_without_distance_budget(
     controller = hardware.Controller(sdk, robot, limits, Mock(), stop_gripper=lambda: (None, None))
     controller.read()
     controller.read()
-    assert controller.arm() is None
+    controller._admission_issue = Mock(return_value=None)  # Exercise workspace checks after Home admission.
+    assert controller.arm(policy=hardware.LAB_REACH_TASK) is None
     robot.x, robot.commanded_offset = measured_x, command_offset
     controller.read()
     controller.read()
     command = RobotCommand(controller.session_id, 1, controller.measurement.timestamp_ns,
                            hardware.COMMAND_TTL_NS, (target_x, 0.125, 0.5), (0, 0, 0, 1))
-    result = controller.submit(encode(command), lambda: False, policy_task=REACH_TASK)
+    result = controller.submit(encode(command), lambda: False, policy_task=hardware.LAB_REACH_TASK)
     assert result.reason == reason
     assert result.accepted == (reason is None)
     if result.accepted:
@@ -632,211 +397,6 @@ def test_reach_first_target_checks_workspace_without_distance_budget(
         assert sdk.CartesianMotion.call_args.kwargs["return_when_finished"] is False
     else:
         assert not robot.moves
-
-
-@pytest.mark.parametrize(("setup", "end"), [
-    ("task", "budget"), ("task", "local_stop"), ("task", "stale_actions"), ("task", "gripper_fault"),
-    ("task", "unconfirmed_stop"), ("task", "sdk_refusal"),
-    ("reach-task", "reach_local_stop"), ("reach-task", "reach_stale"),
-    ("reach-task", "reach_contact"), ("reach-task", "reach_speed"), ("reach-task", "reach_tracking_gap"),
-    ("reach-task", "reach_projected_segment"),
-    ("reach-task", "reach_far_target"), ("reach-task", "target_outside_workspace"),
-    ("reach-task", "final_hold"), ("reach-task", "final_reflex"),
-], indirect=["setup"])
-def test_task_updates_moving_arm_and_gripper_then_stops(setup, end, monkeypatch, caplog):
-    ros, robot, initial = setup
-    ros.get_name = lambda: "/synthetic_controller"
-    ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
-    ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
-    ros.Publisher(ROBOTIQ_INPUT, SimpleNamespace, queue_size=1)
-    feedback = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=30, gPO=30, gCU=0)
-    stop_feedback = threading.Event()
-    commands = []
-
-    def grip(msg):
-        command = msg.data
-        commands.append((time.monotonic_ns(), command))
-        feedback.update(gGTO=command.rGTO, gPR=command.rPR, gOBJ=0)
-
-    def publish_feedback():
-        while not stop_feedback.wait(0.01):
-            ros.subscribers[ROBOTIQ_INPUT](SimpleNamespace(**feedback))
-
-    sub = ros.Subscriber(ROBOTIQ_OUTPUT, SimpleNamespace, grip, queue_size=1)
-    driver = threading.Thread(target=publish_feedback)
-    driver.start()
-    try:
-        wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
-        assert not robot.moves and not commands
-        robot.hold = True  # Never reach the arm target before the next update.
-        robot.joint_speed = 0.006
-        robot.command_velocity = 1e-5
-        if end == "unconfirmed_stop":
-            monkeypatch.setattr(motion_controller, "STOP_WAIT_S", 0.4)
-            allow_idle = threading.Event()
-            read_state = FakeRobot.state.fget
-
-            def read_without_post_finish_idle(self):
-                sample = read_state(self)
-                if self.finish_flags and self.finish_flags[-1] and self.target is None and not allow_idle.is_set():
-                    sample.robot_mode.name = "Move"
-                return sample
-
-            monkeypatch.setattr(FakeRobot, "state", property(read_without_post_finish_idle))
-        if end == "sdk_refusal":
-            robot.move_error = RuntimeError("SDK refused the initial velocity")
-        if end == "final_reflex":
-            robot.finish_error = RuntimeError("libfranka: synthetic acceleration discontinuity")
-        if end == "final_hold":
-            robot.finishing_step = 0.00022
-            robot.settle_speed = 0.00588999
-        steps = "2" if end in ("budget", "unconfirmed_stop", "final_hold", "final_reflex") else "3"
-        assert hardware.main(["xyz-access", "--authorize-task", steps, "20", "5"]) == 0
-        armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"
-                                      and state.measurement.joint_velocities_rad_s[2] == 0.006))
-        reach = end.startswith("reach_") or end in ("reach_far_target", "target_outside_workspace",
-                                                     "final_hold", "final_reflex")
-        first = ActionPreview(armed.session_id, armed.sequence, uuid.uuid4().hex, [0, 0.08 if reach else 1, 0, 0],
-                              execute_xyz=True, task=True, policy_task=REACH_TASK if reach else None)
-        first_receipt = publish_action_request(ros, first)
-        if end == "sdk_refusal":
-            assert not first_receipt["accepted"] and first_receipt["rejection_reason"] == "backend_apply_failed"
-            assert not commands and robot.stops == 1 and not robot.controlled_stops
-            fault = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
-            assert fault.fault_reason == "backend_apply_failed"
-            return
-        assert first_receipt["accepted"] and first_receipt["target_rate_limited"] == (not reach)
-        assert first_receipt["motion_completion"] == "not_reported"
-        increment = 0.005 / (math.sqrt(3) * 8)
-        if reach:
-            increment = 0.008
-            measured = np.asarray(first_receipt["submission_tcp_world_m"])
-            assert first_receipt["target_tcp_world_m"] == pytest.approx(measured + [0, increment, 0])
-        else:
-            assert first_receipt["requested_xyz_m"] == pytest.approx((0, 0.005, 0))
-            assert first_receipt["target_limit_reasons"] == ["target_increment_budget"]
-        assert first_receipt["submitted_target_delta_base_m"] == pytest.approx((increment, 0, 0))
-        assert first_receipt["target_ee_position_base_m"][0] == pytest.approx(0.25 + increment)
-        wait(lambda: commands or None)
-        if end == "reach_stale":
-            robot.commanded_offset = increment / 2  # Replace a target the planner is still pursuing.
-        elif end == "reach_projected_segment":
-            robot.commanded_offset = -0.004
-        moving = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "moving"
-                                      and state.measurement.robot_mode == "Move"))
-        next_action = {
-            "final_hold": [0, 0.08, 0, 1],
-            "reach_far_target": [0, -0.25, 0, 1],
-            "target_outside_workspace": [0, 0.15, 0, 1],
-            "reach_projected_segment": [0, 0.09, 0, 1],
-        }.get(end, [0.04, -0.05, 0, 1] if reach else [0, 1, 0, 1])
-        second = replace(first, state_sequence=moving.sequence, request_id=uuid.uuid4().hex, action=next_action)
-        receipt = publish_action_request(ros, second)
-        last_receipt_ns = time.monotonic_ns()
-        if end == "final_reflex":
-            assert receipt["accepted"] and receipt["arm_submitted"]
-            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
-            assert result.status == "failed" and result.reason == "motion_supervision_failed"
-            assert robot.finish_flags == [False, True] and not robot.controlled_stops and not robot.stops
-            assert "synthetic acceleration discontinuity" in caplog.text and "'Reflex'" in caplog.text
-            assert "cartesian_motion_generator_joint_acceleration_discontinuity" in caplog.text
-            wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
-            return
-        if end == "reach_far_target":
-            assert receipt["accepted"] and receipt["arm_submitted"]
-            assert receipt["target_ee_position_base_m"][0] == pytest.approx(.225)
-            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
-            assert result.status == "failed" and result.reason == "motion_supervision_failed"
-            assert len(robot.moves) == 2 and robot.stops == 1
-            return
-        if end in ("target_outside_workspace", "reach_projected_segment"):
-            reason = ("measured or commanded segment is outside the approved workspace"
-                      if end == "reach_projected_segment" else end)
-            assert not receipt["accepted"] and not receipt["arm_submitted"] and receipt["rejection_reason"] == reason
-            assert not receipt["target_rate_limited"]
-            assert receipt["target_ee_position_base_m"] == pytest.approx((0.25 + 0.1 * next_action[1], 0.125, 0.5))
-            if end == "reach_projected_segment":
-                assert receipt["target_ee_position_base_m"][0] < 0.260
-                assert receipt["commanded_to_target_ee_m"] + receipt["measured_to_commanded_ee_m"] < 0.020
-            result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence))
-            assert result.status == "failed" and result.reason == "task_action_rejected"
-            assert robot.stops == 1 and len(robot.moves) == 1 and robot.target is None
-            return
-        assert receipt["accepted"] and receipt["task_steps_remaining"] == int(steps) - 2
-        assert 0 < receipt["action_update_hz"] <= 8
-        if reach and end != "final_hold":
-            target = receipt["target_tcp_world_m"]
-            assert receipt["arm_submitted"] and target[1] < receipt["commanded_tcp_world_m"][1]
-            assert target == pytest.approx(np.asarray(receipt["submission_tcp_world_m"]) + [0.004, -0.005, 0])
-            assert math.dist(target, first_receipt["target_tcp_world_m"]) > 0.006
-        elif end == "final_hold":
-            assert receipt["arm_submitted"] and robot.moves[1] == robot.moves[0]
-        else:
-            assert receipt["tracking_error_m"] == pytest.approx(2 * increment)
-            assert robot.moves[1][0] == pytest.approx(0.25 + 2 * increment)
-        assert robot.online_updates == 1 and not robot.controlled_stops
-        wait(lambda: len(commands) >= 2 or None)
-        if end in ("local_stop", "reach_local_stop"):
-            xyz_access("--stop")
-            xyz_access("--stop")
-        elif end == "gripper_fault":
-            feedback["gFLT"] = 14
-        elif end == "reach_contact":
-            robot.contact = True
-        elif end == "reach_speed":
-            robot.x += 0.0008  # 16 mm/s over one 50 ms SDK tick exceeds the 10 mm/s fixture limit.
-        elif end == "reach_tracking_gap":
-            assert receipt["measured_to_target_ee_m"] < 0.020
-            robot.commanded_offset = -0.021
-        elif end in ("stale_actions", "reach_stale"):
-            # Repeated packets cannot buy more task time or integrate a target again.
-            for _ in range(6):
-                ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(second)))
-                time.sleep(0.1)
-        result = wait(lambda: matching(ros, RESULT, lambda row: row.command_sequence == second.state_sequence))
-        if end == "final_hold":
-            assert time.monotonic_ns() - last_receipt_ns >= hardware.XYZ_HEARTBEAT_TIMEOUT_NS
-        assert not matching(ros, RESULT, lambda row: row.command_sequence == first.state_sequence)
-        normal_end = end in ("budget", "final_hold")
-        assert result.reason == dict(budget="task_step_limit", local_stop="stop_requested", final_hold="task_step_limit",
-                                     reach_local_stop="stop_requested",
-                                     reach_contact="motion_supervision_failed", reach_speed="motion_supervision_failed",
-                                     reach_tracking_gap="tracking_error_limit",
-                                     stale_actions="xyz_action_sender_disconnected",
-                                     reach_stale="xyz_action_sender_disconnected",
-                                     gripper_fault="robotiq_feedback_unavailable",
-                                     unconfirmed_stop="controlled_stop_not_stationary")[end]
-        assert result.status == ("stopped" if normal_end or end in ("local_stop", "reach_local_stop") else "failed")
-        assert result.gripper_status == "stop_requested"
-        assert [(c.rPR, c.rSP, c.rFR, c.rGTO) for _, c in commands] == [
-            (128, 20, 5, 1), (255, 20, 5, 1), (255, 20, 5, 0),
-        ]
-        assert commands[1][0] - commands[0][0] >= hardware.GRIPPER_PERIOD_NS
-        if normal_end or end == "unconfirmed_stop":
-            assert robot.finish_flags == [False, True]
-            assert not robot.controlled_stops and not robot.stops
-        elif end in ("local_stop", "reach_local_stop"):
-            assert robot.controlled_stops == 1 and not robot.stops
-        else:
-            assert not robot.controlled_stops and robot.stops == 1
-        assert len(robot.moves) == 2
-        assert robot.target is None
-        if normal_end:
-            terminal = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "disarmed"
-                                             and state.sequence > moving.sequence))
-            if end == "final_hold":
-                assert terminal.measurement.joint_velocities_rad_s[2] == pytest.approx(0.00588999)
-        elif end == "unconfirmed_stop":
-            fault = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "fault"))
-            allow_idle.set()
-            assert hardware.main(["xyz-access", "--authorize-task", "2", "20", "5"]) == 0
-            follow = wait(lambda: matching(ros, STATE, lambda state: state.sequence > fault.sequence and state.valid
-                                           and state.measurement.robot_mode == "Idle"))
-            assert follow.controller_status == "fault"
-    finally:
-        stop_feedback.set()
-        driver.join(timeout=1)
-        sub.unregister()
 
 
 @pytest.fixture
@@ -863,194 +423,6 @@ def gripper_bus(monkeypatch):
     monkeypatch.setattr(gripper, "time", clock)
     monkeypatch.setattr(franky_readonly, "time", clock)
     return bus
-
-
-@pytest.mark.parametrize(("setup", "restore_outcome"), [
-    ("reset", "complete"), ("reset", "contact"), ("reset", "abort"),
-    ("dynamic-reset", "complete"), ("dynamic-reset", "contact"), ("dynamic-reset", "abort"),
-    ("dynamic-reset", "collision"), ("dynamic-reset", "deviation"),
-    ("reset", "interactive_transient"), ("reset", "interactive_timeout"),
-    ("reset", "interactive_stale"), ("reset", "interactive_sdk_error"),
-    ("dynamic-reset", "interactive_complete"), ("dynamic-reset", "interactive_drift"), ("reset", "interactive_decline"),
-], indirect=["setup"])
-def test_authorized_reset_stops_policy_returns_via_waypoint_and_restores_gripper(
-        setup, tmp_path, caplog, capsys, monkeypatch, restore_outcome):
-    ros, robot, initial = setup
-    ros.get_name = lambda: "/synthetic_controller"
-    ros.get_master = lambda: SimpleNamespace(getSystemState=lambda: (1, "", [[], [], []]))
-    ros.Publisher(ACTION_PREVIEW_TOPIC, str, queue_size=1)
-    ros.Publisher(ROBOTIQ_INPUT, SimpleNamespace, queue_size=1)
-    wrong_config = tmp_path / "different-reset.json"
-    wrong_config.write_text(ros.reset_config.read_text() + "\n")
-    assert hardware.main(["reset", "--authorize", "--config", str(wrong_config)]) == 0
-    wait(lambda: "route digest mismatch" in caplog.text or None)
-    assert not robot.moves
-
-    feedback = dict(gACT=1, gGTO=1, gSTA=3, gOBJ=3, gFLT=0, gPR=30, gPO=30, gCU=0)
-    shutdown = threading.Event()
-    commands = []
-    completes = restore_outcome in ("complete", "interactive_complete", "interactive_transient")
-    high_velocity_samples = []
-    if restore_outcome in ("interactive_transient", "interactive_timeout", "interactive_stale"):
-        landed = threading.Event()
-        finish = hardware.Controller._finish
-        read_state = FakeRobot.state.fget
-
-        def finish_waypoint(controller, status, *args, **kwargs):
-            finish(controller, status, *args, **kwargs)
-            if controller.resetting and status == "completed" and len(robot.moves) == 2:
-                if restore_outcome == "interactive_stale":
-                    robot.stale_clock = True
-                    return
-                if restore_outcome == "interactive_timeout":
-                    controller.deadline_ns = time.monotonic_ns() + 150_000_000
-                landed.set()
-
-        def read_with_joint_velocity(self):
-            sample = read_state(self)
-            if landed.is_set() and len(self.moves) == 2:
-                if len(high_velocity_samples) < 3 or restore_outcome == "interactive_timeout":
-                    sample.dq[2] = 0.00588999
-                    high_velocity_samples.append(len(self.moves))
-            return sample
-
-        monkeypatch.setattr(hardware.Controller, "_finish", finish_waypoint)
-        monkeypatch.setattr(FakeRobot, "state", property(read_with_joint_velocity))
-    elif restore_outcome == "interactive_sdk_error":
-        poll_motion = robot.poll_motion
-
-        def fail_first_reset_waypoint():
-            if len(robot.moves) == 2:
-                robot.target = None  # The failed SDK motion has already exited.
-                raise RuntimeError("synthetic reset waypoint failure")
-            return poll_motion()
-
-        monkeypatch.setattr(robot, "poll_motion", fail_first_reset_waypoint)
-
-    def grip(msg):
-        command = msg.data
-        commands.append((command.rGTO, command.rPR))
-        feedback.update(gGTO=command.rGTO, gPR=command.rPR)
-        if command.rGTO == 0:
-            feedback["gOBJ"] = 3
-        elif command.rPR == 10:
-            feedback.update(gPO=10 if completes else 30, gOBJ=3 if completes else 1)
-        else:
-            feedback["gOBJ"] = 0  # Policy leaves an in-progress gripper command.
-
-    def feedback_loop():
-        while not shutdown.wait(0.01):
-            ros.subscribers[ROBOTIQ_INPUT](SimpleNamespace(**feedback))
-
-    sub = ros.Subscriber(ROBOTIQ_OUTPUT, SimpleNamespace, grip, queue_size=1)
-    driver = threading.Thread(target=feedback_loop)
-    driver.start()
-    try:
-        wait(lambda: matching(ros, STATE, lambda state: state.valid and state.measurement.gripper_width_m is not None))
-        dynamic = hasattr(ros, "validator_mode")
-        if dynamic:
-            robot.x = 0.2502
-            robot.commanded_offset = 0.0004
-            capsys.readouterr()
-            assert hardware.main(["reset", "--dry-run", "--config", str(ros.reset_config)]) == 0
-            preview = json.loads(capsys.readouterr().out)
-            assert preview["execution_disabled"] and preview["route_validated"]
-            assert preview["start"]["measured_ee_base_m"] == pytest.approx((0.2502, 0.125, 0.5))
-            assert preview["start"]["commanded_ee_base_m"] == pytest.approx((0.2506, 0.125, 0.5))
-            assert preview["segments"][-1]["target_ee_position_base_m"] == [0.2524, 0.125, 0.5]
-            assert not robot.moves and not commands
-            robot.commanded_offset = 0.0
-            if restore_outcome == "collision":
-                ros.validator_mode.write_text("collision")
-        robot.hold = True
-        assert hardware.main(["xyz-access", "--authorize-task", "3", "20", "5"]) == 0
-        armed = wait(lambda: matching(ros, STATE, lambda state: state.controller_status == "armed"))
-        active = ActionPreview(initial.session_id, armed.sequence, uuid.uuid4().hex, [0, 1, 0, 0],
-                               execute_xyz=True, task=True)
-        assert publish_action_request(ros, active)["accepted"]
-        wait(lambda: (1, 128) in commands or None)
-        if restore_outcome.startswith("interactive_"):
-            capsys.readouterr()
-
-            def confirm(_):
-                output = capsys.readouterr().out
-                preview, end = json.JSONDecoder().raw_decode(output)
-                assert preview["execution_disabled"] and preview["route_validated"] == dynamic
-                assert preview["segments"][-1]["target_ee_position_base_m"] == [0.2524, 0.125, 0.5]
-                assert ("Fixed route" in output[end:]) is not dynamic
-                assert robot.target is None and len(robot.moves) == 1
-                assert (0, 128) in commands and (1, 10) not in commands
-                if restore_outcome == "interactive_drift":
-                    robot.joint_position = 2.0
-                return "cancel" if restore_outcome == "interactive_decline" else "reset"
-
-            monkeypatch.setattr("builtins.input", confirm)
-            fails = restore_outcome in ("interactive_timeout", "interactive_drift", "interactive_stale", "interactive_sdk_error")
-            assert hardware.main(["reset", "--interactive"]) == int(fails)
-            if restore_outcome in ("interactive_stale", "interactive_sdk_error"):
-                stale = restore_outcome == "interactive_stale"
-                reason = "no fresh robot measurement during reset" if stale else "motion_supervision_failed"
-                assert reason in capsys.readouterr().err
-                assert len(robot.moves) == 2 and (1, 10) not in commands
-                expected_status = "stopped" if stale else "fault"
-                assert matching(ros, STATE, lambda state: state.session_id != initial.session_id
-                                and state.controller_status == expected_status)
-                return
-            if restore_outcome == "interactive_drift":
-                assert "outside the validated reset route window" in capsys.readouterr().err
-                assert len(robot.moves) == 1 and (1, 10) not in commands
-                return
-            if restore_outcome == "interactive_decline":
-                assert len(robot.moves) == 1 and (1, 10) not in commands
-                assert matching(ros, STATE, lambda state: state.controller_status == "stopped")
-                return
-            if restore_outcome == "interactive_timeout":
-                assert "settling exceeded the motion deadline" in capsys.readouterr().err
-                assert len(high_velocity_samples) >= 3 and len(robot.moves) == 2
-                assert robot.target is None and (1, 10) not in commands
-                assert matching(ros, STATE, lambda state: state.session_id != initial.session_id
-                                and state.controller_status == "stopped")
-                return
-            assert json.loads(capsys.readouterr().out)["status"] == "disarmed"
-        else:
-            assert hardware.main(["reset", "--authorize", "--config", str(ros.reset_config)]) == 0
-        if restore_outcome == "collision":
-            wait(lambda: any("validator did not certify the complete route" in message for message in ros.warnings)
-                 or None)
-            assert len(robot.moves) == 1 and commands == [(1, 128), (0, 128)]
-            assert matching(ros, STATE, lambda state: state.controller_status == "stopped")
-            return
-        if restore_outcome in ("abort", "deviation"):
-            wait(lambda: len(robot.moves) == 2 or None)
-            if restore_outcome == "abort":
-                assert hardware.main(["xyz-access", "--stop"]) == 0
-            else:
-                robot.joint_position = 2.0
-            wait(lambda: robot.stops == 1 and robot.target is None or None)
-            assert len(robot.moves) == 2 and commands == [(1, 128), (0, 128)]
-            return
-        terminal_status = "disarmed" if completes else "fault"
-        terminal = wait(lambda: matching(ros, STATE, lambda state:
-                        state.session_id != initial.session_id and state.controller_status == terminal_status))
-        stopped = matching(ros, RESULT, lambda result: result.session_id == initial.session_id)
-        assert stopped.status == "stopped" and stopped.reason == "stop_requested"
-        assert robot.controlled_stops == 1
-        assert [move[0] for move in robot.moves[1:]] == pytest.approx([0.2524] if dynamic else [0.2512, 0.2524])
-        assert commands[:3] == [(1, 128), (0, 128), (1, 10)]
-        if completes:
-            if restore_outcome == "interactive_transient":
-                assert high_velocity_samples == [2, 2, 2]
-            assert terminal.measurement.ee_position_base_m == pytest.approx((0.2524, 0.125, 0.5))
-            assert terminal.measurement.gripper_width_m == pytest.approx((229 - 10) / 226 * 0.08)
-            stale = replace(active, request_id=uuid.uuid4().hex, execute_xyz=False, task=False)
-            assert publish_action_request(ros, stale)["rejection_reason"] == "controller_session_mismatch"
-        else:
-            assert terminal.fault_reason == "reset_gripper_unconfirmed"
-            assert commands[-1] == (0, 10)
-    finally:
-        shutdown.set()
-        driver.join(timeout=1)
-        sub.unregister()
 
 
 def test_manual_gripper_sends_once_and_confirms_position_from_fresh_feedback(gripper_bus):
@@ -1141,179 +513,6 @@ def test_manual_gripper_cli_dry_run_and_explicit_execute_do_not_open_franky(monk
     connect.assert_not_called()
 
 
-def test_hardware_rejects_expired_and_outside_workspace_without_submitting(setup):
-    ros, robot, initial = setup
-    arm(ros)
-    now = time.time_ns()
-    expired = RobotCommand(initial.session_id, now, now - 2_000_000_000, 1_000_000_000,
-                           (0.251, 0.125, 0.5), (0, 0, 0, 1))
-    publish(ros, expired)
-    assert receipt(ros, expired).reason == "expired_or_future_command"
-    now = time.time_ns()
-    outside = RobotCommand(initial.session_id, now, now, 1_000_000_000,
-                           (1.01, 0.125, 0.5), (0, 0, 0, 1))
-    publish(ros, outside)
-    assert receipt(ros, outside).reason == "target_outside_workspace"
-    assert receipt(ros, outside).controller_status == "disarmed"
-    assert not robot.moves
-
-
-def test_hardware_rejects_replayed_session_and_wrong_orientation(setup):
-    ros, robot, initial = setup
-    arm(ros)
-    now = time.time_ns()
-    old = RobotCommand("retired-session", now, now, 1_000_000_000,
-                       (0.251, 0.125, 0.5), (0, 0, 0, 1))
-    publish(ros, old)
-    assert receipt(ros, old).reason == "session_mismatch"
-    now = time.time_ns()
-    rotate = RobotCommand(initial.session_id, now, now, 1_000_000_000,
-                          (0.251, 0.125, 0.5), (0, 0, 1, 0))
-    publish(ros, rotate)
-    assert "must hold" in receipt(ros, rotate).reason
-    assert not robot.moves
-
-
-def test_combined_send_connects_before_one_arm_and_submits_once(setup):
-    ros, robot, _ = setup
-
-    def request_arm():
-        assert STATE in ros.subscribers
-        assert not robot.moves
-        return ros.services[ARM](None)
-
-    request = Mock(side_effect=request_arm)
-    command = send_target(ros, str, (0.251, 0.125, 0.5), request_arm=request)
-    request.assert_called_once_with()
-    assert ros.subscriptions.count(STATE) == 1
-    assert receipt(ros, command, status=True).accepted
-    assert result(ros, command).status == "completed"
-    assert len(robot.moves) == 1
-    assert len(robot.state_threads) == 1
-    assert threading.get_ident() not in robot.state_threads
-
-
-def test_backend_error_is_logged_with_original_cause_and_fault_survives_recovery(setup, caplog):
-    ros, robot, _ = setup
-    caplog.set_level(logging.ERROR, logger="rosout.panda_hardware")
-    arm(ros)
-    robot.next_state_error = OSError("synthetic native read error")
-    fault = wait(lambda: matching(
-        ros, STATE, lambda state: state.controller_status == "fault" and state.valid,
-    ))
-    assert fault.fault_reason == "backend_state_failed"
-    assert fault.measurement.robot_mode == "Idle"
-    assert "Franky state read failed in controller status armed" in caplog.text
-    assert "OSError: synthetic native read error" in caplog.text
-    assert "Traceback" in caplog.text
-    request = Mock()
-    with pytest.raises(RuntimeError, match="fault: backend_state_failed"):
-        send_target(ros, str, (0.251, 0.125, 0.5), request_arm=request)
-    request.assert_not_called()
-    assert not ros.services[ARM](None).success and not robot.moves
-
-
-@pytest.mark.parametrize("setup", [200_000_000], indirect=True)
-def test_arm_window_expires_without_automatic_rearm(setup, monkeypatch):
-    ros, robot, _ = setup
-    armed = arm(ros)
-    wait(lambda: matching(ros, STATE, lambda state: state.sequence > armed.sequence
-                          and state.controller_status == "disarmed"))
-    monkeypatch.setattr(hardware, "SEND_WAIT_S", 0.15)
-    with pytest.raises(RuntimeError, match="last status=disarmed"):
-        send_target(ros, str, (0.251, 0.125, 0.5))
-    assert not robot.moves
-
-
-def test_combined_send_rejects_bad_target_before_arm(setup):
-    ros, robot, _ = setup
-    request = Mock()
-    with pytest.raises(ValueError, match="finite number"):
-        send_target(ros, str, (float("nan"), 0.125, 0.5), request_arm=request)
-    request.assert_not_called()
-    assert not robot.moves
-
-
-def test_combined_send_reports_missing_state_without_arming(monkeypatch):
-    ros = FakeRos()
-    receive = Mock()
-    ros.Subscriber(COMMAND, str, receive, queue_size=1)
-    monkeypatch.setattr(hardware, "SEND_WAIT_S", 0.05)
-    request = Mock()
-    with pytest.raises(RuntimeError, match="no messages received on /panda_hardware/state"):
-        send_target(ros, str, (0.251, 0.125, 0.5), request_arm=request)
-    request.assert_not_called()
-    receive.assert_not_called()
-    assert STATE not in ros.subscribers
-
-
-def test_joint_velocity_blocks_arm_and_submit_without_invalidating_state(setup):
-    ros, robot, initial = setup
-    robot.joint_speed = -0.006
-    live = wait(lambda: matching(ros, STATE, lambda state: state.valid
-                                and state.measurement.joint_velocities_rad_s[2] == -0.006))
-    assert live.controller_status == "disarmed" and live.fault_reason is None
-    assert ros.services[ARM](None).success
-    warning = wait(lambda: ros.warnings[-1] if ros.warnings else None)
-    assert "not_stationary (joint 3, |dq|=0.006" in warning
-    robot.joint_speed = 0
-    wait(lambda: matching(ros, STATE, lambda state: state.sequence > live.sequence and state.valid
-                          and state.measurement.joint_velocities_rad_s[2] == 0))
-    assert matching(ros, STATE, lambda state: True).controller_status == "disarmed"
-    armed = arm(ros)
-    robot.joint_speed = -0.006
-    wait(lambda: matching(ros, STATE, lambda state: state.sequence > armed.sequence and state.valid
-                          and state.measurement.joint_velocities_rad_s[2] == -0.006
-                          and state.controller_status == "armed"))
-    now = time.time_ns()
-    command = RobotCommand(initial.session_id, now, now, 1_000_000_000,
-                           (0.251, 0.125, 0.5), (0, 0, 0, 1))
-    publish(ros, command)
-    rejected = receipt(ros, command, status=False)
-    assert rejected.reason.startswith("not_stationary") and rejected.controller_status == "disarmed"
-    after = wait(lambda: matching(ros, STATE, lambda state: state.sequence > armed.sequence
-                                  and state.controller_status == "disarmed"))
-    assert after.valid and after.fault_reason is None
-    assert not robot.moves and robot.stops == 0
-
-
-def test_fresh_idle_completes_after_sdk_join_with_joint_velocity_noise(setup):
-    ros, robot, _ = setup
-    robot.settle_speed = 0.00588999
-    arm(ros)
-    command = send_target(ros, str, (0.251, 0.125, 0.5))
-    assert receipt(ros, command, status=True).accepted
-    assert result(ros, command).status == "completed"
-    finished = wait(lambda: matching(ros, STATE, lambda state: state.valid and state.controller_status == "disarmed"
-                                    and state.measurement.joint_velocities_rad_s[2] == 0.00588999))
-    assert finished.measurement.robot_mode == "Idle" and finished.fault_reason is None
-    assert len(robot.moves) == 1 and robot.stops == 0
-
-
-def test_repeated_sdk_time_while_moving_stops_and_latches(setup):
-    ros, robot, _ = setup
-    robot.hold = True
-    arm(ros)
-    command = send_target(ros, str, (0.251, 0.125, 0.5))
-    assert receipt(ros, command, status=True).accepted
-    robot.stale_clock = True
-    failed = result(ros, command)
-    assert failed.status == "failed" and failed.reason == "invalid_or_stale_robot_state"
-    assert robot.stops == 1 and not ros.services[ARM](None).success
-
-
-def test_sdk_submit_error_stops_potential_motion_without_reporting_acceptance(setup, caplog):
-    ros, robot, _ = setup
-    robot.move_error = RuntimeError("synthetic SDK submit failure")
-    arm(ros)
-    command = send_target(ros, str, (0.251, 0.125, 0.5))
-    denied = receipt(ros, command, status=False)
-    assert denied.reason == "backend_apply_failed" and denied.controller_status == "fault"
-    assert robot.stops == 1 and robot.target is None
-    assert matching(ros, RESULT, lambda event: event.command_sequence == command.sequence) is None
-    assert "synthetic SDK submit failure" in caplog.text
-
-
 @pytest.mark.parametrize("changes", [
     {"target_ee_position_base_m": (float("nan"), 0, 0)},
     {"target_ee_quaternion_base_xyzw": (0, 0, 0, 0)},
@@ -1335,24 +534,38 @@ def test_protocol_rejects_ambiguous_envelope_and_invalid_state():
         RobotState("test", 1, 1, "disarmed", True)
 
 
-@pytest.mark.parametrize("mode", ["action-task", "action-xyz"])
-def test_reach_execution_requires_explicit_dynamics_before_opening_robot(tmp_path, monkeypatch, capsys, mode):
-    preview = Path(hardware.__file__).resolve().parents[1] / "configs/policy_reach_cube_ros_smoke.yaml"
-    limits = tmp_path / "legacy.json"
-    limits.write_text(json.dumps({
-        "workspace_min_base_m": [0, 0, 0], "workspace_max_base_m": [1, 1, 1], "position_limits": equal_positions(0.02),
-        "existing_uniform_torque_threshold_nm": 1, "existing_uniform_force_threshold_n": 1,
-    }))
+
+@pytest.mark.parametrize("argv", [
+    ["serve", "--confirm-fci-and-collision-settings", "--ros-mode", "local"],
+    ["serve", "--confirm-fci-and-collision-settings", "--ros-mode", "action-xyz"],
+    ["xyz-access", "--authorize-xyz"], ["send", "--arm", "--target-base-m", "0", "0", "0"],
+    ["reset", "--interactive"], ["reset", "--authorize", "--config", "reset.json"],
+])
+def test_retired_commands_refused_before_hardware(monkeypatch, argv):
     connect = Mock()
     monkeypatch.setattr(hardware, "open_robot", connect)
-    assert hardware.main(["serve", "--limits", str(limits), "--confirm-fci-and-collision-settings",
-                          "--ros-mode", mode, "--action-preview-config", str(preview)]) == 1
-    assert "Reach execution requires explicit approved_dynamics" in capsys.readouterr().err
+    monkeypatch.setattr(hardware.ipc, "send_command", Mock())
+    with pytest.raises(SystemExit) as exc:
+        hardware.main(argv)
+    assert exc.value.code == 2
+    connect.assert_not_called()
+    hardware.ipc.send_command.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [
+    ["--lab-task", "push_cube"], ["--lab-task", "unknown"],
+    ["--action-preview-config", "policy.yaml"], ["--limits", "legacy.json"],
+    ["--reset-config", "reset.json"], ["--policy-hz", "20"],
+])
+def test_non_lab_execution_refused_before_connect(monkeypatch, extra):
+    connect = Mock()
+    monkeypatch.setattr(hardware, "open_robot", connect)
+    assert hardware.main(["serve", "--confirm-fci-and-collision-settings", "--ros-mode", "action-task", *extra]) == 1
     connect.assert_not_called()
 
 
-@pytest.mark.parametrize(("mode", "feedback"), [("local", False), ("state-only", False), ("state-only", True)])
-def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, monkeypatch, mode, feedback):
+@pytest.mark.parametrize("feedback", [False, True])
+def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, monkeypatch, feedback):
     root = Path(hardware.__file__).resolve().parents[1]
     assert [path.name for path in (root / "launch").glob("*.launch")] == ["panda_hardware_controller.launch"]
     launch = ElementTree.parse(root / "launch/panda_hardware_controller.launch").getroot()
@@ -1387,11 +600,6 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock-address")
     path = tmp_path / "approved limits.json"
     argv = ["serve", "--limits", str(path), "--reset-config", "", "__name:=panda_hardware_controller", "__log:=synthetic.log"]
-    if mode == "local":
-        argv += ["--ros-mode", "local"]
-        assert hardware.main([*argv, "--confirm-fci-and-collision-settings",
-                              "--action-preview-config", "synthetic.yaml"]) == 1
-        connect.assert_not_called()
     with pytest.raises(SystemExit) as missing:
         hardware.main(argv)
     assert missing.value.code == 2
@@ -1405,10 +613,10 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     assert hardware.main([*argv, "--confirm-fci-and-collision-settings"]) == 0
     load.assert_called_once_with(path)
     connect.assert_called_once_with(load.return_value, "mock-address")
-    hardware.check_ros_transport.assert_called_once_with(networked=mode == "state-only")
-    run.assert_called_once_with(ros, str, object, object, *connect.return_value, load.return_value,
-                                state_only=mode == "state-only", robotiq_message_type=message_type,
-                                preview_adapter=None, execute_xyz=False, robotiq_output_type=None, policy_hz=8.0)
+    hardware.check_ros_transport.assert_called_once_with(networked=True)
+    run.assert_called_once_with(ros, str, *connect.return_value, load.return_value,
+                                robotiq_message_type=message_type, preview_adapter=None, trace_dir=None,
+                                robotiq_output_type=None, policy_hz=8.0)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))
 
 
@@ -1448,20 +656,11 @@ def test_lab_reach_without_site_files(monkeypatch):
     assert limits.planning_speed_warning is None
     assert limits.workspace_min == (.235, -.238, .089)
     assert limits.workspace_max == (.735, .162, .449)
-    assert run.call_args.args[6] is limits
+    assert run.call_args.args[4] is limits
     adapter = run.call_args.kwargs["preview_adapter"]
     assert isinstance(adapter, ActionAdapter) and adapter.policy_task == hardware.LAB_REACH_TASK
     assert adapter.control.xyz_scale_m == .02 and run.call_args.kwargs["policy_hz"] == 8
     assert run.call_args.kwargs["robotiq_output_type"] is object
-
-    # Optional diagnostic goal from a task YAML cannot replace the fixed dynamics.
-    connect.reset_mock()
-    monkeypatch.setattr(hardware, "load_preview_adapter", Mock(return_value=adapter))
-    policy = args + ["--action-preview-config", "policy.yaml"]
-    assert hardware.main(policy + ["--limits", "limits.json"]) == 1
-    connect.assert_not_called()
-    assert hardware.main(policy) == 0
-    connect.assert_called_once_with(limits, "mock-address")
 
 @pytest.mark.parametrize("setup", ["hammer-preview"], indirect=True)
 def test_hammer_preview_through_reader_and_state_only_controller(setup, tmp_path, monkeypatch):

@@ -3,11 +3,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from panda_deployment import controller as motion_controller
 
 from panda_deployment.diagnostics import EpisodeDiagnostics
 
-from helpers.replay import replay, summaries
 from scripts import panda_hardware_controller as hc
 
 
@@ -30,19 +28,3 @@ def test_lab_goal_is_geometry_only():
     a.diagnostic_goal_world_m = None
     d.endpoint(sample)
     assert d.endpoint_geometry is None
-
-
-def test_deadline_can_expire_during_final_delay(tmp_path, monkeypatch):
-    # Force a shorter budget in the fake clock only. The real motion deadline
-    # can also leave less than one final delay.
-    monkeypatch.setattr(motion_controller, "STOP_WAIT_S", .12)
-    rows = summaries(monkeypatch)
-    replay(tmp_path, monkeypatch, hc.REACH_TASK, 0, "overwrite")
-    row, = rows
-    life = row["reach_lifecycle"]
-    assert life["final_budget_s"] == .12
-    assert life["final_motion_submitted"] and life["steps_exhausted"]
-    assert life["final_sdk_joined_before_stop"] and life["final_idle_before_stop"]
-    assert not life["normal_step_limit_end"]
-    assert row["primary_failure_code"] == "controlled_stop_not_stationary"
-    assert life["final_timeout_phase"] == "idle_observed_before_deadline"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Franky ROS1 endpoint for local one-shot motion, telemetry and action previews."""
+"""Franky ROS1 endpoint for Lab-v3 task execution, telemetry and action previews."""
 
 import argparse
 import json
@@ -7,7 +7,6 @@ import os
 import sys
 import threading
 import time
-import uuid
 from collections import deque
 from copy import deepcopy
 from dataclasses import replace
@@ -18,11 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC,
     PUSH_TASK, REACH_TASK, LAB_REACH_TASK,
-    ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
+    ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, decode, encode,
     COMMAND_TTL_NS, finite_vector,
 )
 from panda_deployment.lab_site import check_ros_transport
-from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
+from panda_deployment.lab_tasks import CONTROL, HARDWARE_POLICIES, HOME_TASKS, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
 from panda_deployment.cartesian_home import HOME
 from panda_deployment.reach_warnings import EventLog
 from panda_deployment.contact_trace import ContactTrace
@@ -30,15 +29,14 @@ from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
     Limits, POLL_S, check_motion_safety, check_reach_target, check_translation,
-    open_robot, stationary_issue,
+    open_robot,
 )
 from panda_deployment.controller import (
     Controller, ExecutionMode, ARM_WINDOW_NS, MEASURED_POLICIES, XYZ_HEARTBEAT_TIMEOUT_NS,
-    execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start,
+    load_lab_controller, preview_action, submit_xyz_action, validate_lab_start,
 )
 from panda_deployment.gripper import (
-    TaskGripper, GRIPPER_PERIOD_NS, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
-    SEND_WAIT_S,
+    TaskGripper, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
     check_gripper_owner, check_gripper_topics, gripper_fresh,
     lab_closed, lab_open, load_gripper_profile, send_gripper,
 )
@@ -46,13 +44,8 @@ from panda_deployment.perception.transforms import transform_point
 from panda_deployment import controller_ipc as ipc
 
 
-NAMESPACE = "/panda_hardware"
 STATE = HARDWARE_STATE_TOPIC
-COMMAND = NAMESPACE + "/command"
-RECEIPT = NAMESPACE + "/receipt"
 RESULT = HARDWARE_RESULT_TOPIC
-ARM = NAMESPACE + "/arm"
-STOP = NAMESPACE + "/stop"
 MOTION_TEST_RSP = 255
 MOTION_TEST_RFR = 5
 TASK_HZ = 8.0
@@ -60,8 +53,8 @@ TASK_HZ = 8.0
 
 def check_names(ros):
     if any(ros.resolve_name(name) != name for name in (
-            STATE, COMMAND, RECEIPT, RESULT, ARM, STOP, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC)):
-        raise ValueError("hardware topics and services cannot be remapped")
+            STATE, RESULT, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC)):
+        raise ValueError("hardware topics cannot be remapped")
 
 
 def load_preview_adapter(path, *, state_only=False):
@@ -100,55 +93,40 @@ def load_preview_adapter(path, *, state_only=False):
                          policy_task=config.get("task", PUSH_TASK), diagnostic_goal_world_m=reference)
 
 
-def validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
-                        robotiq_output_type, reset_plan, reset_output_type, policy_hz):
-    if execute_xyz and preview_adapter is not None:
-        task = getattr(preview_adapter, "policy_task", None)
-        if task in STREAM_POLICIES and (not execute_task or reset_plan is not None or
-                                        getattr(preview_adapter, "execution_task", None) != task):
-            raise ValueError("Unbound Lab-v3 adapter supports controller preview only")
-    if preview_adapter is not None and not state_only:
-        raise ValueError("action preview requires state-only mode")
-    if execute_xyz and (not state_only or preview_adapter is None):
-        raise ValueError("XYZ execution requires the network preview interface")
-    if execute_task and (not execute_xyz or robotiq_message_type is None):
-        raise ValueError("SAC task mode requires Robotiq input and output")
-    if reset_plan is not None and (not execute_xyz or robotiq_message_type is None
-                                   or (robotiq_output_type or reset_output_type) is None):
-        raise ValueError("episode reset requires a Policy execution mode and Robotiq input and output")
-    if not 4 <= policy_hz <= 20:
-        raise ValueError("policy_hz must be between 4 and 20")
-    return execution_mode(state_only, preview_adapter is not None, execute_xyz, execute_task)
+def validate_interfaces(preview_adapter, robotiq_message_type, robotiq_output_type, policy_hz):
+    if robotiq_output_type is None:
+        return ExecutionMode.PREVIEW if preview_adapter is not None else ExecutionMode.STATE_ONLY
+    task = getattr(preview_adapter, "policy_task", None)
+    if task not in HARDWARE_POLICIES or robotiq_message_type is None:
+        raise ValueError("Execution requires a Lab-v3 hardware task and Robotiq feedback")
+    if task in STREAM_POLICIES and getattr(preview_adapter, "execution_task", None) != task:
+        raise ValueError("Unbound Lab-v3 adapter supports controller preview only")
+    if policy_hz != CONTROL["control_freq"] or preview_adapter.control.period_ns != round(1e9 / policy_hz):
+        raise ValueError("lab-v3 requires 8 Hz")
+    return ExecutionMode.TASK
 
 
-def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot, limits, *,
-                   state_only=True, robotiq_message_type=None, preview_adapter=None, execute_xyz=False,
-                   robotiq_output_type=None, policy_hz=TASK_HZ, reset_plan=None, reset_output_type=None, trace_dir=None):
+def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type=None, preview_adapter=None,
+                   robotiq_output_type=None, policy_hz=TASK_HZ, trace_dir=None):
     check_names(ros)
-    execute_task = robotiq_output_type is not None
-    mode = validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
-                               robotiq_output_type, reset_plan, reset_output_type, policy_hz)
+    mode = validate_interfaces(preview_adapter, robotiq_message_type, robotiq_output_type, policy_hz)
+    execute_task = mode is ExecutionMode.TASK
     print(json.dumps(configuration_summary(limits, mode.value), allow_nan=False), file=sys.stderr, flush=True)
     task_period_ns = round(1e9 / policy_hz)
     policy_task = preview_adapter.policy_task if execute_task else None
     dynamic_gripper = policy_task in DYNAMIC_POLICIES
     fixed = policy_task in FIXED_POLICIES
-    windowed = fixed or dynamic_gripper
     if dynamic_gripper and (limits.robotiq_caps is None or limits.pad_offsets_by_width_m is None or
                    tuple(map(tuple, preview_adapter.pads.table)) != limits.pad_offsets_by_width_m):
         raise ValueError("Dynamic gripper requires matching controller geometry and Robotiq limits")
     accepted_steps = None
-    if windowed and task_period_ns != preview_adapter.control.period_ns:
-        raise ValueError("lab-v3 requires 8 Hz")
     grant_after_ns = 0
-    max_increment_m = limits.push_increment_m(task_period_ns) if policy_task == PUSH_TASK else None
     pending = deque(maxlen=1)
-    arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
+    stop, shutdown = threading.Event(), threading.Event()
     resources = []
     controller = None
-    xyz_channel = xyz_candidate = xyz_request = None
-    final_delay = task_period_ns if windowed else max(task_period_ns, GRIPPER_PERIOD_NS) + int(POLL_S * 1e9)
-    progress = TaskProgress(task_period_ns, final_delay)
+    xyz_channel = None
+    progress = TaskProgress(task_period_ns, task_period_ns)
     arm_sequence = 0
     grip = None
 
@@ -156,11 +134,11 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
 
     def xyz_interrupted():
-        ipc.poll_xyz_access(xyz_channel, None, stop, reset=reset)
+        ipc.poll_xyz_access(xyz_channel, None, stop)
         return interrupted() or preview_sub.get_num_connections() != 1
 
     def hold_registration(request, now):
-        if (not windowed or controller.status != "moving" or not progress.remaining
+        if (controller.status != "moving" or not progress.remaining
                 or request.session_id != controller.session_id or request.policy_task != policy_task
                 or request.task_start_sequence != arm_sequence
                 or request.state_sequence <= max(controller.last_command_sequence, controller.pause_anchor)
@@ -177,7 +155,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             controller.stop("controlled_stop_failed")
 
     def handle_action(task_active, now):
-        nonlocal last_preview_sequence, xyz_candidate, xyz_request, accepted_steps
+        nonlocal last_preview_sequence, accepted_steps
         try:
             request = decode(pending.popleft())
             if isinstance(request, RegistrationHold):
@@ -206,47 +184,38 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller, preview_adapter, request, recent, last_preview_sequence,
             )
             return reply
-        if execute_xyz and not execute_task and request == xyz_request:
-            progress.last_message_ns = time.monotonic_ns()
+        if not execute_task or not request.task or not task_active or not progress.remaining:
             return None
-        if execute_task and request.task:
-            if not task_active or not progress.remaining:
+        # A live success cap can only shorten the local grant. Commit it
+        # with an accepted action, never on a stale or rejected preview.
+        remaining = progress.remaining
+        if request.stop_step is not None:
+            if accepted_steps is None or request.stop_step <= accepted_steps:
                 return None
-            # A live success cap can only shorten the local grant. Commit it
-            # with an accepted action, never on a stale or rejected preview.
-            remaining = progress.remaining
-            if request.stop_step is not None:
-                if not windowed or accepted_steps is None or request.stop_step <= accepted_steps:
-                    return None
-                remaining = min(remaining, request.stop_step - accepted_steps)
-            # The arm uses fresh measured feedback independently of rPR. Never
-            # replace an unacknowledged goal or replay a deferred finger command.
-            if dynamic_gripper and grip.echo is not None and not resuming:
-                stamp = next((t for seq, t, _ in reversed(recent) if seq == request.state_sequence), None)
-                if stamp is None or not 0 <= now - stamp <= 200_000_000:
-                    controller.diagnostics.action_events["stale_dynamic_state"] += 1
-                    return None
-                grip_hold = grip.echo.hold_reason(stamp)
-                if grip_hold and remaining == 1:
-                    controller.diagnostics.pre_echo_skips += 1
-                    return None
-            skipped = request.state_sequence <= controller.last_command_sequence
-            if policy_task in MEASURED_POLICIES:
-                controller.diagnostics.skipped(now, skipped)
-            if skipped:
+            remaining = min(remaining, request.stop_step - accepted_steps)
+        # The arm uses fresh measured feedback independently of rPR. Never
+        # replace an unacknowledged goal or replay a deferred finger command.
+        if dynamic_gripper and grip.echo is not None and not resuming:
+            stamp = next((t for seq, t, _ in reversed(recent) if seq == request.state_sequence), None)
+            if stamp is None or not 0 <= now - stamp <= 200_000_000:
+                controller.diagnostics.action_events["stale_dynamic_state"] += 1
                 return None
-        if not execute_xyz or request.task != execute_task:
+            grip_hold = grip.echo.hold_reason(stamp)
+            if grip_hold and remaining == 1:
+                controller.diagnostics.pre_echo_skips += 1
+                return None
+        skipped = request.state_sequence <= controller.last_command_sequence
+        if policy_task in MEASURED_POLICIES:
+            controller.diagnostics.skipped(now, skipped)
+        if skipped:
             return None
 
-        reply, candidate = submit_xyz_action(
-            controller, xyz_adapter, request, recent, arm_sequence, xyz_interrupted,
-            max_increment_m=max_increment_m, finish_task=execute_task and not windowed and progress.remaining == 1,
-        )
+        reply, candidate = submit_xyz_action(controller, xyz_adapter, request, recent, arm_sequence, xyz_interrupted)
         if candidate is None:
-            if execute_task and reply["rejection_reason"] != "expired_or_unknown_xyz_state":
+            if reply["rejection_reason"] != "expired_or_unknown_xyz_state":
                 # Only a consumed first authorization with no SDK attempt can end
                 # via the rejection receipt alone. Never infer this from a timeout.
-                no_motion = (windowed and controller.status == "disarmed"
+                no_motion = (controller.status == "disarmed"
                              and controller.command is None and grip.sent is None
                              and controller.diagnostics.open and controller.diagnostics.accepted == 0
                              and controller.diagnostics.submissions == 0)
@@ -256,7 +225,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                  failed_check=controller.diagnostics.failed_check)
                 if xyz_adapter.policy_task in MEASURED_POLICIES:
                     controller.log.warning("Reach action refused: %s", json.dumps(reply, allow_nan=False))
-        elif execute_task:
+        else:
             submitted_ns = time.monotonic_ns()
             if resuming:
                 grip.resume()
@@ -265,9 +234,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller.log.info("Perception recovery complete, resumed after %.1f ms", reply["pause_duration_ms"])
             progress.remaining = remaining
             interval, arm_interval = progress.accept(submitted_ns, reply["arm_submitted"])
-            if windowed:
-                accepted_steps += 1
-            if windowed and not progress.remaining:
+            accepted_steps += 1
+            if not progress.remaining:
                 controller.diagnostics.window_due_ns = progress.next_ns
             xyz_adapter.accept(candidate)
             grip.dispatch(candidate.candidate_robotiq_rpr, reply, submitted_ns, grip_hold)
@@ -277,9 +245,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                          target_robotiq_rpr=candidate.candidate_robotiq_rpr, policy_hz=policy_hz,
                          action_update_hz=1e9 / interval if interval else None,
                          arm_submission_hz=1e9 / arm_interval if arm_interval else None)
-        else:
-            xyz_candidate = candidate
-            xyz_request, progress.last_message_ns = request, time.monotonic_ns()
         return reply
 
     def grip_health(sample, now):
@@ -287,7 +252,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
 
     def window_check(last_grip):
-        ipc.poll_xyz_access(xyz_channel, None, stop, reset=reset)
+        ipc.poll_xyz_access(xyz_channel, None, stop)
         sample = controller.gripper_sample
         now = time.monotonic_ns()
         issue = None
@@ -306,14 +271,12 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return grip.stop() if grip is not None else (None, None)
 
     try:
-        if execute_xyz:
+        if execute_task:
             xyz_adapter = deepcopy(preview_adapter)
             xyz_adapter.reset()
             xyz_channel = ipc.bind_controller(resources)
         publishers = []
-        topics = (STATE, RECEIPT, RESULT) if not state_only else (STATE,)
-        if execute_xyz:
-            topics += (RESULT,)
+        topics = (STATE, RESULT) if execute_task else (STATE,)
         for name in topics:
             publisher = ros.Publisher(name, string_type, queue_size=1 if name == STATE else 8)
             publishers.append(publisher)
@@ -321,11 +284,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         state_pub = publishers[0]
 
         def publish_result(result):
-            nonlocal xyz_candidate
-            if xyz_candidate is not None:
-                if result.status == "completed":
-                    xyz_adapter.accept(xyz_candidate)
-                xyz_candidate = None
             publishers[-1].publish(encode(result))
             if result.status == "failed" and controller.contact_trace is not None:
                 controller.contact_trace.failed_result = result
@@ -333,76 +291,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         controller = Controller(sdk, robot, limits, publish_result, mode=mode,
                                 stop_gripper=stop_gripper if execute_task else None)
 
-        reset = None
-        if reset_plan is not None:
-            from panda_deployment.episode_reset import ResetRequests, execute_episode_reset, read_reset_state
-            from panda_deployment.gripper import restore_reset_gripper
-
-            reset = ResetRequests(reset_plan, controller, stop, interrupted,
-                                  lambda address, reply: ipc.send_reset_preview(xyz_channel, address, reply))
-
-            def reset_interrupted():
-                ipc.poll_xyz_access(xyz_channel, None, stop)
-                return interrupted()
-
-            def publish_reset_state(state):
-                state_pub.publish(encode(replace(state, controller_status="stopped")))
-
-            def reset_gripper_idle():
-                sample = controller.gripper_sample
-                if not grip_health(sample, time.monotonic_ns()):
-                    raise RuntimeError("reset requires fresh Robotiq feedback and one driver")
-                registers = sample["registers"]
-                return (registers["gGTO"], registers["gOBJ"]) != (1, 0)
-
-            def read_preview(interactive):
-                publish = publish_reset_state if interactive else lambda state: state_pub.publish(encode(state))
-                read_reset_state(controller, reset_interrupted, publish)
-
-            def restore_grip(monitor):
-                return restore_reset_gripper(ros, gripper_sub, gripper_pub, controller,
-                                             robotiq_output_type or reset_output_type,
-                                             reset_plan.gripper, reset_interrupted, monitor)
-
-            def perform_reset():
-                nonlocal grip, xyz_request, xyz_candidate
-                address, prepared = reset.take()
-                arm.clear()
-                pending.clear()
-                if controller.fault_reason is None:
-                    publish_reset_state(controller.state())
-                    controller.stop()  # Finish the active policy under its original session.
-                    grip = xyz_request = xyz_candidate = None
-                    progress.remaining = progress.next_ns = 0
-                    recent.clear()
-                    preview_adapter.reset()
-                    xyz_adapter.reset()
-                if controller.fault_reason is None:
-                    controller.session_id = uuid.uuid4().hex
-                    controller.last_command_sequence = controller.last_command_timestamp = 0
-                    state_pub.publish(encode(controller.state()))
-                    try:
-                        check_gripper_owner(ros)
-                        outcome, position = execute_episode_reset(
-                            controller, reset_plan, reset_interrupted, publish_reset_state,
-                            reset_gripper_idle, restore_grip, prepared,
-                        )
-                        controller.log.info("Episode reset complete, Robotiq %s at gPO=%d", outcome, position)
-                        reply = {"status": controller.status, "robotiq_status": outcome, "gripper_gpo": position}
-                    except (ValueError, RuntimeError) as exc:
-                        ros.logwarn(f"Panda episode reset failed: {exc}")
-                        reply = {"error": str(exc)}
-                    finally:
-                        pending.clear()
-                        ipc.poll_xyz_access(xyz_channel, None, stop)
-                        state_pub.publish(encode(controller.state()))
-                else:
-                    ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
-                    reply = {"error": controller.fault_reason}
-                if address:
-                    reset.reply(address, reply)
-
-        if windowed and trace_dir is not None:
+        if execute_task and trace_dir is not None:
             try:
                 controller.contact_trace = ContactTrace(trace_dir, preview_adapter)
                 try:
@@ -425,26 +314,15 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                            policy_task=policy_task)
             except Exception:
                 diag.events = None
-
-        def request_arm(_):
-            if controller.status != "disarmed" or interrupted():
-                return trigger_response(False, "controller is not available for arming")
-            arm.set()
-            return trigger_response(True, "arm requested; wait for armed state")
-
-        def request_stop(_):
-            stop.set()
-            return trigger_response(True, "stop requested; check state and motion result")
-
         ros.on_shutdown(shutdown.set)
-        if state_only and robotiq_message_type is not None:
+        if robotiq_message_type is not None:
             gripper_sub = ros.Subscriber(
                 ROBOTIQ_INPUT, robotiq_message_type, controller.receive_gripper, queue_size=1,
             )
             resources.append(gripper_sub.unregister)
-        if execute_task or reset_plan is not None:
+        if execute_task:
             check_gripper_topics(ros)
-            gripper_pub = ros.Publisher(ROBOTIQ_OUTPUT, robotiq_output_type or reset_output_type, queue_size=1)
+            gripper_pub = ros.Publisher(ROBOTIQ_OUTPUT, robotiq_output_type, queue_size=1)
             resources.append(gripper_pub.unregister)
         if preview_adapter is not None:
             recent = deque(maxlen=64)
@@ -468,38 +346,23 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 ACTION_PREVIEW_TOPIC, string_type, receive_preview, queue_size=1,
             )
             resources.append(preview_sub.unregister)
-        if not state_only:
-            resources.append(ros.Subscriber(
-                COMMAND, string_type, lambda msg: pending.append(msg.data), queue_size=1,
-            ).unregister)
-            for name, handler in ((ARM, request_arm), (STOP, request_stop)):
-                resources.append(ros.Service(name, trigger_type, handler).shutdown)
         while not shutdown.is_set() and not ros.is_shutdown():
             grant = None
             if xyz_channel is not None:
                 grant = ipc.poll_xyz_access(xyz_channel, controller.status == "disarmed" and grip is None, stop,
-                                            grant_after_ns=grant_after_ns, reset=reset, allow_preview=True)
-                if windowed and grant and grant[0] > CONTROL["horizon"]:
+                                            grant_after_ns=grant_after_ns)
+                if grant and grant[0] > CONTROL["horizon"]:
                     ros.logwarn("Authorization exceeds Lab-v3 horizon")
                     grant = None
                 if dynamic_gripper and grant and any(value > cap for value, cap in zip(grant[1:], limits.robotiq_caps)):
                     ros.logwarn("Authorization exceeds Robotiq speed or force limits")
                     grant = None
-                if grant is not None and bool(grant) == execute_task:
-                    arm.set()
             if stop.is_set():
                 controller.stop()
-                arm.clear()
+                grant = None
                 grip = None
-                if reset is not None:
-                    reset.cancel()
                 stop.clear()
-            if reset is not None and reset.pending is not None:
-                perform_reset()
-                continue
             controller.read()
-            if reset is not None and reset.preview is not None:
-                reset.show_preview(arm.is_set() or grip is not None, read_preview, reset_gripper_idle)
             waiting_for_echo = False
             feedback = controller.gripper_sample
             now = time.monotonic_ns()
@@ -508,17 +371,16 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             if grip is not None and controller.status == "moving":
                 waiting_for_echo = grip.poll_echo(feedback, now)
             # Keep the independent sender watchdog active even while waiting.
-            if execute_xyz and controller.status == "moving" and (
+            if execute_task and controller.status == "moving" and (
                     (disconnected := preview_sub.get_num_connections() != 1)
-                    or (not controller.finishing_task
-                        and time.monotonic_ns() - (controller.pause_heartbeat if controller.pause_started is not None
+                    or (time.monotonic_ns() - (controller.pause_heartbeat if controller.pause_started is not None
                                                   else progress.last_message_ns) >= XYZ_HEARTBEAT_TIMEOUT_NS)):
                 controller.diagnostics.fail("xyz_action_sender_disconnected",
                                             "sender connection count != 1" if disconnected else "accepted action timeout")
                 controller.stop("xyz_action_sender_disconnected")
             # Handle registration ahead of normal action cadence and contact
             # classification. It can only request a controlled stop, never a move.
-            if (windowed and grip is not None and controller.status == "moving" and pending
+            if (grip is not None and controller.status == "moving" and pending
                     and not interrupted() and grip_health(controller.gripper_sample, now)):
                 try:
                     candidate = decode(pending[-1])
@@ -528,75 +390,63 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     hold_registration(candidate, now)
             if grip is not None and controller.status in ("armed", "moving"):
                 grip.supervise(now)
-            if (not state_only or execute_xyz) and not interrupted():
+            if execute_task and not interrupted():
                 controller.supervise(policy_task=policy_task)
-                if arm.is_set():
-                    arm.clear()
-                    if execute_task and grip is None:
-                        try:
-                            check_gripper_owner(ros)
-                            sample = controller.gripper_sample
-                            if (not grip_health(controller.gripper_sample, time.monotonic_ns())
-                                    or (sample["registers"]["gGTO"] == 1 and sample["registers"]["gOBJ"] == 0)):
-                                raise RuntimeError("task requires one ready, stationary Robotiq driver")
-                        except Exception as exc:
-                            ros.logwarn(f"Panda task refused: {exc}")
-                            continue
-                        if xyz_interrupted():
-                            continue
-                        steps, *settings = grant
-                        pending.clear()
-                        accepted_steps = None
-                        progress.authorize(steps)
-                        grip = TaskGripper(controller, gripper_pub, robotiq_output_type, settings, progress,
-                                           dynamic=dynamic_gripper, fixed=fixed, healthy=grip_health,
-                                           interrupted=xyz_interrupted)
-                        xyz_request = None
-                        xyz_adapter.reset()
-                    issue = controller.arm(policy=preview_adapter.policy_task if execute_xyz else None,
-                                           steps=progress.remaining if execute_task else None)
+                if grant:
+                    try:
+                        check_gripper_owner(ros)
+                        sample = controller.gripper_sample
+                        if (not grip_health(controller.gripper_sample, time.monotonic_ns())
+                                or (sample["registers"]["gGTO"] == 1 and sample["registers"]["gOBJ"] == 0)):
+                            raise RuntimeError("task requires one ready, stationary Robotiq driver")
+                    except Exception as exc:
+                        ros.logwarn(f"Panda task refused: {exc}")
+                        continue
+                    if xyz_interrupted():
+                        continue
+                    steps, *settings = grant
+                    pending.clear()
+                    accepted_steps = None
+                    progress.authorize(steps)
+                    grip = TaskGripper(controller, gripper_pub, robotiq_output_type, settings, progress,
+                                       dynamic=dynamic_gripper, fixed=fixed, healthy=grip_health,
+                                       interrupted=xyz_interrupted)
+                    xyz_adapter.reset()
+                    issue = controller.arm(policy=policy_task, steps=progress.remaining)
                     if issue is not None:
                         ros.logwarn(f"Panda arm refused: {issue}")
                         grip = None
-                    elif execute_xyz:
+                    else:
                         arm_sequence = controller.sequence
-                        if windowed:
-                            accepted_steps = 0
+                        accepted_steps = 0
                         # The sample read on this tick predates the grant. Publish armed with the next sample.
                         shutdown.wait(POLL_S)
                         continue
-                elif not state_only and pending:
-                    publishers[1].publish(encode(controller.submit(pending.popleft(), interrupted)))
-                elif grip is not None and controller.status == "moving" and (not waiting_for_echo or windowed):
-                    if windowed and progress.completion_due(now):
-                        last_grip = grip.sent
-                        if dynamic_gripper:
-                            grip.record_final(controller.gripper_sample, now, "arm_stop_due")
-                        controller.stop(window_check=lambda: window_check(last_grip))
-                        grant_after_ns = time.monotonic_ns()
-                        pending.clear()
-                        recent.clear()
-                        xyz_adapter.reset()
-                        grip = None
-                        progress = TaskProgress(task_period_ns, final_delay)
-                        # Publish a new measurement on the next tick, never the pre-stop Move sample.
-                        shutdown.wait(POLL_S)
-                        continue
-                    elif progress.completion_due(now) and controller.final_idle_confirmed:
-                        controller.stop(task_finished=True)
-                    else:
-                        grip.send_pending(now)
+                elif grip is not None and controller.status == "moving" and progress.completion_due(now):
+                    last_grip = grip.sent
+                    if dynamic_gripper:
+                        grip.record_final(controller.gripper_sample, now, "arm_stop_due")
+                    controller.stop(window_check=lambda: window_check(last_grip))
+                    grant_after_ns = time.monotonic_ns()
+                    pending.clear()
+                    recent.clear()
+                    xyz_adapter.reset()
+                    grip = None
+                    progress = TaskProgress(task_period_ns, task_period_ns)
+                    # Publish a new measurement on the next tick, never the pre-stop Move sample.
+                    shutdown.wait(POLL_S)
+                    continue
             if grip is not None and controller.status not in ("armed", "moving"):
                 grip = None
             state = controller.state()
-            if (windowed and state.valid and state.controller_status == "disarmed"
+            if (execute_task and state.valid and state.controller_status == "disarmed"
                     and state.fault_reason is None and state.measurement.robot_mode == "Idle"):
                 endpoint = lab_open if dynamic_gripper else lab_closed
                 if endpoint(controller.gripper_sample, time.monotonic_ns()):
                     state = replace(state, start_policy=policy_task)
             # This measurement precedes any command handled below. Keep the final count
             # visible on fresh disarmed samples after a confirmed stop.
-            if windowed and accepted_steps is not None:
+            if accepted_steps is not None:
                 state = replace(state, task_steps=accepted_steps, task_start_sequence=arm_sequence,
                                 pause_sequence=controller.pause_sequence)
             if preview_adapter is not None:
@@ -607,13 +457,13 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 else:
                     recent.clear()
                     preview_adapter.reset()
-                    if execute_xyz and controller.status == "disarmed":
+                    if execute_task and controller.status == "disarmed":
                         xyz_adapter.reset()
                 # Final actions must submit their own gripper goal. Keep the
                 # latest-only slot intact until the previous echo arrives.
                 arm_due = not waiting_for_echo or (dynamic_gripper and progress.remaining > 1)
                 if (pending and arm_due and not interrupted() and (not task_active or now >= progress.next_ns)
-                        and not (windowed and controller.status == "armed"
+                        and not (controller.status == "armed"
                                  and controller.waiting_for_rest(time.monotonic_ns()))):
                     reply = handle_action(task_active, now)
                     if reply is not None:
@@ -622,12 +472,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         preview_pub.publish(json.dumps(reply, allow_nan=False))
             state_pub.publish(encode(state))
             wait_s = POLL_S
-            if windowed and grip is not None:
+            if grip is not None:
                 wait_s = progress.window_wait_ns(time.monotonic_ns(), round(POLL_S * 1e9)) / 1e9
-            elif grip is not None:
-                remaining_s = (progress.next_ns - time.monotonic_ns()) / 1e9
-                if remaining_s > 0:
-                    wait_s = max(POLL_S / 2, min(wait_s, remaining_s))
             shutdown.wait(wait_s)
     finally:
         try:
@@ -637,74 +483,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             shutdown.set()
             for close in reversed(resources):
                 close()
-
-
-def send_target(ros, string_type, target, *, request_arm=None):
-    """Use one state subscription and optionally request exactly one arm."""
-    check_names(ros)
-    target = finite_vector(target, 3, "target_base_m")
-    pending = deque(maxlen=1)
-    pub = ros.Publisher(COMMAND, string_type, queue_size=1)
-    sub = None
-    state = None
-    arm_state = None
-    try:
-        sub = ros.Subscriber(STATE, string_type, lambda msg: pending.append(msg.data), queue_size=1)
-        deadline = time.monotonic() + SEND_WAIT_S
-        while time.monotonic() < deadline and not ros.is_shutdown():
-            try:
-                raw = pending.popleft()
-            except IndexError:
-                pass
-            else:
-                state = decode(raw)
-                if not isinstance(state, RobotState):
-                    raise ValueError("unexpected state message")
-                if state.controller_status in ("fault", "stopped", "closed"):
-                    reason = f": {state.fault_reason}" if state.fault_reason else ""
-                    raise RuntimeError(f"Panda controller is {state.controller_status}{reason}")
-                if arm_state is not None and state.session_id != arm_state.session_id:
-                    raise RuntimeError("Panda controller session changed after arm request")
-            now = time.time_ns()
-            if (state is None or not state.valid or state.measurement.cartesian_velocity_base is None
-                    or not 0 <= now - state.timestamp_ns <= COMMAND_TTL_NS
-                    or pub.get_num_connections() != 1):
-                time.sleep(POLL_S)
-                continue
-            if request_arm is not None:
-                if state.controller_status != "disarmed":
-                    raise RuntimeError(f"arm request requires disarmed state, got {state.controller_status}")
-                response = request_arm()
-                if not response.success:
-                    raise RuntimeError(f"Panda arm refused: {response.message}")
-                arm_state, request_arm = state, None
-                deadline = time.monotonic() + SEND_WAIT_S
-            elif (state.controller_status == "armed"
-                  and (arm_state is None or state.sequence > arm_state.sequence)):
-                orientation = state.measurement.commanded_ee_quaternion_base_xyzw
-                if orientation is None or state.measurement.robot_mode != "Idle":
-                    raise ValueError("controller state lacks a stationary commanded orientation")
-                command = RobotCommand(state.session_id, now, now, COMMAND_TTL_NS, target, orientation)
-                # Retain the publisher while rospy sends its asynchronous queue.
-                pub.publish(encode(command))
-                time.sleep(0.1)
-                return command
-            time.sleep(POLL_S)
-        if ros.is_shutdown():
-            raise RuntimeError("ROS shut down before command submission")
-        if state is None:
-            raise RuntimeError(f"no messages received on {STATE}")
-        if pub.get_num_connections() != 1:
-            raise RuntimeError(f"expected one command subscriber, got {pub.get_num_connections()}")
-        issue = stationary_issue(state.measurement.joint_velocities_rad_s) if state.valid else None
-        detail = f", {issue}" if issue is not None else ""
-        raise RuntimeError(
-            f"no fresh armed Panda state (last status={state.controller_status}, valid={state.valid}{detail})"
-        )
-    finally:
-        if sub is not None:
-            sub.unregister()
-        pub.unregister()
 
 
 def register_byte(value):
@@ -724,33 +502,26 @@ def main(argv=None):
     serve.add_argument("--reviewed-home", default="")
     serve.add_argument("--limits", type=lambda value: Path(value) if value else None)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
-    serve.add_argument("--ros-mode", choices=("local", "state-only", "action-xyz", "action-task"), default="state-only")
+    serve.add_argument("--ros-mode", choices=("state-only", "action-task"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
     serve.add_argument("--lab-task", default="", help="Lab-v3 task, or reach for built-in state-only limits")
     serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
-    serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="continuous task decision limit (4–20 Hz)")
-    serve.add_argument("--reset-config", help="opt in to a locally authorized episode reset route JSON")
+    serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="Lab-v3 task execution requires 8 Hz")
+    serve.add_argument("--reset-config", help="retired, must be empty")
     access = modes.add_parser("xyz-access", help="authorize or stop Policy execution locally")
     operation = access.add_mutually_exclusive_group(required=True)
-    operation.add_argument("--authorize-xyz", action="store_true", help="confirm site approval for this XYZ trial")
     operation.add_argument("--authorize-motion-test", type=int, choices=(2, 8, 64, 200),
                            help=f"authorize one motion test with Robotiq rSP={MOTION_TEST_RSP}, rFR={MOTION_TEST_RFR}")
     operation.add_argument("--authorize-task", type=int, nargs=3, metavar=("STEPS", "SPEED", "FORCE"),
                            help="authorize one bounded 4D task with approved Robotiq byte settings")
     operation.add_argument("--stop", action="store_true", help="request a stop and revoke the authorization")
-    reset = modes.add_parser("reset", help="preview or locally authorize one episode reset")
-    reset_mode = reset.add_mutually_exclusive_group(required=True)
-    reset_mode.add_argument("--interactive", action="store_true", help="stop, preview, and confirm the loaded reset route")
-    reset_mode.add_argument("--dry-run", action="store_true", help="preview a route without authorizing motion")
-    reset_mode.add_argument("--authorize", action="store_true", help="authorize one reset using the loaded local route")
-    reset.add_argument("--config", type=Path, help="the reset JSON loaded by the controller")
+    reset = modes.add_parser("reset", help="offline route preview only")
+    reset.add_argument("--dry-run", action="store_true", required=True)
+    reset.add_argument("--config", type=Path, help="offline route JSON")
     reset.add_argument("--limits", type=Path, help="the controller's approved hardware limits JSON")
     reset.add_argument("--start-ee-base-m", type=float, nargs=3, metavar="M", help="measured start pose for dry run")
     reset.add_argument("--commanded-ee-base-m", type=float, nargs=3, metavar="M", help="commanded start pose for dry run")
     reset.add_argument("--ee-quaternion-base-xyzw", type=float, nargs=4, metavar="Q", help="commanded orientation for dry run")
-    send = modes.add_parser("send")
-    send.add_argument("--target-base-m", type=float, nargs=3, required=True, metavar="M")
-    send.add_argument("--arm", action="store_true", help="explicitly request one arm after ROS is ready")
     gripper = modes.add_parser("gripper", help="preview or submit one approved Robotiq position")
     gripper.add_argument("--position", type=register_byte, required=True, metavar="RPR")
     gripper.add_argument("--speed", type=register_byte, required=True, metavar="RSP")
@@ -774,7 +545,7 @@ def main(argv=None):
             if args.authorize_motion_test is not None:
                 task = [args.authorize_motion_test, MOTION_TEST_RSP, MOTION_TEST_RFR]
                 print(f"Authorized up to {task[0]} steps with Robotiq rSP={task[1]}, rFR={task[2]}", flush=True)
-            if not ipc.valid_task(task):
+            if not args.stop and not ipc.valid_task(task):
                 parser.error("task needs positive STEPS and SPEED/FORCE bytes in [0, 255]")
             data = b"stop" if args.stop else ipc.grant_message(time.monotonic_ns(), task)
             ipc.send_command(data)
@@ -784,18 +555,21 @@ def main(argv=None):
         if manual_gripper and not args.execute:
             print(f"Dry run: Robotiq rPR={args.position}, rSP={args.speed}, rFR={args.force}")
             return 0
-        networked = args.mode == "serve" and args.ros_mode != "local"
         execute_task = args.mode == "serve" and args.ros_mode == "action-task"
-        if args.mode == "serve" and not 4 <= args.policy_hz <= 20:
-            parser.error("--policy-hz must be between 4 and 20")
-        execute_xyz = execute_task or (args.mode == "serve" and args.ros_mode == "action-xyz")
-        preview_adapter = None
-        reset_plan = None
-        limits = None
+        preview_adapter = limits = None
         if args.mode == "serve":
-            if args.reset_config and not execute_xyz:
-                raise ValueError("reset configuration requires action-xyz or action-task ROS mode")
-            if args.ros_mode == "state-only" and args.lab_task:
+            if args.reset_config:
+                raise ValueError("Episode reset retired. Use the reviewed Lab Home launcher.")
+            if not 4 <= args.policy_hz <= 20:
+                parser.error("--policy-hz must be between 4 and 20")
+            if execute_task:
+                task = args.lab_task or "reach"
+                if task not in HOME_TASKS or args.limits or args.action_preview_config:
+                    raise ValueError("Execution requires built-in Lab-v3 hardware settings")
+                if args.policy_hz != CONTROL["control_freq"]:
+                    raise ValueError("Lab-v3 execution requires 8 Hz")
+                preview_adapter, limits = load_lab_controller(task, None)
+            elif args.lab_task:
                 if args.limits is not None:
                     raise ValueError("Built-in Lab-v3 state-only cannot override --limits")
                 expected, limits = load_lab_controller(args.lab_task, None)
@@ -807,64 +581,23 @@ def main(argv=None):
                         raise ValueError("Built-in preview requires matching task and TCP geometry")
                     if args.robotiq_feedback != "true":
                         raise ValueError("Built-in Lab-v3 preview requires Robotiq feedback")
-            elif args.lab_task:
-                if not execute_task or args.action_preview_config or args.reset_config:
-                    raise ValueError("Object tasks require action-task without reset or preview overrides")
-                if args.limits:
-                    raise ValueError("Lab-v3 execution uses built-in limits")
-                preview_adapter, limits = load_lab_controller(args.lab_task, None)
+            elif args.limits is None:
+                parser.error("Provide --limits or select built-in Lab-v3 state-only settings")
             elif args.action_preview_config:
-                if not networked:
-                    raise ValueError("action preview requires a network ROS mode")
-                preview_adapter = load_preview_adapter(Path(args.action_preview_config),
-                                                       state_only=args.ros_mode == "state-only")
-                if preview_adapter.policy_task in LAB_POLICY_IDS.values() and not execute_xyz:
-                    if args.policy_hz != preview_adapter.control.policy_hz:
-                        raise ValueError("Lab-v3 preview requires 8 Hz")
-                    if args.limits is None:
-                        raise ValueError("Lab-v3 preview requires site limits")
-                    limits = Limits.load(args.limits, reach_only=True)
-            elif execute_task and args.limits is None:
-                preview_adapter, limits = load_lab_controller("reach", None)
-            if execute_task and preview_adapter is not None and preview_adapter.policy_task == LAB_REACH_TASK:
-                if args.limits or args.reset_config:
-                    raise ValueError("lab-v3 action-task uses fixed limits and independent reset")
-                if limits is None:
-                    limits = Limits.lab_reach()
-            elif limits is None and args.limits is None:
-                parser.error("Provide --limits or select built-in Lab-v3 Reach with --lab-task reach")
-            if (preview_adapter is not None and preview_adapter.policy_task in MEASURED_POLICIES
-                    and args.policy_hz != preview_adapter.control.policy_hz):
-                raise ValueError(f"Policy requires --policy-hz {preview_adapter.control.policy_hz}")
-            if execute_xyz and preview_adapter is None:
-                raise ValueError("Policy execution requires the existing Policy YAML")
-            reach = execute_xyz and preview_adapter.policy_task in MEASURED_POLICIES
-            reach_only = (preview_adapter is not None and preview_adapter.policy_task in MEASURED_POLICIES
-                          and (execute_task or not execute_xyz) and not args.reset_config)
-            if limits is None and (reach or reach_only or args.reset_config):
-                limits = Limits.load(args.limits, require_approved_dynamics=reach, reach_only=reach_only)
-            if reach and preview_adapter.policy_task in LAB_POLICY_IDS.values():
-                if not execute_task:
-                    raise ValueError("lab-v3 execution requires action-task with gripper feedback")
-                if args.limits or args.reset_config:
-                    raise ValueError("Lab-v3 execution uses built-in limits and independent reset")
-                validate_lab_start(limits)
-            if args.reset_config:
-                from panda_deployment.episode_reset import ResetPlan
-                reset_plan = ResetPlan.load(Path(args.reset_config), limits)
+                preview_adapter = load_preview_adapter(Path(args.action_preview_config), state_only=True)
+                if (preview_adapter.policy_task in MEASURED_POLICIES
+                        and args.policy_hz != preview_adapter.control.policy_hz):
+                    raise ValueError("Preview frequency must match the policy")
+                limits = Limits.load(args.limits, reach_only=preview_adapter.policy_task in MEASURED_POLICIES)
         robotiq_message_type = robotiq_output_type = None
-        serve_feedback = (execute_task or reset_plan is not None
-                          or (args.mode == "serve" and args.robotiq_feedback == "true"))
-        if manual_gripper or serve_feedback:
-            if serve_feedback and not networked:
-                raise ValueError("Robotiq feedback requires a network ROS mode")
+        if manual_gripper or execute_task or args.robotiq_feedback == "true":
             try:
                 from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_input as robotiq_message_type
-                if manual_gripper or execute_task or reset_plan is not None:
+                if manual_gripper or execute_task:
                     from robotiq_2f_gripper_control.msg import Robotiq2FGripper_robot_output as robotiq_output_type
             except ImportError as exc:
                 raise RuntimeError("source the existing Robotiq driver Catkin setup to load its messages") from exc
-        check_ros_transport(networked=networked or manual_gripper)
+        check_ros_transport(networked=True)
         import rospy
         if manual_gripper:
             rospy.init_node("panda_manual_gripper", argv=[sys.argv[0]], anonymous=True,
@@ -875,42 +608,25 @@ def main(argv=None):
             return 0
         from std_msgs.msg import String
 
-        rospy.init_node("panda_hardware_controller" if args.mode == "serve" else "panda_manual_target",
-                        argv=[sys.argv[0], *launch_args], anonymous=args.mode == "send",
+        rospy.init_node("panda_hardware_controller", argv=[sys.argv[0], *launch_args], anonymous=False,
                         disable_rosout=True, disable_rostime=True)
-        if args.mode == "serve":
-            from std_srvs.srv import Trigger, TriggerResponse
-
-            check_names(rospy)
-            if limits is None:
-                limits = Limits.load(args.limits)
-            address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
-            if not address:
-                raise ValueError("set PANDA_ROBOT_ADDRESS locally")
-            if args.reviewed_home:
-                if (not execute_task or args.reviewed_home != (args.lab_task or "reach")
-                        or args.limits or args.reset_config or args.action_preview_config):
-                    raise ValueError("Reviewed Home task and built-in controller must match")
-                sdk, robot = open_robot(limits, address, reviewed_task=args.reviewed_home)
-            else:
-                sdk, robot = open_robot(limits, address)
-            serve_options = {} if reset_plan is None else dict(reset_plan=reset_plan, reset_output_type=robotiq_output_type)
-            if execute_task:
-                serve_options["trace_dir"] = Path(__file__).resolve().parents[1] / "outputs"
-            run_controller(rospy, String, Trigger, TriggerResponse, sdk, robot, limits,
-                           state_only=networked, robotiq_message_type=robotiq_message_type,
-                           preview_adapter=preview_adapter, execute_xyz=execute_xyz,
-                           robotiq_output_type=robotiq_output_type if execute_task else None, policy_hz=args.policy_hz,
-                           **serve_options)
+        check_names(rospy)
+        if limits is None:
+            limits = Limits.load(args.limits)
+        address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
+        if not address:
+            raise ValueError("set PANDA_ROBOT_ADDRESS locally")
+        if args.reviewed_home:
+            if (not execute_task or args.reviewed_home != (args.lab_task or "reach")
+                    or args.limits or args.reset_config or args.action_preview_config):
+                raise ValueError("Reviewed Home task and built-in controller must match")
+            sdk, robot = open_robot(limits, address, reviewed_task=args.reviewed_home)
         else:
-            request_arm = None
-            if args.arm:
-                from std_srvs.srv import Trigger
-
-                rospy.wait_for_service(ARM, timeout=3)
-                request_arm = rospy.ServiceProxy(ARM, Trigger)
-            command = send_target(rospy, String, args.target_base_m, request_arm=request_arm)
-            print(f"Submitted {command.session_id}/{command.sequence}; see /panda_hardware/receipt and /panda_hardware/result")
+            sdk, robot = open_robot(limits, address)
+        run_controller(rospy, String, sdk, robot, limits,
+                       robotiq_message_type=robotiq_message_type, preview_adapter=preview_adapter,
+                       robotiq_output_type=robotiq_output_type, policy_hz=args.policy_hz,
+                       trace_dir=Path(__file__).resolve().parents[1] / "outputs" if execute_task else None)
         return 0
     except KeyboardInterrupt:
         return 130

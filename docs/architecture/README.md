@@ -36,7 +36,7 @@ flowchart TD
 | action_adapter.py | Apply measured TCP geometry and convert actions to targets |
 | controller.py | Admit, supervise and stop motion |
 | gripper.py | Check Robotiq feedback, ownership and gripper commands |
-| episode_reset.py | Validate and execute separately requested resets |
+| episode_reset.py | Validate offline reset routes and preview geometry |
 
 The ROS node owns device connections and the polling loop. The controller
 reports accepted steps. A completed evaluation includes the fresh post-stop

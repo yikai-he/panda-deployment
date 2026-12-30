@@ -46,8 +46,8 @@ def test_controller_preview(task, tmp_path, monkeypatch):
     if task != "reach":
         with pytest.raises(ValueError, match="unsupported|tcp_offset_ee_m"):
             replace(req, execute_xyz=True, task=True)
-        with pytest.raises(ValueError, match="preview only"):
-            hardware.validate_interfaces(True, adapter, True, True, object, object, None, None, 8)
+        with pytest.raises(ValueError, match="preview only|hardware task"):
+            hardware.validate_interfaces(adapter, object, object, 8)
     width = .04 if task in DYNAMIC_TASKS else 0
     m = RobotMeasurement(1, (.4, 0, .2), (0, 0, 0, 1), (0,)*7, (0,)*7, (0,)*6, width, robot_mode="Idle")
     pose = np.eye(4)
@@ -139,12 +139,12 @@ def test_builtin_reach_read_only_launch(monkeypatch, flag, expected):
 
     monkeypatch.setattr(lab_task.subprocess, "call", launch)
     assert lab_task.main("controller", ["--task", "reach", flag, "--confirm-fci-and-collision-settings"]) == 0
-    limits = hardware.run_controller.call_args.args[6]
+    limits = hardware.run_controller.call_args.args[4]
     assert limits == hardware.load_lab_controller("reach", None)[1]
     assert limits.configuration_path == "builtin://lab-v3/reach"
     kw = hardware.run_controller.call_args.kwargs
-    assert kw["state_only"] and not kw["execute_xyz"] and kw["robotiq_output_type"] is None
-    assert hardware.validate_interfaces(**kw, execute_task=False, reset_plan=None, reset_output_type=None) == expected
+    assert kw["robotiq_output_type"] is None
+    assert hardware.validate_interfaces(**{key: value for key, value in kw.items() if key != "trace_dir"}) == expected
     if flag == "--preview-only":
         assert tuple(kw["preview_adapter"].tcp_offset_in_ee) == limits.tcp_offset_ee_m
 
@@ -231,5 +231,5 @@ def test_reviewed_home_launch_xml(monkeypatch, task, tmp_path):
                                          "--confirm-fci-and-collision-settings"]) == 0
     hardware.open_robot.assert_called_once_with(hardware.Limits.lab_task(task), "mock-address", reviewed_task=task)
     kw = hardware.run_controller.call_args.kwargs
-    assert kw["execute_xyz"] and kw["robotiq_output_type"] is object
+    assert kw["robotiq_output_type"] is object
     assert kw["preview_adapter"].policy_task == LAB_POLICY_IDS[task]

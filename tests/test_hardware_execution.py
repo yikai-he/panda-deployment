@@ -41,7 +41,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
     ("disconnect", "xyz_action_sender_disconnected"), ("grip", "lab_reach_gripper_not_closed"),
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
     ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
-    *((task, "task_step_limit") for task in OBJECT_TASKS),
+    *((task, "task_step_limit") for task in OBJECT_TASKS if task != "push_cube"),
     *((task + "_endpoint", "task_step_limit") for task in DYNAMIC_TASKS),
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
@@ -62,7 +62,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
 ])
 @pytest.mark.parametrize("direct", [False, True])
 def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
-    # Lab execution must work without the optional legacy reset module.
+    # Lab execution must work without the offline route planner.
     monkeypatch.setitem(sys.modules, "panda_deployment.episode_reset", None)
     clock, ros, grants = Clock(), FakeRos(), deque()
     for module in (hc, hc.ipc, fm, franky_readonly, motion_controller, gripper):
@@ -368,8 +368,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             old = wire
         ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=wire))
     ros.Subscriber(hc.STATE, str, publish, 1)
-    hc.run_controller(ros, str, object, object, rig.sdk, robot, limits, robotiq_message_type=NS,
-                      preview_adapter=adapter, execute_xyz=True, robotiq_output_type=NS,
+    hc.run_controller(ros, str, rig.sdk, robot, limits, robotiq_message_type=NS,
+                      preview_adapter=adapter, robotiq_output_type=NS,
                       trace_dir=tmp_path if hammer else None)
     if hammer:
         report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())

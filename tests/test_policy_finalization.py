@@ -88,7 +88,7 @@ def test_last_window(case, rig, monkeypatch):
             request = hc.ActionPreview(ctrl.session_id, ctrl.sequence, "b"*32, [sign]*3+[1], True, True, task)
             recent = [(ctrl.sequence, clock.ns, ctrl.measurement)]
             reply, candidate = hc.submit_xyz_action(ctrl, adapter, request, recent, arm_sequence,
-                                                    lambda: False, finish_task=False)
+                                                    lambda: False)
             assert reply["accepted"], reply
             assert candidate.delta_policy_world_m == pytest.approx((.02*sign,)*3)
             adapter.accept(candidate)

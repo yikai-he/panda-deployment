@@ -15,6 +15,7 @@ LAB_POLICY_IDS = {
 TASKS = tuple(LAB_POLICY_IDS)
 WINDOW_TASKS = ("window_open", "window_close")
 HOME_TASKS = ("reach", "push_cuboid", "button", *WINDOW_TASKS, "hammer")
+HARDWARE_POLICIES = tuple(LAB_POLICY_IDS[t] for t in HOME_TASKS)
 DYNAMIC_TASKS = ("push_cuboid", *WINDOW_TASKS, "hammer")
 OBJECT_TASKS = ("push_cube", "push_cuboid", "button", *WINDOW_TASKS)
 SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")

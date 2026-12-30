@@ -206,16 +206,23 @@ class Subscriber:
                 assert read_snapshot(ipc)["reader_status"] == "exited"
 
 
-def test_xyz_result_ignores_malformed_foreign_and_wrong_sequence():
+def test_task_results_skip_malformed_and_foreign_messages():
     from collections import deque
     from panda_deployment.control_protocol import MotionResult, encode
 
     session = "a" * 32
-    request = SimpleNamespace(session_id=session, state_sequence=5)
     results = deque(["{", encode(MotionResult("b" * 32, 5, 1, "completed")),
                      encode(MotionResult(session, 4, 2, "completed")),
                      encode(MotionResult(session, 5, 3, "stopped", "local_stop")), "next"])
-    result = ros_state_reader.wait_for_xyz_result(
-        SimpleNamespace(is_shutdown=lambda: False), None, None, results, request, None)
-    assert result["reason"] == "local_stop"
+    matching = ros_state_reader.session_results(results, session)
+    assert next(matching).command_sequence == 4
+    assert next(matching).reason == "local_stop"
     assert list(results) == ["next"]
+
+
+@pytest.mark.parametrize("task", [None, "panda-push-cube-v3", REACH_TASK, "panda-push-cube-lab-v3"])
+def test_task_sender_requires_hardware_policy(task):
+    policy = dict(task=task, sample_ns=10, action_ready_monotonic_ns=10, execution_mode="inference_only",
+                  source="native_sac", action_valid=True, observation_valid=True)
+    assert not ros_state_reader.fresh_task_decision(policy, 10)
+    assert ros_state_reader.fresh_task_decision(dict(policy, task="panda-reach-lab-v3"), 10)

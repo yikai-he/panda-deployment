@@ -21,7 +21,7 @@ def messages(*data):
     return channel
 
 
-@pytest.mark.parametrize("task", [[], [200, 0, 255], [1, 255, 0]])
+@pytest.mark.parametrize("task", [[200, 0, 255], [1, 255, 0]])
 def test_grant_wire_format_and_expiry(clock, task):
     packet = ipc.grant_message(clock.ns, task)
     assert packet.split() == [str(x).encode() for x in [clock.ns, *task]]
@@ -47,21 +47,11 @@ def test_invalid_or_future_grants_are_ignored(clock):
     assert ipc.poll_xyz_access(channel, True, Event()) is None
 
 
-def test_unconfigured_reset_replies_without_interrupting_lab_grant(clock):
-    import json
-
-    channel = Mock()
-    channel.recvfrom.side_effect = [
-        (b"preview-reset interactive", "preview"),
-        (f"confirm-reset {clock.ns} token".encode(), "confirm"),
-        (f"reset {clock.ns} digest".encode(), None),
-        (ipc.grant_message(clock.ns, [20, 10, 5]), None),
-        BlockingIOError(),
-    ]
+def test_old_xyz_and_reset_packets_cannot_authorize_motion(clock):
+    stamp = str(clock.ns).encode()
+    channel = messages(stamp, b"preview-reset interactive", b"confirm-reset " + stamp + b" token",
+                       b"reset " + stamp + b" digest")
     stop = Event()
-    assert ipc.poll_xyz_access(channel, True, stop, allow_preview=True) == [20, 10, 5]
+    assert ipc.poll_xyz_access(channel, True, stop) is None
     assert not stop.is_set()
-    assert [(address, json.loads(data)["error"]) for (data, address), _ in channel.sendto.call_args_list] == [
-        ("preview", "controller has no reset configuration loaded"),
-        ("confirm", "reset preview is no longer available"),
-    ]
+    channel.sendto.assert_not_called()

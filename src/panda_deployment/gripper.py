@@ -232,7 +232,6 @@ def send_gripper(ros, input_type, output_type, position, speed, force, *, precon
 
 ROBOTIQ_ACK_TIMEOUT_NS = 500_000_000
 FINAL_GRIP_WAIT_NS = 500_000_000
-GRIPPER_PERIOD_NS = 125_000_000
 
 
 class TargetEcho:
@@ -334,11 +333,13 @@ class TaskGripper:
         self.output_type = output_type
         self.settings = settings
         self.progress = progress
+        if fixed == dynamic:
+            raise ValueError("Select exactly one Lab gripper mode")
         self.fixed = fixed
         self.dynamic = dynamic
         self.healthy = healthy
         self.interrupted = interrupted
-        self.sent = self.pending = self.echo = self.paused = None
+        self.sent = self.echo = self.paused = None
         self.sent_ns = 0
         self.final_arrived = False
 
@@ -367,9 +368,6 @@ class TaskGripper:
         """Called only after XYZ acceptance. Never queue a skipped dynamic target."""
         if self.fixed:
             return  # Monitor the pre-positioned tool without commanding a squeeze.
-        if not self.dynamic:
-            self.pending = requested
-            return
         if hold:
             self.controller.diagnostics.action_events[hold] += 1
         else:
@@ -383,12 +381,6 @@ class TaskGripper:
                      xyz_submit_return_ns=submitted_ns, active_gripper_sent_ns=self.sent_ns)
         if not self.progress.remaining and hold != "failed":
             self.record_final(self.controller.gripper_sample, time.monotonic_ns(), "submitted")
-
-    def send_pending(self, now):
-        """Only legacy non-windowed tasks use a rate-limited pending slot."""
-        if self.pending is not None and now - self.sent_ns >= GRIPPER_PERIOD_NS and not self.interrupted():
-            self._send(self.pending)
-            self.pending = None
 
     def _observe_echo(self, sample, now):
         return self.echo.observe(sample, now, self.sent_ns + self.progress.period_ns,
@@ -482,7 +474,6 @@ class TaskGripper:
         return issue
 
     def stop(self):
-        self.pending = None
         if self.sent is None:
             return None, None
         position, sample = self.sent, self.controller.gripper_sample
@@ -502,30 +493,3 @@ class TaskGripper:
             except Exception:
                 self.controller.log.exception("Robotiq task stop submission failed")
         return "stop_unconfirmed", actual
-
-
-def restore_reset_gripper(ros, sub, pub, controller, output_type, target, interrupted, monitor):
-    """Stop the gripper on failed reset only if submission already began."""
-    submitted = False
-
-    def mark_submitted():
-        nonlocal submitted
-        if interrupted():
-            raise RuntimeError("Robotiq reset submission interrupted")
-        submitted = True
-
-    try:
-        return gripper_move(ros, sub, pub, lambda: controller.gripper_sample,
-                            output_type, *target, monitor=lambda: monitor(submitted),
-                            on_submit=mark_submitted)
-    except BaseException:
-        if submitted:
-            try:
-                check_gripper_owner(ros)
-                if pub.get_num_connections() != 1:
-                    raise RuntimeError("Robotiq stop connection unavailable")
-                stop_robotiq(pub, output_type, *target)
-            except Exception:
-                controller.log.exception("Robotiq reset stop could not be submitted")
-            controller.stop("reset_gripper_unconfirmed")
-        raise

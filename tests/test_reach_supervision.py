@@ -10,7 +10,7 @@ from panda_deployment.diagnostics import EpisodeDiagnostics, position_metrics
 
 from helpers.hardware import FakeRobot, reach_submission_fixture
 from helpers.limits import BASE, APPROVED, load
-from helpers.replay import replay, summaries
+from helpers.replay import summaries
 from scripts import panda_hardware_controller as hc
 
 
@@ -21,7 +21,8 @@ def test_reach_active_target_excess_keeps_original_stop(tmp_path, monkeypatch):
     c = hc.Controller(None, robot, limits, Mock(), stop_gripper=lambda: (None, None))
     c.read()
     c.read()
-    assert c.arm(policy=hc.REACH_TASK, steps=3) is None
+    c._admission_issue = Mock(return_value=None)  # Synthetic pose for active supervision.
+    assert c.arm(policy=hc.LAB_REACH_TASK, steps=3) is None
     c.start = c.sample
     c.status = "moving"
     c.deadline_ns = hc.time.monotonic_ns() + 1_000_000_000
@@ -29,7 +30,7 @@ def test_reach_active_target_excess_keeps_original_stop(tmp_path, monkeypatch):
                                 (.28, .125, .5), (0., 0., 0., 1.))
     c.diagnostics.request(1, c.command.target_ee_position_base_m)
     c.diagnostics.accept(hc.time.monotonic_ns(), False)
-    c.supervise(policy_task=hc.REACH_TASK)
+    c.supervise(policy_task=hc.LAB_REACH_TASK)
     row, = rows
     assert c.status == "fault" and c.fault_reason == "motion_supervision_failed"
     assert row["termination_category"] == "active_target_error"
@@ -139,26 +140,6 @@ def test_warning_transitions_and_fixed_target_window():
                        Mock(goal=(0, 0, 0), execution_tcp=(.01*(-1)**i, 0, 0)))
     assert monitor.trends["goal"] == "oscillating"
     assert {"goal_reversals", "observation_gap_s", "acceptance_gap_s"} <= monitor.stats.keys()
-
-
-@pytest.mark.parametrize("case", ["overwrite", "gap", "reject", "join"])
-def test_warnings_do_not_control_motion(tmp_path, monkeypatch, case):
-    from panda_deployment.reach_warnings import ReachWarnings
-    rows = summaries(monkeypatch)
-    with monkeypatch.context() as patch:
-        expected = replay(tmp_path, patch, hc.REACH_TASK, 17, case)
-    row, = rows
-    if case == "overwrite":
-        assert row["severity"] == "INFO" and expected[0] == 6
-        assert row["warning_summary"]["tracking_near_limit_m"]["maximum_value"] == pytest.approx(.017)
-    else:
-        assert row["severity"] == "FAULT"
-    if case in ("gap", "join"):
-        assert not row["warning_summary"]
-    if case == "join":
-        assert row["secondary_failures"][0]["severity"] == "FAULT"
-    monkeypatch.setattr(ReachWarnings, "motion", Mock(side_effect=RuntimeError("broken diagnostics")))
-    assert replay(tmp_path, monkeypatch, hc.REACH_TASK, 17, case) == expected
 
 
 def test_warning_queue_shutdown_and_full_channel():

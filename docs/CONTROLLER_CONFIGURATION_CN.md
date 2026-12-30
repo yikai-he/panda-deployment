@@ -36,7 +36,7 @@
 | max_state_age_ns、watchdog_timeout_ns | 有效上限 100000000 ns | 可选，正整数，与已有 100 ms 上限一起取最小值 |
 | motion_timeout_s、position_tolerance_m | 60 s、0.00025 m | 普通模式可选，后者为预览容差，上限 0.25 mm |
 
-**所有离线数值都是研究参考，未经现场批准。** 离线 JSON 沿用 approved_dynamics 字段表达原研究的三项合量。实机不会从该文件继承任何数值。其他入口的 Legacy 换算与首次单轴诊断的独立 2 mm、5 s 上限保持原规则。复位路线、夹爪和验证器另用 `--reset-config`，见[静态模板](../configs/episode_reset.example.json)和[动态模板](../configs/episode_reset_dynamic.example.json)。
+**所有离线数值都是研究参考，未经现场批准。** 离线 JSON 沿用 approved_dynamics 字段表达原研究的三项合量。实机不会从该文件继承任何数值。控制器拒绝非空 `--reset-config`。[静态模板](../configs/episode_reset.example.json)和[动态模板](../configs/episode_reset_dynamic.example.json)仅供 `./scripts/panda_reset --dry-run` 离线路线检查。
 
 ## Franky 规划因子
 

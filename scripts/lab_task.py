@@ -103,7 +103,6 @@ def start_controller(args, parser):
     reviewed = ["--reviewed-home", "--confirm-fci-and-collision-settings"]
     for command in (
         ["-B", *home, "--recover-startup", *reviewed],
-        ["-I", "-B", "scripts/controller_state_test.py", args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]],
         ["-B", *home, "--prepare-controller", *reviewed, "--auto-init"],
         ["-B", "scripts/panda_gripper_init.py", "--prepare-task", args.task, "--auto-init"],
     ):

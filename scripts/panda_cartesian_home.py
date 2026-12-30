@@ -92,7 +92,7 @@ def confirm_startup(kind, *, automatic=False):
 
 
 def recover_startup(robot, monitor):
-    # The next process independently requires fresh, stationary Idle samples.
+    # Home checks fresh Idle samples and confirms rest before motion.
     monitor()
     if not robot.poll_motion() or robot.state.robot_mode.name not in ("Idle", "Reflex"):
         raise RuntimeError("Startup recovery requires Idle or Reflex and no active motion")

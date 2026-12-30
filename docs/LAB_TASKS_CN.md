@@ -80,7 +80,7 @@ Reach 的 `episode.json` 保存 `minimum_tcp_distance_m` 和 `last_tcp_distance_
 
 六个实机任务都可以只用两个终端。以 Window Open 为例，切换任务时两机使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前不要使用单轮预授权。
 
-1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。SDK 检查通过后，在无活动运动且模式为 Idle 或 Reflex 时调用一次错误恢复。再采集 10 帧确认 Idle、无当前错误及停稳，完成任务 Home，最后按需准备夹爪端点。失败即中止，运行时故障不会触发这次启动恢复。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
+1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。SDK 检查通过后，在无活动运动且模式为 Idle 或 Reflex 时调用一次错误恢复。随后直接进入任务 Home，在运动前确认 Idle、无当前错误及停稳，最后按需准备夹爪端点。失败即中止，运行时故障不会触发这次启动恢复。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
 2. 等 Opti 显示 `Waiting for a new window_open policy` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
 初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。六个实机任务在 READY 待命时，若缺少相机采集时刻之后的机器人状态，最多等待 25 ms。Reach 和 Button 仅在未授权待命时等待，四个动态夹爪任务在运动时也等待。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)重新启动带 `--preview-ready` 的控制器复查握手。

@@ -690,7 +690,7 @@ def test_push_cube_has_no_reviewed_hardware_start(monkeypatch):
 
 
 @pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
-@pytest.mark.parametrize("failure", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("failure", [0, 1, 2, 3])
 @pytest.mark.parametrize("extra", [[], ["--auto-init"]])
 def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp_path):
     monkeypatch.setattr("panda_deployment.robot_state.XYZ_SOCKET", tmp_path / "fake.sock")
@@ -698,7 +698,7 @@ def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp
     from scripts import lab_session
     spawn = Mock(return_value=0)
     monkeypatch.setattr(lab_session, "launch_when_ready", spawn)
-    launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 5)])
+    launch = Mock(side_effect=[9 if i == failure else 0 for i in range(1, 4)])
     monkeypatch.setattr(lab_task.subprocess, "call", launch)
     monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(lab_task.os, "tcgetpgrp", lambda fd: lab_task.os.getpgrp())
@@ -707,15 +707,14 @@ def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp
                                       "--confirm-fci-and-collision-settings", *extra])
     assert rc == (9 if failure else 0)
     calls = [c.args[0] for c in launch.call_args_list]
-    assert len(calls) == (failure or 4)
+    assert len(calls) == (failure or 3)
+    assert all("scripts/controller_state_test.py" not in cmd for cmd in calls)
     reviewed = ["--reviewed-home", "--confirm-fci-and-collision-settings"]
     assert calls[0][-5:] == ["--task", task, "--recover-startup", *reviewed]
     if len(calls) > 1:
-        assert calls[1][-4:] == ["scripts/controller_state_test.py", task, "--read", "mock"]
+        assert calls[1][-6:] == ["--task", task, "--prepare-controller", *reviewed, "--auto-init"]
     if len(calls) > 2:
-        assert calls[2][-6:] == ["--task", task, "--prepare-controller", *reviewed, "--auto-init"]
-    if len(calls) > 3:
-        assert calls[3][-3:] == ["--prepare-task", task, "--auto-init"]
+        assert calls[2][-3:] == ["--prepare-task", task, "--auto-init"]
     if failure:
         spawn.assert_not_called()
     else:
@@ -768,7 +767,7 @@ def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task, extr
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
     args = ["--task", task, "--start", "--reviewed-home", "--confirm-fci-and-collision-settings",
             *extra, flag]
-    launch.side_effect = [0, 0, 0, 9]
+    launch.side_effect = [0, 0, 9]
     assert lab_task.main("controller", args) == 9
     spawn.assert_not_called()
     launch.side_effect = None
@@ -781,7 +780,7 @@ def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task, extr
     robot_state.XYZ_SOCKET.touch()
     with pytest.raises(SystemExit):
         lab_task.main("controller", args)
-    assert launch.call_count == 8
+    assert launch.call_count == 6
 
 def test_hammer_open_x_home_rejects_legacy_policy_id():
     from panda_deployment.lab_tasks import LAB_POLICY_IDS, TASK_BY_POLICY

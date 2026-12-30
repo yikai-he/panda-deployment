@@ -215,6 +215,45 @@ def test_setup_failure_never_creates_sender(monkeypatch, tmp_path, exit_code, re
     assert child.send_signal.call_count == int(exit_code is None)
 
 
+@pytest.mark.parametrize("failure", ["publisher", "model", "reader"])
+def test_shutdown_failure_still_cleans_up_owned_processes(monkeypatch, tmp_path, failure):
+    monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("REACH_POLICY_PYTHON", "/example/python")
+    monkeypatch.setattr(session, "ROOT", tmp_path)
+    ros, owned, model, summary = Mock(), Mock(), Mock(), Mock()
+    owned.poll.return_value = model.poll.return_value = None
+    monkeypatch.setattr(session.subprocess, "Popen", Mock(side_effect=[owned, model]))
+    monkeypatch.setattr(session, "_wait_for_idle", Mock(return_value={}))
+    monkeypatch.setattr(session, "_wait_for_setup", Mock(side_effect=RuntimeError("setup failed")))
+    monkeypatch.setattr(session, "print_summary", summary)
+    operations = {"publisher": ros.Publisher.return_value.unregister,
+                  "model": model.send_signal, "reader": owned.send_signal}
+    operations[failure].side_effect = RuntimeError(failure)
+    with pytest.raises(RuntimeError, match=failure):
+        session.policy(ros, str)
+    for operation in operations.values():
+        operation.assert_called_once()
+    ros.Subscriber.return_value.unregister.assert_called_once()
+    summary.assert_called_once()
+
+
+def test_window_review_leaves_external_reader_running(monkeypatch, tmp_path):
+    configure_grip(monkeypatch)
+    monkeypatch.setenv("ROS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("REACH_POLICY_PYTHON", "/example/python")
+    (tmp_path / session.STATE_FILE).touch()
+    monkeypatch.setattr(session.reader, "read_snapshot", lambda d: {"reader_status": "receiving"})
+    monkeypatch.setattr(session, "_wait_for_idle", Mock(return_value={}))
+    ros, launch, review = Mock(), Mock(), Mock()
+    monkeypatch.setattr(session.subprocess, "Popen", launch)
+    monkeypatch.setattr(session.subprocess, "run", review)
+    session.policy(ros, str, "window_open", review=True)
+    assert review.call_args.args[0][2] == "scripts/window_review.py"
+    launch.assert_not_called()
+    ros.Publisher.assert_not_called()
+    ros.Subscriber.return_value.unregister.assert_called_once()
+
+
 def configure_grip(monkeypatch):
     from panda_deployment import lab_tasks
     monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", dict(

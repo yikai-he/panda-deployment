@@ -1,6 +1,6 @@
 """One Lab-v3 session with manual or single-use local authorization."""
 from collections import deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import fcntl
 from itertools import chain
 import json
@@ -289,36 +289,176 @@ def policy_output(task, trial=None, *, review=False):
     return parent / (task + "_real_" + uuid.uuid4().hex)
 
 
+def _wait_for_idle(ros, task, directory, owned):
+    endpoint = "open" if task in DYNAMIC_TASKS else "closed"
+    deadline = time.monotonic() + 15
+    while True:
+        if owned and owned.poll() is not None:
+            raise RuntimeError("Reader startup failed, check existing Reader")
+        if (directory / STATE_FILE).exists():
+            initial = reader.fresh_controller_snapshot(directory, "disarmed")
+            if initial and idle(initial["controller_state"], task):
+                return initial
+        if time.monotonic() > deadline or ros.is_shutdown():
+            raise RuntimeError(f"No fresh disarmed/Idle {task} controller with confirmed {endpoint} gripper")
+        time.sleep(.05)
+
+
+def _wait_for_setup(ros, task, directory, initial, model, output):
+    session = initial["controller_state"]["session_id"]
+    setup = output / "setup.json"
+    deadline = time.monotonic() + 300
+    while not setup.is_file():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Policy setup timed out")
+        code = model.poll()
+        if code is not None:
+            raise RuntimeError(f"Policy exited before setup (code {code}). Inspect {output}/frames.jsonl")
+        if ros.is_shutdown():
+            raise RuntimeError("ROS shut down during policy setup")
+        snap = reader.fresh_controller_snapshot(directory, "disarmed")
+        if (not snap or snap["session_id"] != initial["session_id"]
+                or snap["controller_state"]["session_id"] != session
+                or not idle(snap["controller_state"], task)):
+            raise RuntimeError("Robot session lost or no longer disarmed/Idle during setup")
+        time.sleep(.1)
+    data = json.loads(setup.read_text())
+    if data.get("setup_valid") is not True or data["task"] != task:
+        raise RuntimeError(f"Invalid {task} setup")
+    if dict(graph(ros)[0]).get(ACTION_PREVIEW_TOPIC):
+        raise RuntimeError("Another action sender is running")
+    return data
+
+
+class _PolicyReady:
+    """One automatic offer per session. Manual READY may return after tracking recovers."""
+
+    def __init__(self, ros, string, task, directory, output):
+        self.directory, self.output = directory, output
+        self.ros, self.string, self.task = ros, string, task
+        self.label = task.upper()
+        self.once = ros.Publisher(ready_topic(task) + "_once", string, queue_size=1)
+        self.manual = self.last_ready = self.boundary = None
+        self.auto_pending = self.withdrawn = False
+
+    def close_once(self):
+        if self.once is not None:
+            self.once.unregister()
+            self.once = None
+
+    def cancel_once(self, reason):
+        if self.once is None:
+            return
+        self.close_once()
+        message = f"{self.label} automatic start cancelled ({reason})."
+        if self.auto_pending:
+            raise RuntimeError(message + " Start a new session.")
+        print(message, flush=True)
+
+    def observe(self, row):
+        scheduler = row.get("scheduler")
+        if self.manual is not None and scheduler == "arm_transition":
+            # Never refresh READY or send an action from a mixed-state frame.
+            self.boundary = row["task_start_sequence"]
+            if (type(self.boundary) is not int or self.last_ready is None
+                    or not 0 <= time.monotonic_ns() - self.last_ready <= 200_000_000):
+                raise RuntimeError("Authorization transition without fresh READY")
+            return
+        self.last_ready = row.get("acquisition_monotonic_ns") if scheduler == "setup_ready" else None
+        # A later valid row in the same read must not hide a loss.
+        if self.manual is not None and self.last_ready is None and not row.get("policy"):
+            self.withdrawn = True
+            self.cancel_once(scheduler)
+
+    def publish(self, state, eligible, data):
+        if self.manual is None:
+            self.manual = self.ros.Publisher(ready_topic(self.task), self.string, queue_size=1)
+            if "placement" in data:
+                print(data["placement"]["message"], flush=True)
+            if self.once is not None and eligible:
+                print(f"{self.label} READY. A pending Opti grant can start motion now.", flush=True)
+            else:
+                print(f"{self.label} manual mode only. Automatic start unavailable.", flush=True)
+            print("Manual start only if no waiter is active: check", self.output / "setup.png",
+                  f"then on Opti: {command(self.task)} run --reviewed-home", flush=True)
+        self.manual.publish(state["session_id"])
+        if self.once is not None:
+            # A connected one-shot waiter may already have sent its grant.
+            self.auto_pending = self.auto_pending or (eligible and bool(self.once.get_num_connections()))
+            self.once.publish(f"{state['session_id']} {state['timestamp_ns']}" if eligible else "cancel")
+
+    def wait(self, endpoints, initial, model, data, eligible):
+        session = initial["controller_state"]["session_id"]
+        # Drain idle records continuously. Never replay a backlog after a long wait.
+        rows = reader.live_policy_rows(self.output / "frames.jsonl", latest=True, on_record=self.observe)
+        next(rows)
+        try:
+            while not self.ros.is_shutdown():
+                code = model.poll()
+                if code is not None:
+                    raise RuntimeError(f"Policy exited before start (code {code})")
+                issue = reader.connection_issue(endpoints)
+                if issue:
+                    raise RuntimeError(f"{issue} before start")
+                snap = reader.fresh_controller_snapshot(self.directory, "disarmed", "armed")
+                if not snap or snap["session_id"] != initial["session_id"]:
+                    raise RuntimeError("Stale or changed Reader")
+                state = snap["controller_state"]
+                if state["session_id"] != session:
+                    raise RuntimeError("Controller session changed")
+                armed = state["controller_status"] == "armed"
+                if not armed and not idle(state, self.task):
+                    raise RuntimeError("Unexpected state before start")
+                # Drain invalidations even when armed arrives before this poll.
+                self.withdrawn = False
+                decision = next(rows)
+                age = time.monotonic_ns() - self.last_ready if self.last_ready is not None else None
+                fresh = age is not None and 0 <= age <= 200_000_000
+                if armed or decision or self.boundary is not None:
+                    if self.manual is None or self.withdrawn or (not decision and not fresh):
+                        raise RuntimeError("Authorization arrived without READY or after READY was withdrawn")
+                    if not armed or self.boundary is not None:
+                        snap = reader.fresh_controller_snapshot(self.directory, "armed")
+                        if (not snap or snap["session_id"] != initial["session_id"]
+                                or snap["controller_state"]["session_id"] != session):
+                            raise RuntimeError("Unexpected decision before start")
+                        state = snap["controller_state"]
+                        if self.boundary is not None and (
+                                state.get("task_start_sequence") != self.boundary or state.get("task_steps") != 0):
+                            raise RuntimeError("Controller grant changed during authorization transition")
+                    return snap, chain([decision], rows) if decision else rows
+                if fresh:
+                    self.publish(state, eligible, data)
+                elif self.manual is not None:
+                    self.cancel_once("no READY" if age is None else f"frame age {age / 1e6:.1f} ms")
+                    self.manual.unregister()
+                    self.manual = None
+                    print(f"{self.label} paused. Waiting for fresh aligned tracking.", flush=True)
+                time.sleep(.02)
+            raise RuntimeError("ROS shut down before start")
+        finally:
+            if self.manual is not None:
+                self.manual.unregister()
+                self.manual = None
+
+
 def policy(ros, string, task="reach", *, review=False, trial=None):
     output = policy_output(task, trial, review=review)
     session_grip(task)
-    endpoint = "open" if task in DYNAMIC_TASKS else "closed"
-    label = task.upper()
     directory = Path(os.environ["ROS_STATE_DIR"])
-    owned = model = once = reports = None
+    owned = model = ready = reports = None
     messages = deque(maxlen=4)
     result = {}
     try:
         if not review:
-            once = ros.Publisher(ready_topic(task) + "_once", string, queue_size=1)
+            ready = _PolicyReady(ros, string, task, directory, output)
         with suppress(Exception):
             reports = ros.Subscriber(THRESHOLD_TOPIC, string, lambda msg: messages.append(msg.data), queue_size=4)
         # A running external Reader owns its own lifetime and IPC lock.
         if not (directory / STATE_FILE).exists() or reader.read_snapshot(directory)["reader_status"] in ("stopped", "exited"):
             owned = subprocess.Popen(["bash", "scripts/start_ros_reader.sh"])
-        deadline = time.monotonic() + 15
-        while True:
-            if owned and owned.poll() is not None:
-                raise RuntimeError("Reader startup failed, check existing Reader")
-            if (directory / STATE_FILE).exists():
-                initial = reader.fresh_controller_snapshot(directory, "disarmed")
-                if initial and idle(initial["controller_state"], task):
-                    break
-            if time.monotonic() > deadline or ros.is_shutdown():
-                raise RuntimeError(f"No fresh disarmed/Idle {task} controller with confirmed {endpoint} gripper")
-            time.sleep(.05)
-        session = initial["controller_state"]["session_id"]
-        print(f"{label} output", output, flush=True)
+        initial = _wait_for_idle(ros, task, directory, owned)
+        print(f"{task.upper()} output", output, flush=True)
         env = os.environ.copy()
         env["PANDA_PARENT_SUMMARY"] = "1"
         env.pop("PYTHONPATH", None)
@@ -332,131 +472,12 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                                   "--task", task, "--inference-only",
                                   "--visualize", "--checkpoint", str(bundled_checkpoint(task)),
                                   "--output", str(output)], env=env)
-        setup = output / "setup.json"
-        deadline = time.monotonic() + 300
-        while not setup.is_file():
-            if time.monotonic() >= deadline:
-                raise RuntimeError("Policy setup timed out")
-            code = model.poll()
-            if code is not None:
-                raise RuntimeError(f"Policy exited before setup (code {code}). Inspect {output}/frames.jsonl")
-            if ros.is_shutdown():
-                raise RuntimeError("ROS shut down during policy setup")
-            snap = reader.fresh_controller_snapshot(directory, "disarmed")
-            if (not snap or snap["session_id"] != initial["session_id"]
-                    or snap["controller_state"]["session_id"] != session
-                    or not idle(snap["controller_state"], task)):
-                raise RuntimeError("Robot session lost or no longer disarmed/Idle during setup")
-            time.sleep(.1)
-        data = json.loads(setup.read_text())
-        if data.get("setup_valid") is not True or data["task"] != task:
-            raise RuntimeError(f"Invalid {task} setup")
-        if dict(graph(ros)[0]).get(ACTION_PREVIEW_TOPIC):
-            raise RuntimeError("Another action sender is running")
-
+        data = _wait_for_setup(ros, task, directory, initial, model, output)
+        eligible = auto_eligible(task, data)
         log = output / "frames.jsonl"
 
-        eligible = auto_eligible(task, data)
-
         def wait_task(endpoints):
-            nonlocal once
-            # Drain idle records continuously. Never replay a backlog after a long wait.
-            last_ready = None
-            ready = None
-            auto_pending = False
-            withdrawn = False
-            boundary = None
-
-            def cancel_once(reason):
-                nonlocal once
-                if once is not None:
-                    once.unregister()
-                    once = None
-                    if auto_pending:
-                        raise RuntimeError(f"{label} automatic start cancelled ({reason}). Start a new session.")
-                    print(f"{label} automatic start cancelled ({reason}).", flush=True)
-
-            def observe(row):
-                nonlocal last_ready, withdrawn, boundary
-                scheduler = row.get("scheduler")
-                if ready is not None and scheduler == "arm_transition":
-                    # Never refresh READY or send an action from a mixed-state frame.
-                    boundary = row["task_start_sequence"]
-                    if (type(boundary) is not int or last_ready is None
-                            or not 0 <= time.monotonic_ns() - last_ready <= 200_000_000):
-                        raise RuntimeError("Authorization transition without fresh READY")
-                    return
-                last_ready = row.get("acquisition_monotonic_ns") if scheduler == "setup_ready" else None
-                # A later valid row in the same read must not hide a loss.
-                if ready is not None and last_ready is None and not row.get("policy"):
-                    withdrawn = True
-                    cancel_once(scheduler)
-
-            rows = reader.live_policy_rows(log, latest=True, on_record=observe)
-            next(rows)
-            try:
-                while not ros.is_shutdown():
-                    code = model.poll()
-                    if code is not None:
-                        raise RuntimeError(f"Policy exited before start (code {code})")
-                    issue = reader.connection_issue(endpoints)
-                    if issue:
-                        raise RuntimeError(f"{issue} before start")
-                    snap = reader.fresh_controller_snapshot(directory, "disarmed", "armed")
-                    if not snap or snap["session_id"] != initial["session_id"]:
-                        raise RuntimeError("Stale or changed Reader")
-                    state = snap["controller_state"]
-                    if state["session_id"] != session:
-                        raise RuntimeError("Controller session changed")
-                    armed = state["controller_status"] == "armed"
-                    if not armed and not idle(state, task):
-                        raise RuntimeError("Unexpected state before start")
-                    # Drain invalidations even when armed arrives before this poll.
-                    withdrawn = False
-                    decision = next(rows)
-                    age = time.monotonic_ns() - last_ready if last_ready is not None else None
-                    fresh = age is not None and 0 <= age <= 200_000_000
-                    if armed or decision or boundary is not None:
-                        if ready is None or withdrawn or (not decision and not fresh):
-                            raise RuntimeError("Authorization arrived without READY or after READY was withdrawn")
-                        if not armed or boundary is not None:
-                            snap = reader.fresh_controller_snapshot(directory, "armed")
-                            if (not snap or snap["session_id"] != initial["session_id"]
-                                    or snap["controller_state"]["session_id"] != session):
-                                raise RuntimeError("Unexpected decision before start")
-                            state = snap["controller_state"]
-                            if boundary is not None and (state.get("task_start_sequence") != boundary
-                                                         or state.get("task_steps") != 0):
-                                raise RuntimeError("Controller grant changed during authorization transition")
-                        return snap, chain([decision], rows) if decision else rows
-                    if not fresh:
-                        if ready is not None:
-                            cancel_once("no READY" if age is None else f"frame age {age / 1e6:.1f} ms")
-                            ready.unregister()
-                            ready = None
-                            print(f"{label} paused. Waiting for fresh aligned tracking.", flush=True)
-                    else:
-                        if ready is None:
-                            ready = ros.Publisher(ready_topic(task), string, queue_size=1)
-                            if "placement" in data:
-                                print(data["placement"]["message"], flush=True)
-                            if once is not None and eligible:
-                                print(f"{label} READY. A pending Opti grant can start motion now.", flush=True)
-                            else:
-                                print(f"{label} manual mode only. Automatic start unavailable.", flush=True)
-                            print("Manual start only if no waiter is active: check", output / "setup.png",
-                                  f"then on Opti: {command(task)} run --reviewed-home", flush=True)
-                        ready.publish(session)
-                        if once is not None:
-                            # A connected one-shot waiter may already have sent its grant.
-                            auto_pending = auto_pending or (eligible and bool(once.get_num_connections()))
-                            once.publish(f"{session} {state['timestamp_ns']}" if eligible else "cancel")
-                    time.sleep(.02)
-                raise RuntimeError("ROS shut down before start")
-            finally:
-                if ready is not None:
-                    ready.unregister()
-                    ready = None
+            return ready.wait(endpoints, initial, model, data, eligible)
 
         def send(record):
             return reader.send_action_preview(ros, string, directory, execute_task_log=log,
@@ -467,12 +488,14 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
         if exit_code or result.get("episode_outcome") not in ("horizon", "success"):
             raise SystemExit(1)  # The final summary below reports the actual stop reason.
     finally:
-        if once is not None:
-            once.unregister()
+        # Cleanup must still reach the owned Reader if publisher or model shutdown fails.
         try:
-            stop_child(model)
+            with ExitStack() as children:
+                children.callback(stop_child, owned)
+                children.callback(stop_child, model)
+                if ready is not None:
+                    ready.close_once()
         finally:
-            stop_child(owned)
             report = None
             if reports is not None:
                 with suppress(Exception):

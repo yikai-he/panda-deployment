@@ -6,6 +6,7 @@ import math
 import os
 import subprocess
 import time
+import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
@@ -470,6 +471,78 @@ def execute_episode_reset(controller, plan, interrupted, publish_state, gripper_
     finally:
         controller.limits = task_limits
         controller.resetting = False
+
+
+class ResetRequests:
+    """Keep one preview and one single-use reset authorization on the controller thread."""
+
+    def __init__(self, plan, controller, stop, interrupted, reply):
+        self.plan = plan
+        self.digest = plan.config_sha256.encode("ascii") if plan is not None else None
+        self.controller = controller
+        self.stop = stop
+        self.interrupted = interrupted
+        self.reply = reply
+        self.preview = self.prepared = self.pending = None
+        self.last_stamp = 0
+
+    def queue_preview(self, address, digest):
+        if self.plan is None:
+            self.reply(address, {"error": "controller has no reset configuration loaded"})
+            return
+        if digest == b"interactive":
+            self.stop.set()
+        self.preview = address, digest
+
+    def show_preview(self, active, read, gripper_idle):
+        address, digest = self.preview
+        self.preview = None
+        interactive = digest == b"interactive"
+        controller = self.controller
+        try:
+            if not interactive and digest != self.digest:
+                raise ValueError("reset preview configuration digest mismatch")
+            if (controller.status not in ("disarmed", "stopped") or controller.fault_reason is not None
+                    or active or self.interrupted()):
+                raise ValueError("reset preview requires an idle controller with no active policy authorization")
+            result, prepared = prepare_reset_preview(
+                controller, self.plan, interactive, lambda: read(interactive), gripper_idle,
+            )
+            if interactive:
+                token = uuid.uuid4().hex
+                self.prepared = address, token.encode("ascii"), prepared
+                result.update(confirmation_token=token, waypoint_timeout_s=controller.limits.timeout)
+        except (ValueError, RuntimeError) as exc:
+            result = {"error": str(exc)}
+        self.reply(address, result)
+
+    def confirm(self, address, stamp, token):
+        if (self.prepared is None or self.prepared[:2] != (address, token)
+                or self.controller.status != "stopped" or self.controller.fault_reason is not None
+                or self.interrupted() or self.pending is not None or stamp <= self.last_stamp):
+            self.reply(address, {"error": "reset preview is no longer available"})
+            return
+        self.pending = address, self.prepared[2]
+        self.prepared = None
+        self.last_stamp = stamp
+
+    def request(self, stamp):
+        if stamp > self.last_stamp:
+            self.last_stamp = stamp
+            if self.pending is None:
+                self.pending = None, None  # Direct authorization has no reply address or preview.
+
+    def take(self):
+        request = self.pending
+        if request is not None:
+            self.pending = self.prepared = None
+        return request
+
+    def cancel(self):
+        # Keep the queued preview for processing after the stop, but revoke all authorizations.
+        if self.pending is not None and self.pending[0]:
+            self.reply(self.pending[0], {"error": "episode reset interrupted"})
+        self.pending = self.prepared = None
 
 
 def prepare_reset_preview(controller, reset_plan, interactive, read, reset_gripper_idle):

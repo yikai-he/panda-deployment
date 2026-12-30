@@ -158,11 +158,11 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, separate_box, rese
         if plan.workspace:
             controller.read()
             assert "outside" in controller._admission_issue()
-            result, _ = hardware.prepare_reset_preview(controller, plan, False, Mock(), lambda: True)
+            result, _ = episode_reset.prepare_reset_preview(controller, plan, False, Mock(), lambda: True)
             assert result["reset_workspace_base_m"]["review"] == "fixture"
             assert controller.limits is limits
             with pytest.raises(RuntimeError, match="preview interrupted"):
-                hardware.prepare_reset_preview(controller, plan, True,
+                episode_reset.prepare_reset_preview(controller, plan, True,
                                                Mock(side_effect=RuntimeError("preview interrupted")), lambda: True)
             assert controller.limits is limits
             controller._admission_issue.reset_mock()
@@ -374,3 +374,70 @@ def test_recording_fixed_home_and_bad_data(reset_files):
         preview([], config, limits)
     with pytest.raises(ValueError):
         preview(["libfranka: connection refused"], config, limits)
+
+
+@pytest.fixture
+def requests_for_reset(monkeypatch):
+    from threading import Event
+
+    stop = Event()
+    plan = SimpleNamespace(config_sha256="approved")
+    controller = SimpleNamespace(status="stopped", fault_reason=None, limits=SimpleNamespace(timeout=2))
+    requests = episode_reset.ResetRequests(plan, controller, stop, stop.is_set, Mock())
+    monkeypatch.setattr(episode_reset, "prepare_reset_preview", Mock(return_value=({}, "route")))
+    return requests
+
+
+def test_reset_confirmation_is_bound_to_sender_token_and_one_stop(requests_for_reset):
+    requests = requests_for_reset
+    requests.queue_preview("client", b"interactive")
+    assert requests.stop.is_set()
+    requests.cancel()
+    requests.stop.clear()
+    requests.show_preview(False, Mock(), Mock())
+    token = requests.reply.call_args.args[1]["confirmation_token"].encode()
+    requests.confirm("other", 1, token)
+    requests.confirm("client", 1, b"wrong")
+    assert requests.take() is None
+    requests.confirm("client", 1, token)
+    assert requests.take() == ("client", "route")
+    requests.confirm("client", 2, token)
+    assert requests.take() is None
+
+
+def test_stop_revokes_confirmed_reset_and_rejects_replayed_stamp(requests_for_reset):
+    requests = requests_for_reset
+    requests.queue_preview("client", b"interactive")
+    requests.stop.clear()
+    requests.show_preview(False, Mock(), Mock())
+    token = requests.reply.call_args.args[1]["confirmation_token"].encode()
+    requests.confirm("client", 5, token)
+    requests.cancel()
+    requests.reply.assert_called_with("client", {"error": "episode reset interrupted"})
+    requests.request(5)
+    assert requests.take() is None
+
+
+@pytest.mark.parametrize("digest,active", [(b"wrong", False), (b"approved", True)])
+def test_preview_refused_before_route_validation(requests_for_reset, digest, active):
+    requests = requests_for_reset
+    requests.queue_preview("client", digest)
+    requests.show_preview(active, Mock(), Mock())
+    assert "error" in requests.reply.call_args.args[1]
+    episode_reset.prepare_reset_preview.assert_not_called()
+
+
+def test_reset_socket_checks_digest_age_and_duplicates(requests_for_reset):
+    requests = requests_for_reset
+    channel = Mock()
+    stamp = time.monotonic_ns()
+    def poll(message):
+        channel.recvfrom.side_effect = [(message, "client"), BlockingIOError()]
+        hardware.poll_xyz_access(channel, False, requests.stop, reset=requests)
+        return requests.take()
+
+    assert poll(f"reset {stamp} wrong".encode()) is None
+    assert poll(b"reset 1 approved") is None
+    message = f"reset {stamp} approved".encode()
+    assert poll(message) == (None, None)
+    assert poll(message) is None

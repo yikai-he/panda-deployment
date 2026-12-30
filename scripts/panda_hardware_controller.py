@@ -49,7 +49,7 @@ from panda_deployment.gripper import (
     restore_reset_gripper, lab_closed, lab_open, load_gripper_profile, send_gripper,
 )
 from panda_deployment.episode_reset import (
-    VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
+    VALIDATOR_TIMEOUT_S, ResetPlan, ResetRequests, execute_episode_reset, read_reset_state,
 )
 from panda_deployment.perception.transforms import transform_point
 from panda_deployment.robot_state import XYZ_SOCKET, private_directory
@@ -109,7 +109,7 @@ def load_preview_adapter(path, *, state_only=False):
                          policy_task=config.get("task", PUSH_TASK), diagnostic_goal_world_m=reference)
 
 
-def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0, reset=None, reset_digest=None, preview_reset=None, confirm_reset=None):
+def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0, reset=None, allow_preview=False):
     grant = None
     for _ in range(16):
         try:
@@ -120,21 +120,21 @@ def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0, reset=None, reset_d
             stop.set()
             return None
         fields = data.split()
-        if preview_reset is not None and address and len(fields) == 2 and fields[0] == b"preview-reset":
-            preview_reset(address, fields[1])
+        if reset is not None and allow_preview and address and len(fields) == 2 and fields[0] == b"preview-reset":
+            reset.queue_preview(address, fields[1])
             continue
-        if confirm_reset is not None and address and len(fields) == 3 and fields[0] == b"confirm-reset":
+        if reset is not None and len(fields) == 3 and fields[0] in (b"reset", b"confirm-reset"):
             stamp = int(fields[1]) if fields[1].isdigit() else 0
-            if stamp and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
-                confirm_reset(address, stamp, fields[2])
-            continue
-        if reset is not None and len(fields) == 3 and fields[0] == b"reset":
-            stamp = int(fields[1]) if fields[1].isdigit() else 0
-            if stamp and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
-                if fields[2] != reset_digest:
+            if not stamp or not within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
+                continue
+            if fields[0] == b"confirm-reset":
+                if allow_preview and address:
+                    reset.confirm(address, stamp, fields[2])
+            elif reset.digest is not None:
+                if fields[2] == reset.digest:
+                    reset.request(stamp)
+                else:
                     logging.getLogger("rosout.panda_hardware").warning("Episode reset refused: route digest mismatch")
-                    continue
-                reset(stamp)
             continue
         if arm and len(fields) in (1, 4) and all(field.isdigit() for field in fields):
             stamp, *task = map(int, fields)
@@ -249,11 +249,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     max_increment_m = limits.push_increment_m(task_period_ns) if policy_task == PUSH_TASK else None
     pending = deque(maxlen=1)
     arm, stop, shutdown = threading.Event(), threading.Event(), threading.Event()
-    reset_requested = threading.Event() if reset_plan is not None else None
-    reset_digest = reset_plan.config_sha256.encode("ascii") if reset_plan is not None else None
-    reset_previews = deque(maxlen=1)
-    prepared_reset = confirmed_reset = None
-    last_reset_request_ns = 0
     resources = []
     controller = None
     xyz_channel = xyz_candidate = xyz_request = None
@@ -265,35 +260,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
 
-    def request_reset(stamp):
-        nonlocal last_reset_request_ns
-        if stamp > last_reset_request_ns:
-            last_reset_request_ns = stamp
-            reset_requested.set()
-
-    reset_callback = request_reset if reset_plan is not None else None
-
-    def queue_reset_preview(address, digest):
-        if reset_plan is None:
-            send_reset_preview(xyz_channel, address, {"error": "controller has no reset configuration loaded"})
-            return
-        if digest == b"interactive":
-            stop.set()
-        reset_previews.append((address, digest))
-
-    def confirm_reset(address, stamp, token):
-        nonlocal prepared_reset, confirmed_reset
-        if (prepared_reset is None or prepared_reset[:2] != (address, token)
-                or controller.status != "stopped" or controller.fault_reason is not None or interrupted()
-                or reset_requested.is_set() or stamp <= last_reset_request_ns):
-            send_reset_preview(xyz_channel, address, {"error": "reset preview is no longer available"})
-            return
-        confirmed_reset = (address, prepared_reset[2])
-        prepared_reset = None
-        request_reset(stamp)
-
     def xyz_interrupted():
-        poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
+        poll_xyz_access(xyz_channel, None, stop, reset=reset)
         return interrupted() or preview_sub.get_num_connections() != 1
 
     def hold_registration(request, now):
@@ -424,7 +392,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
 
     def window_check(last_grip):
-        poll_xyz_access(xyz_channel, None, stop, reset=reset_callback, reset_digest=reset_digest)
+        poll_xyz_access(xyz_channel, None, stop, reset=reset)
         sample = controller.gripper_sample
         now = time.monotonic_ns()
         issue = None
@@ -456,30 +424,9 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         registers = sample["registers"]
         return (registers["gGTO"], registers["gOBJ"]) != (1, 0)
 
-    def preview_reset(address, digest):
-        nonlocal prepared_reset
-        interactive = digest == b"interactive"
-
-        def read():
-            publish = publish_reset_state if interactive else lambda state: state_pub.publish(encode(state))
-            read_reset_state(controller, reset_interrupted, publish)
-
-        try:
-            if not interactive and digest != reset_digest:
-                raise ValueError("reset preview configuration digest mismatch")
-            if (controller.status not in ("disarmed", "stopped") or controller.fault_reason is not None
-                    or arm.is_set() or grip is not None or interrupted()):
-                raise ValueError("reset preview requires an idle controller with no active policy authorization")
-            result, prepared = prepare_reset_preview(
-                controller, reset_plan, interactive, read, reset_gripper_idle,
-            )
-            if interactive:
-                token = uuid.uuid4().hex
-                prepared_reset = (address, token.encode("ascii"), prepared)
-                result.update(confirmation_token=token, waypoint_timeout_s=limits.timeout)
-        except (ValueError, RuntimeError) as exc:
-            result = {"error": str(exc)}
-        send_reset_preview(xyz_channel, address, result)
+    def read_preview(interactive):
+        publish = publish_reset_state if interactive else lambda state: state_pub.publish(encode(state))
+        read_reset_state(controller, reset_interrupted, publish)
 
     def restore_grip(monitor):
         return restore_reset_gripper(ros, gripper_sub, gripper_pub, controller,
@@ -519,6 +466,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         controller = Controller(sdk, robot, limits, publish_result, mode=mode,
                                 stop_gripper=stop_gripper if execute_task else None)
 
+        reset = ResetRequests(reset_plan, controller, stop, interrupted,
+                              lambda address, reply: send_reset_preview(xyz_channel, address, reply))
         if windowed and trace_dir is not None:
             try:
                 controller.contact_trace = ContactTrace(trace_dir, preview_adapter)
@@ -595,8 +544,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             grant = None
             if xyz_channel is not None:
                 grant = poll_xyz_access(xyz_channel, controller.status == "disarmed" and grip is None, stop,
-                                        grant_after_ns=grant_after_ns, reset=reset_callback, reset_digest=reset_digest,
-                                        preview_reset=queue_reset_preview, confirm_reset=confirm_reset)
+                                        grant_after_ns=grant_after_ns, reset=reset, allow_preview=True)
                 if windowed and grant and grant[0] > CONTROL["horizon"]:
                     ros.logwarn("Authorization exceeds Lab-v3 horizon")
                     grant = None
@@ -609,17 +557,11 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller.stop()
                 arm.clear()
                 grip = None
-                prepared_reset = None
-                if confirmed_reset is not None:
-                    send_reset_preview(xyz_channel, confirmed_reset[0], {"error": "episode reset interrupted"})
-                    confirmed_reset = None
-                if reset_requested is not None:
-                    reset_requested.clear()
+                reset.cancel()
                 stop.clear()
-            if reset_requested is not None and reset_requested.is_set():
-                reset_requested.clear()
-                address, prepared = confirmed_reset or (None, None)
-                confirmed_reset = prepared_reset = None
+            request = reset.take()
+            if request is not None:
+                address, prepared = request
                 arm.clear()
                 pending.clear()
                 if controller.fault_reason is not None:
@@ -660,8 +602,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     send_reset_preview(xyz_channel, address, reply)
                 continue
             controller.read()
-            if reset_previews:
-                preview_reset(*reset_previews.popleft())
+            if reset.preview is not None:
+                reset.show_preview(arm.is_set() or grip is not None, read_preview, reset_gripper_idle)
             waiting_for_echo = False
             feedback = controller.gripper_sample
             now = time.monotonic_ns()

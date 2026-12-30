@@ -14,6 +14,14 @@
 - [公共契约](../src/panda_deployment/lab_tasks.py) 管理控制参数、硬件任务范围和配置加载，并调用任务专属几何校验。注册任务不会自动开放实机入口。
 - [回合管理](../src/panda_deployment/lab_episode.py) 冻结目标、累计连续成功次数并生成回合结果。任务规则在两台主机上都会导入，模块顶层保持标准库依赖。
 
+### 目标与摆位
+
+每个任务模块通过 `configure_goal` 准备本轮参数，`auto_goal` 根据首个稳定位置计算自动目标，`setup_report` 生成摆位报告。位置参数在自动目标中使用 Policy World，在摆位报告中使用机器人 Base，单位均为米。固定目标和复用的目标跳过 `auto_goal`。Hammer 必须先确定空载钉盘零点，禁止使用锤体位置替代。
+
+[初始化流程](../src/panda_deployment/lab_initialization.py) 共用稳定采样、参考位置复核、状态检查和报告保存。训练范围外的提示与阻止启动的几何错误分别处理。Window 只读预演允许保存无效摆位结果，Button 的目标超出可用工作空间时连预演也会报错。
+
+独立脚本使用 `panda_deployment.tasks.push.push_placement` 和 `panda_deployment.tasks.button.button_placement` 查看摆位。
+
 ### 盒状物体的旋转对称性
 
 [通用对称性模块](../src/panda_deployment/perception/symmetry.py) 按 CAD 局部 X、Y、Z 三条标称边长生成等价旋转，只允许等长轴互换，排除镜像。Reach 方块有 24 种旋转，Push 长方体和按钮帽各有 8 种。保持局部 +Z 的偏航候选数依次为 4、2、4。

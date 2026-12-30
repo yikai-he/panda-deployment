@@ -184,3 +184,12 @@ class AutoNailAxis:
         base = np.eye(4)
         base[:3, 3] = [np.median(inside[:, 0])-.005, *center]
         return self.camera_base @ base
+
+
+def check_zero(builder, zero_camera, estimates):
+    from ...perception.transforms import transform_point
+
+    zero = (builder.world_camera @ zero_camera)[:3, 3]
+    disk = transform_point(builder.world_base, estimates["nail_disk"]["position_base_m"])
+    if np.linalg.norm(zero - disk) > .003:
+        raise ValueError("Restore the nail disk to its calibrated zero")

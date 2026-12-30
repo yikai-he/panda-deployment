@@ -159,7 +159,7 @@ def test_fault_summary_uses_last_receipt_and_reports_controller_detail(tmp_path)
 @pytest.mark.parametrize("x,yaw", [(662.255, 3.18), (610., 12.)])
 def test_button_outside_training_summary(tmp_path, x, yaw):
     from scripts.lab_session import auto_eligible
-    from panda_deployment.lab_initialization import button_placement
+    from panda_deployment.tasks.button import button_placement
     import numpy as np
     a = np.radians(yaw)
     rotation = [[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]
@@ -185,7 +185,8 @@ def test_button_outside_training_summary(tmp_path, x, yaw):
 def test_training_deviation_warns_and_allows_auto(tmp_path, task, x, y, travel):
     import numpy as np
     from scripts.lab_session import auto_eligible
-    from panda_deployment.lab_initialization import button_placement, push_placement
+    from panda_deployment.tasks.button import button_placement
+    from panda_deployment.tasks.push import push_placement
     from panda_deployment.lab_tasks import WINDOW_TASKS, xy_placement
     from panda_deployment.tasks.window import placement
 

@@ -4,7 +4,7 @@ import pytest
 from helpers.perception import CAL, GOAL, frame, poses
 from panda_deployment.controller import load_lab_controller
 from panda_deployment.control_protocol import RobotMeasurement
-from panda_deployment.lab_initialization import push_placement
+from panda_deployment.tasks.push import push_placement
 from panda_deployment.lab_tasks import DYNAMIC_TASKS
 from panda_deployment.perception.symmetry import BOX_ROTATIONS
 from panda_deployment.perception.task_observation import TaskObservationBuilder

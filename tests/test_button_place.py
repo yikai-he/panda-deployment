@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from scripts.button_place import cap_outline, render, targets
-from panda_deployment.lab_initialization import button_placement
+from panda_deployment.tasks.button import button_placement
 
 
 def test_button_plan():

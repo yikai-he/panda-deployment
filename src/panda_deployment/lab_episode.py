@@ -1,6 +1,5 @@
 """Shared Lab observation, policy and fixed-horizon evaluation."""
 import json
-import os
 import time
 
 import numpy as np
@@ -11,10 +10,10 @@ from .lab_site import episode_settings, ipc_directory, read
 from .policy_state import RosPolicyState
 from .perception.interfaces import TrackingStatus
 
-from .lab_tasks import CONTROL, DYNAMIC_TASKS, WINDOW_TASKS, GoalStreak, HorizonMetrics, resolve_task, task_path
+from .lab_tasks import CONTROL, DYNAMIC_TASKS, GoalStreak, HorizonMetrics, resolve_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
 from .policy import LAB_WORLD_FROM_BASE, checked_observation
-from .tasks import REGISTRY
+from .tasks import REGISTRY, hammer, push, window
 
 
 class Episode:
@@ -23,13 +22,12 @@ class Episode:
     def __init__(self, task, data, world_camera, nail=None, *, task_config=None):
         self.task = task
         self.spec = resolve_task(task, task_config)["training_goal"]
-        self.radius = .008 if task == "window_open" else self.spec.get("success_opening_m", self.spec.get("radius_m"))
-        self.push_delta = self.spec.get("delta_base_m")
+        rules, _ = REGISTRY[task]
+        self.radius = self.spec.get("radius_m")
         self.goal = None
         self.axis = None
         self.metrics = HorizonMetrics()
-        self.distances = (dict(minimum_tcp_distance_m=None, last_tcp_distance_m=None)
-                          if task == "reach" else {})
+        self.distances = {}
         self.steps = 0
         self.terminal = None
         self.streak = GoalStreak(data.get("success_frames", 3))
@@ -38,62 +36,18 @@ class Episode:
         self.mode = data.get("goal_mode", "auto" if isinstance(goal, str) and goal == "auto" else "fixed")
         if self.mode not in ("auto", "fixed", "capture"):
             raise ValueError("Expected goal_mode auto, fixed or capture")
-        # Older generated window episodes requested two-endpoint capture.
-        if task in WINDOW_TASKS and self.mode == "capture":
-            self.mode = "auto"
-        auto = self.mode == "auto"
-        if self.mode == "capture" and not task.startswith("push_"):
+        if self.mode == "capture" and rules not in (push, window):
             raise ValueError("Capture requires a push task")
         if self.mode == "fixed":
             self.goal = vector3(goal).copy()
-        if task == "reach" and auto:
-            height = float(data.get("reach_height_m", .15))
-            if not .08 <= height <= .25:
-                raise ValueError("Reach height outside [0.08, 0.25] m")
-            if data.get("table_z_base_m") is None:
-                raise ValueError("Missing measured table height")
-            self.z = float(data["table_z_base_m"]) + height
-            if not np.isfinite(self.z):
-                raise ValueError("Missing measured table height")
-        if task in WINDOW_TASKS and auto:
-            self.axis = self.world_base[:3, 0].copy()
-        if task == "hammer":
-            if nail is None:
-                if auto:
-                    raise ValueError("Automatic Hammer goal requires the calibrated nail axis")
-            elif nail.zero is None:
-                self.axis = -self.world_base[:3, 0].copy()
-            else:
-                zero = world_camera @ nail.zero
-                self.axis = -zero[:3, 0]
-                if auto:
-                    self.set_nail_goal(zero[:3, 3])
+        rules.configure_goal(self, data, world_camera, nail)
 
-    def set_nail_goal(self, center_world):
-        self.goal = center_world + self.spec["nail_target_m"] * self.axis
-
-    def select_push_distance(self, mm):
-        if self.task != "push_cuboid" or self.mode != "auto" or self.goal is not None:
-            raise ValueError("PANDA_PUSH_DISTANCE_MM requires an unfrozen automatic push_cuboid goal")
-        if mm not in ("150", "200"):
-            raise ValueError("PANDA_PUSH_DISTANCE_MM must be 150 or 200")
-        self.push_delta = [int(mm) / 1000, 0., 0.]
-
-    def freeze_goal(self, p):
+    def freeze_goal(self, point):
         if self.goal is None:
             if self.mode == "capture":
                 raise ValueError("Capture the goal before inference")
-            if self.task == "reach":
-                self.goal = np.r_[p[:2], self.z]
-            elif self.task == "hammer":
-                raise ValueError("Hammer needs a frozen unloaded disk before inference")
-            elif self.task in WINDOW_TASKS:
-                travel = self.spec["endpoint_m" if self.task == "window_open" else "initial_open_m"]
-                self.goal = p + travel * self.axis
-            elif self.task.startswith("push_"):
-                self.goal = p + self.world_base[:3, :3] @ self.push_delta
-            else:
-                self.goal = p - [0, 0, self.spec["activation_depth_m"]]
+            rules, _ = REGISTRY[self.task]
+            self.goal = rules.auto_goal(self, point)
 
     def initialize(self, obs):
         self.freeze_goal(obs[4:7].astype(float))
@@ -175,15 +129,15 @@ class Decisions:
         self.preview = preview
         task_config = resolve_task(task, task_config)
         data = episode_settings(task, episode, task_stream=task_stream, task_config=task_config)
-        if task == "hammer" and (data.get("nail_rotation_base") is not None
-                                 or "nail_disk" in (data.get("T_cad_task_object") or {})):
-            raise ValueError("Nail pose already uses the calibrated disk frame. Remove nail overrides.")
+        rules, _ = REGISTRY[task]
+        if rules is hammer:
+            hammer.validate_offsets(data)
         self.builder = TaskObservationBuilder(
             task, read(calibration), [0., 0., 0.], task_config=task_config,
             cad_from_task=data.get("T_cad_task_object"),
             window_handle_offset_z_m=data.get("window_handle_offset_z_m", 0.),
             stabilize_yaw=data.get("stabilize_yaw", False))
-        if task == "hammer" and task_stream and episode == task_path(task) and nail is None:
+        if rules is hammer and task_stream and episode == task_path(task) and nail is None:
             from .tasks.hammer.nail import AutoNailAxis
             nail = AutoNailAxis(self.builder)
         if nail is not None and nail.camera != self.builder.camera:
@@ -195,17 +149,10 @@ class Decisions:
             self.reference = load_reference(episode.parent / data["setup_from"], self.builder, nail)
             data.update(goal_mode="fixed", goal_world_m=self.reference["goal_world_m"])
         self.episode = Episode(task, data, self.builder.world_camera, nail, task_config=task_config)
-        if task == "window_open" and self.reference:
-            axis = vector3(self.reference["placement"]["opening_axis_base"])
-            if not np.isclose(np.linalg.norm(axis), 1):
-                raise ValueError("Invalid reference opening axis")
-            self.episode.axis = self.builder.world_base[:3, :3] @ axis
+        if rules is window and self.reference:
+            window.restore_axis(self.episode, self.reference)
         if task_stream and not replay:
-            distance = os.getenv("PANDA_PUSH_DISTANCE_MM")
-            if distance is not None:
-                self.episode.select_push_distance(distance)
-            elif task == "push_cuboid" and self.episode.mode == "auto":
-                self.episode.select_push_distance("150")
+            push.apply_live_distance(self.episode)
         if self.episode.mode == "capture" and not task_stream:
             raise ValueError("Use --setup-only or formal inference for capture, or supply setup_from")
         self.pads = None

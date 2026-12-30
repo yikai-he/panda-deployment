@@ -31,7 +31,8 @@ flowchart TD
 | policy_state.py | Validate incoming ROS snapshots |
 | lab_async.py | Align observations, reject stale samples and follow a single authorization |
 | lab_initialization.py | Estimate stable positions, capture or reuse a goal and save setup.json before authorization |
-| lab_episode.py | Initialize the goal, build observations and score the fixed horizon |
+| lab_episode.py | Freeze the goal, build observations and track the fixed horizon |
+| tasks/ | Configure task goals, compute placement reports and evaluate success geometry |
 | lab_policy.py | Check PT checkpoints and Reach NPZ directories, select a BC head or SAC actor and mask actions |
 | action_adapter.py | Apply measured TCP geometry and convert actions to targets |
 | franky_sdk.py | Stage and verify the private Franky runtime, inspect the ABI and load the brake extension on request |

@@ -352,7 +352,7 @@ def test_button_target_margin_and_placement(tmp_path, x, valid):
 
 
 def test_button_front_range_follows_expert():
-    from panda_deployment.lab_initialization import button_placement
+    from panda_deployment.tasks.button import button_placement
     layout = dict(xy=[.610, -.038], spread=[.020, .120], yaw_half_range_deg=8)
     for y in (-.158, .082, -.159, .083):
         primary = dict(position_base_m=[.61, y, .22], rotation_base=np.eye(3))
@@ -381,3 +381,12 @@ def test_bad_arm_boundary_remains_unaligned(tmp_path, steps, start):
     scene.hold()
     record = scene.tick(status="armed", steps=steps, start=start, lag=43_869_326)
     assert record["scheduler"] == "unaligned" and not scene.calls
+
+
+def test_button_workspace_rejection_applies_even_to_setup_only(tmp_path):
+    scene = Scene(tmp_path, "button")
+    scene.setup.setup_only = True
+    with pytest.raises(ValueError, match="outside usable TCP workspace"):
+        scene.hold(x=.104)
+    assert scene.setup.phase != "ready"
+    assert not json.loads((tmp_path / "setup.json").read_text())["setup_valid"]

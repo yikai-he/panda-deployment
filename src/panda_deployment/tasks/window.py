@@ -3,6 +3,10 @@
 SCORED_XYZ = slice(4, 7)
 START_XYZW = (0., 0., 2**-.5, 2**-.5)
 SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
+START_MESSAGE = {
+    "window_open": "WINDOW OPEN: start FULLY CLOSED. Rail must follow Base +X. Hold still.",
+    "window_close": "WINDOW CLOSE: start 80 mm OPEN. Closing must follow Base +X. Hold still.",
+}
 XY_MM = {
     "window_open": (505, 545, 81, 101),
     "window_close": (498, 552, -181, -153),
@@ -107,3 +111,36 @@ def first_prediction(setup, model):
                 **({"first_delta_along_open_mm": projection * 1000} if axis == "opening" else
                    {"first_delta_along_close_mm": projection * 1000}), requests_sent=False,
                 setup_valid=setup["setup_valid"], placement=setup["placement"])
+
+
+def configure_goal(episode, data, world_camera, nail):
+    # Older recordings requested two-endpoint capture.
+    if episode.mode == "capture":
+        episode.mode = "auto"
+    episode.radius = .008 if episode.task == "window_open" else episode.spec.get("success_opening_m")
+    if episode.mode == "auto":
+        episode.axis = episode.world_base[:3, 0].copy()
+
+
+def restore_axis(episode, reference):
+    import numpy as np
+    from ..perception.task_observation import vector3
+
+    if episode.task == "window_open":
+        axis = vector3(reference["placement"]["opening_axis_base"])
+        if not np.isclose(np.linalg.norm(axis), 1):
+            raise ValueError("Invalid reference opening axis")
+        episode.axis = episode.world_base[:3, :3] @ axis
+
+
+def auto_goal(episode, point):
+    travel = episode.spec["endpoint_m" if episode.task == "window_open" else "initial_open_m"]
+    return point + travel * episode.axis
+
+
+def setup_report(setup, primary, goal):
+    offset = setup.builder.window_handle_offset_z_m
+    if not offset or setup.episode.mode != "auto":
+        return {}
+    report = placement(setup.episode.task, primary["position_base_m"], goal, offset)
+    return dict(placement=report, setup_valid=not report["issues"])

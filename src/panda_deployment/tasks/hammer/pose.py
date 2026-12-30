@@ -98,3 +98,12 @@ def draw_hammer(image, pose, K):
             cv2.circle(image, xy, 4, (255, 215, 0), -1)
             cv2.putText(image, label, (xy[0]-20, xy[1]-10), cv2.FONT_HERSHEY_SIMPLEX,
                         .5, (255, 215, 0), 2, cv2.LINE_AA)
+
+
+def initial_orientation(rotation):
+    angle = initial_angle(rotation)
+    if not angle <= MAX_INITIAL_ANGLE_DEG:
+        raise ValueError(f"Hammer orientation error {angle:.1f} deg exceeds {MAX_INITIAL_ANGLE_DEG:g} deg. "
+                         "Check HEAD along Base +Y and striking face along -X in setup.png.")
+    return dict(initial_angle_deg=angle, head_axis_base=rotation[:, 1].tolist(),
+                striking_axis_base=(-rotation[:, 0]).tolist())

@@ -163,3 +163,19 @@ def test_task_scores_only_its_observed_position(task, component):
         obs[6] = 0.
     obs[component] = 0.
     assert manager.evaluate(obs)["geometry_reached"] is True
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_fixed_goal_does_not_depend_on_automatic_setup(task):
+    goal = [.22, .43, .14]
+    manager = Episode(task, {"goal_world_m": goal}, np.eye(4))
+    for point in (np.zeros(3), np.ones(3)):
+        manager.freeze_goal(point)
+        np.testing.assert_array_equal(manager.goal, goal)
+
+
+def test_hammer_must_not_freeze_goal_from_body_before_nail_zero():
+    manager = Episode("hammer", {"goal_world_m": "auto"}, np.eye(4), SimpleNamespace(zero=None))
+    with pytest.raises(ValueError, match="frozen unloaded disk"):
+        manager.freeze_goal(np.ones(3))
+    assert manager.goal is None

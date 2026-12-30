@@ -7,9 +7,8 @@ import sys
 import numpy as np
 
 from .experiment_log import write_json
-from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M, xy_placement
-from .perception.symmetry import BOX_ROTATIONS, upright_rotation
-from .tasks.hammer.pose import MAX_INITIAL_ANGLE_DEG, draw_hammer, initial_angle
+from .tasks import REGISTRY, hammer, reach, window
+from .tasks.hammer.pose import draw_hammer, initial_orientation
 from .perception.task_observation import vector3
 from .perception.transforms import invert, transform_point
 
@@ -68,53 +67,6 @@ def load_reference(path, builder, nail=None):
     return ref
 
 
-def push_placement(primary):
-    """Advisory only. Use the Push expert's initial distribution in Base."""
-    x, y = np.asarray(primary["position_base_m"])[:2] * 1000
-    rotation = upright_rotation(np.asarray(primary["rotation_base"]), np.eye(3), BOX_ROTATIONS["cuboid"])
-    yaw = float(np.degrees(np.arctan2(-rotation[0, 1], rotation[1, 1])))
-    dx, dy = 530 - x, -38 - y
-    inside = bool(abs(dx) <= 5 and abs(dy) <= 20 and abs(yaw) <= 5)
-    label = "In training range" if inside else "WARNING outside training range"
-    message = (f"{label}. Base XY ({x:.1f}, {y:.1f}) mm, yaw {yaw:+.1f} deg. "
-               "Training X 525..535, Y -58..-18 mm, long edge along Base Y (+/-5 deg).")
-    if not inside:
-        message += (f" To center, shift object by Base X {dx:+.1f}, Y {dy:+.1f} mm. "
-                    "Restart policy after repositioning.")
-    return dict(in_training_range=inside, base_xy_mm=[x, y], yaw_deg=yaw,
-                shift_to_center_mm=[dx, dy], message=message)
-
-
-def button_placement(primary, goal, layout=None):
-    """Report the Lab training distribution separately from TCP target limits."""
-    point = vector3(primary["position_base_m"])
-    x, y = point[:2] * 1000
-    rotation = upright_rotation(np.asarray(primary["rotation_base"]), np.eye(3), BOX_ROTATIONS["button_cap"])
-    yaw = float(np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0])))
-    # Without a checkpoint (setup-only), use the deployed front-v3 reference.
-    layout = layout or {}
-    cx, cy = np.asarray(layout.get("xy", [.610, -.038])) * 1000
-    sx, sy = np.asarray(layout.get("spread", [.020, .120])) * 1000
-    angle = layout.get("yaw_half_range_deg", 8)
-    dx, dy = cx - x, cy - y
-    inside = bool(abs(dx) <= sx + 1e-8 and abs(dy) <= sy + 1e-8 and abs(yaw) <= angle + 1e-8)
-    low, high = np.asarray(DYNAMIC_TCP_BOUNDS)
-    margin = DYNAMIC_TCP_TARGET_MARGIN_M
-    gaps = np.minimum(goal - low, high - goal) * 1000
-    usable = bool(np.all(gaps >= margin * 1000 - 1e-8))
-    label = "In training range" if inside else "WARNING outside training range"
-    message = (f"{label}. Button Base XYZ ({x:.1f}, {y:.1f}, {point[2]*1000:.1f}) mm, yaw {yaw:+.1f} deg. "
-               f"Training X {cx-sx:g}..{cx+sx:g}, Y {cy-sy:g}..{cy+sy:g} mm, yaw +/-{angle:g} deg. "
-               f"Goal TCP margins XYZ (mm) {gaps.round(1).tolist()}.")
-    if not usable:
-        message += f" Goal outside usable TCP workspace (required margin {margin*1000:g} mm)."
-    if not inside or not usable:
-        message += (f" To center, shift button by Base X {dx:+.1f}, Y {dy:+.1f} mm. "
-                    "Check height and goal, align edges with Base axes, then restart policy.")
-    return dict(in_training_range=inside, base_xy_mm=[x, y], yaw_deg=yaw, shift_to_center_mm=[dx, dy],
-                goal_tcp_margins_mm=gaps.tolist(), goal_in_target_workspace=usable, message=message)
-
-
 def overlay(path, frame, base_camera, positions, *, hammer_pose=None):
     """Save an RGB preview without needing a display on the GPU host."""
     import cv2
@@ -147,6 +99,7 @@ class Initialization:
         if self.auto_disk:
             print("HAMMER: fully extend the unloaded disk, face Base +X and hold the fixture fixed.", flush=True)
         self.episode = decisions.episode
+        self.rules, _ = REGISTRY[self.episode.task]
         self.reference = decisions.reference
         self.output = output
         self.base_world = invert(self.builder.world_base)
@@ -156,10 +109,8 @@ class Initialization:
         self.deadline = self.generation = self.initial = self.captured = None
         self.ready_stream = None
         self.after = -1
-        if self.episode.task == "window_open":
-            print("WINDOW OPEN: start FULLY CLOSED. Rail must follow Base +X. Hold still.", flush=True)
-        elif self.episode.task == "window_close":
-            print("WINDOW CLOSE: start 80 mm OPEN. Closing must follow Base +X. Hold still.", flush=True)
+        if self.rules is window:
+            print(window.START_MESSAGE[self.episode.task], flush=True)
         print(f"Setup: hold {self.phase} placement still. Keep controller disarmed.", flush=True)
 
     @property
@@ -211,16 +162,14 @@ class Initialization:
                  for key in self.builder.targets}
         positions = {key: pose[:3, 3] for key, pose in poses.items()}
         hammer_pose = None
-        if self.episode.task == "hammer":
+        if self.rules is hammer:
             hammer_pose = packet.poses["hammer_body"].T_frame_object
-            rotation = poses["hammer_body"][:3, :3]
-            angle = initial_angle(rotation)
-            if not angle <= MAX_INITIAL_ANGLE_DEG:
+            try:
+                orientation = initial_orientation(poses["hammer_body"][:3, :3])
+            except ValueError as exc:
                 overlay(self.output / "setup.png", frame, self.base_camera, positions, hammer_pose=hammer_pose)
-                message = (f"Hammer orientation error {angle:.1f} deg exceeds {MAX_INITIAL_ANGLE_DEG:g} deg. "
-                           "Check HEAD along Base +Y and striking face along -X in setup.png.")
-                write_json(self.output / "setup.json", dict(task="hammer", setup_valid=False, error=message))
-                raise ValueError(message)
+                write_json(self.output / "setup.json", dict(task=self.episode.task, setup_valid=False, error=str(exc)))
+                raise
         if self.phase in ("ready", "rechecking"):
             if generation[1] != self.generation[1] or self.ready_stream != (frame.frame_id, frame.stream_epoch):
                 raise RuntimeError("Tracking or robot session changed after setup")
@@ -288,20 +237,11 @@ class Initialization:
             self.guard(history, packet, now)
             self.nail.freeze(center)
             self.geometry = geometry(self.builder, self.nail)
-            self.episode.set_nail_goal(transform_point(self.builder.world_base, center))
+            self.episode.goal = hammer.nail_goal(self.episode, transform_point(self.builder.world_base, center))
         self.episode.freeze_goal(point)
         goal = transform_point(self.base_world, self.episode.goal)
-        window_report = None
-        if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "auto":
-            from .tasks.window import placement
-            window_report = placement(self.episode.task, primary["position_base_m"], goal,
-                                      self.builder.window_handle_offset_z_m)
-        if self.episode.task == "reach" and self.episode.mode == "auto":
-            from .franky_motion import Limits
-            low, high = Limits.lab_task("reach").tcp_workspace
-            if not (np.all(goal >= low) and np.all(goal <= high)):
-                raise ValueError(f"Reach goal {goal.tolist()} outside Base TCP workspace {low} to {high}. "
-                                 "Reposition the cube and restart Policy.")
+        if self.rules is reach and self.episode.mode == "auto":
+            reach.check_goal(goal)
         if self.captured and np.linalg.norm(point - self.episode.goal) <= self.episode.radius:
             raise ValueError("Initial object already at captured goal")
         if self.reference:
@@ -309,11 +249,9 @@ class Initialization:
                 previous = vector3(self.reference["initial"][k]["position_base_m"])
                 if np.linalg.norm(previous - item["position_base_m"]) > REPEAT_TOLERANCE:
                     raise ValueError(f"{k} differs from reference setup by more than 5 mm")
-        if self.episode.task == "hammer" and self.geometry["nail_zero_camera"] is not None:
-            zero = (self.builder.world_camera @ self.geometry["nail_zero_camera"])[:3, 3]
-            disk = transform_point(self.builder.world_base, estimates["nail_disk"]["position_base_m"])
-            if np.linalg.norm(zero - disk) > .003:
-                raise ValueError("Restore the nail disk to its calibrated zero")
+        if self.rules is hammer and self.geometry["nail_zero_camera"] is not None:
+            from .tasks.hammer.nail import check_zero
+            check_zero(self.builder, self.geometry["nail_zero_camera"], estimates)
         overlay(self.output / "setup.png", frame, self.base_camera,
                 dict(goal=goal, **{k: v["position_base_m"] for k, v in estimates.items()}),
                 hammer_pose=hammer_pose)
@@ -323,37 +261,17 @@ class Initialization:
                     captured_goal=self.captured, frame_number=frame.frame_number, timestamp_ns=frame.timestamp_ns,
                     tcp_base_m=vector3(row["tcp_base_m"]).tolist(), width_m=row["width_m"], setup_valid=True)
         if hammer_pose is not None:
-            data["hammer_orientation"] = dict(initial_angle_deg=angle, head_axis_base=rotation[:, 1].tolist(),
-                                              striking_axis_base=(-rotation[:, 0]).tolist())
-        if self.episode.task in ("reach", "hammer"):
-            data["placement"] = xy_placement(self.episode.task, primary["position_base_m"])
+            data["hammer_orientation"] = orientation
+        data.update(self.rules.setup_report(self, primary, goal))
+        if "placement" in data:
             print(data["placement"]["message"], flush=True)
-        if self.episode.task == "push_cuboid":
-            if self.episode.mode == "auto":
-                distance = round(self.episode.push_delta[0] * 1000)
-                training = round(self.episode.spec["delta_base_m"][0] * 1000)
-                data.update(push_distance_mm=distance, training_push_distance_mm=training)
-                print(f"Push goal Base +X {distance} mm (training {training} mm)", flush=True)
-            data["placement"] = push_placement(primary)
-            print(data["placement"]["message"], flush=True)
-        if window_report is not None:
-            report = data["placement"] = window_report
-            print(report["message"], flush=True)
-            if report["issues"]:
-                data["setup_valid"] = False
-                if not self.setup_only:
-                    write_json(self.output / "setup.json", data)
-                    raise ValueError(report["message"])
+        if not data["setup_valid"] and not (self.setup_only and self.rules is window):
+            write_json(self.output / "setup.json", data)
+            raise ValueError(data["placement"]["message"])
         if self.auto_disk:
             data["nail_initialization"] = dict(mode="auto", zero_base_m=center.tolist(),
                                                insertion_axis_base=[-1, 0, 0], face_offset_m=.005)
             print("HAMMER unloaded center Base [m]", center.tolist(), flush=True)
-        if self.episode.task == "button":
-            placement = data["placement"] = button_placement(primary, goal, self.button_layout)
-            print(placement["message"], flush=True)
-            if not placement["goal_in_target_workspace"]:
-                write_json(self.output / "setup.json", dict(data, setup_valid=False))
-                raise ValueError(placement["message"])
         self.guard(history, packet, now)
         write_json(self.output / "setup.json", data)
         try:

@@ -7,9 +7,7 @@ PERIOD_NS = 125_000_000
 def schedule(steps):
     if not 1 <= steps <= 200:
         raise ValueError("invalid replay horizon")
-    progress = TaskProgress(PERIOD_NS, PERIOD_NS)
-    progress.authorize(steps)
-    return progress
+    return TaskProgress(PERIOD_NS, steps)
 
 
 def decision(progress, now_ns, *, fault, manual_stop):
@@ -39,11 +37,3 @@ def outcome(trigger, summary, *, inside=None, blocked=None):
     success = False if inside is False or blocked is True else (
         True if inside is True and blocked is False else None)
     return "horizon", success
-
-
-def wait_ns(remaining_ns, poll_ns):
-    """Leave a half-poll for the final wakeup if a full poll would leave less."""
-    half = poll_ns // 2
-    if poll_ns < remaining_ns < poll_ns + half:
-        return remaining_ns - half
-    return max(half, min(poll_ns, remaining_ns))

@@ -119,15 +119,14 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
     if dynamic_gripper and (limits.robotiq_caps is None or limits.pad_offsets_by_width_m is None or
                    tuple(map(tuple, preview_adapter.pads.table)) != limits.pad_offsets_by_width_m):
         raise ValueError("Dynamic gripper requires matching controller geometry and Robotiq limits")
-    accepted_steps = None
     grant_after_ns = 0
     pending = deque(maxlen=1)
     stop, shutdown = threading.Event(), threading.Event()
     resources = []
     controller = None
     xyz_channel = None
-    progress = TaskProgress(task_period_ns, task_period_ns)
-    arm_sequence = 0
+    progress = TaskProgress(task_period_ns, 0)
+    arm_sequence = None
     grip = None
 
     def interrupted():
@@ -155,7 +154,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             controller.stop("controlled_stop_failed")
 
     def handle_action(task_active, now):
-        nonlocal last_preview_sequence, accepted_steps
+        nonlocal last_preview_sequence
         try:
             request = decode(pending.popleft())
             if isinstance(request, RegistrationHold):
@@ -184,15 +183,13 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                 controller, preview_adapter, request, recent, last_preview_sequence,
             )
             return reply
-        if not execute_task or not request.task or not task_active or not progress.remaining:
+        if not execute_task or not request.task or not task_active:
             return None
         # A live success cap can only shorten the local grant. Commit it
         # with an accepted action, never on a stale or rejected preview.
-        remaining = progress.remaining
-        if request.stop_step is not None:
-            if accepted_steps is None or request.stop_step <= accepted_steps:
-                return None
-            remaining = min(remaining, request.stop_step - accepted_steps)
+        remaining = progress.limit_for(request.stop_step) - progress.accepted
+        if remaining <= 0:
+            return None
         # The arm uses fresh measured feedback independently of rPR. Never
         # replace an unacknowledged goal or replay a deferred finger command.
         if dynamic_gripper and grip.echo is not None and not resuming:
@@ -232,15 +229,13 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                 reply["pause_duration_ms"] = (submitted_ns - controller.pause_started) / 1e6
                 controller.pause_started = controller.pause_sequence = controller.pause_position = None
                 controller.log.info("Perception recovery complete, resumed after %.1f ms", reply["pause_duration_ms"])
-            progress.remaining = remaining
-            interval, arm_interval = progress.accept(submitted_ns, reply["arm_submitted"])
-            accepted_steps += 1
+            interval, arm_interval = progress.accept(submitted_ns, reply["arm_submitted"], stop_step=request.stop_step)
             if not progress.remaining:
                 controller.diagnostics.window_due_ns = progress.next_ns
             xyz_adapter.accept(candidate)
             grip.dispatch(candidate.candidate_robotiq_rpr, reply, submitted_ns, grip_hold)
             if request.stop_step is not None:
-                reply["stop_step"] = accepted_steps + progress.remaining
+                reply["stop_step"] = progress.limit
             reply.update(task_steps_remaining=progress.remaining,
                          target_robotiq_rpr=candidate.candidate_robotiq_rpr, policy_hz=policy_hz,
                          action_update_hz=1e9 / interval if interval else None,
@@ -406,8 +401,8 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                         continue
                     steps, *settings = grant
                     pending.clear()
-                    accepted_steps = None
-                    progress.authorize(steps)
+                    arm_sequence = None
+                    progress = TaskProgress(task_period_ns, steps)
                     grip = TaskGripper(controller, gripper_pub, robotiq_output_type, settings, progress,
                                        dynamic=dynamic_gripper, fixed=fixed, healthy=grip_health,
                                        interrupted=xyz_interrupted)
@@ -418,7 +413,6 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                         grip = None
                     else:
                         arm_sequence = controller.sequence
-                        accepted_steps = 0
                         # The sample read on this tick predates the grant. Publish armed with the next sample.
                         shutdown.wait(POLL_S)
                         continue
@@ -432,7 +426,6 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                     recent.clear()
                     xyz_adapter.reset()
                     grip = None
-                    progress = TaskProgress(task_period_ns, task_period_ns)
                     # Publish a new measurement on the next tick, never the pre-stop Move sample.
                     shutdown.wait(POLL_S)
                     continue
@@ -446,8 +439,8 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                     state = replace(state, start_policy=policy_task)
             # This measurement precedes any command handled below. Keep the final count
             # visible on fresh disarmed samples after a confirmed stop.
-            if accepted_steps is not None:
-                state = replace(state, task_steps=accepted_steps, task_start_sequence=arm_sequence,
+            if arm_sequence is not None:
+                state = replace(state, task_steps=progress.accepted, task_start_sequence=arm_sequence,
                                 pause_sequence=controller.pause_sequence)
             if preview_adapter is not None:
                 task_active = grip is not None

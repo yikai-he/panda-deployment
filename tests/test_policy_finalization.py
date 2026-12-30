@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from panda_deployment import controller as motion_controller, gripper
 
-from offline_experiments.phase6e.episode import decision, outcome, schedule, wait_ns
+from offline_experiments.phase6e.episode import decision, outcome, schedule
 
 from helpers.cartesian import frame
 from helpers.hardware import Clock
@@ -96,7 +96,7 @@ def test_last_window(case, rig, monkeypatch):
         remaining = progress.next_ns - clock.ns
         poll = round(hc.POLL_S * 1e9)
         delay = (max(poll//2, min(poll, remaining)) if case == "original_poll"
-                 else wait_ns(remaining, poll))
+                 else progress.window_wait_ns(clock.ns, poll))
         assert poll//2 <= delay <= poll
         clock.sleep(delay / 1e9)
     else:
@@ -159,3 +159,20 @@ def test_planner_comparison():
             baseline = prior[r["profile"]]
             assert float(r["net_mm"]) == pytest.approx(float(baseline["net_along_diagonal_mm"]),abs=1e-5)
             assert float(r["stop_ms"])+125 == pytest.approx(float(baseline["duration_ms"]),abs=.0001)
+
+
+def test_step_cap_commits_only_on_acceptance_and_never_extends():
+    progress = schedule(200)
+    assert progress.limit_for(3) == 3
+    assert progress.remaining == 200
+    assert progress.accept(10, True, stop_step=3) == (None, None)
+    assert progress.accept(20, False, stop_step=200) == (10, None)
+    assert (progress.accepted, progress.remaining) == (2, 1)
+    with pytest.raises(ValueError, match="No authorized steps"):
+        progress.accept(25, True, stop_step=2)
+    assert progress.accept(30, True) == (10, 20)
+    assert not progress.completion_due(30 + progress.period_ns - 1)
+    assert progress.completion_due(30 + progress.period_ns)
+    with pytest.raises(ValueError, match="No authorized steps"):
+        progress.accept(40, False)
+    assert (progress.accepted, progress.remaining) == (3, 0)

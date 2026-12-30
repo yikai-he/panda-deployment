@@ -1,6 +1,6 @@
 # Lab-v3 控制器依赖核查
 
-以部署分支 P2 的 [Lab 入口](../../scripts/lab) 为准。这里记录代码依赖和离线回放结果。实机操作见[日常启动与停止](../DAILY_STARTUP.md)。
+以部署分支的 [Lab 入口](../../scripts/lab) 为准。这里记录代码依赖和离线回放结果。实机操作见[日常启动与停止](../DAILY_STARTUP.md)。
 
 ## 哪些任务共用一个控制器
 
@@ -22,6 +22,12 @@
 2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_xyz=True, task=True)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
 3. Opti 有两条授权路径。手动运行经 `xyz-access --authorize-task`，预授权经 `run_once` 等待 READY 后发送一次。二者和 `lab TASK stop` 都依赖[本地套接字](../../src/panda_deployment/controller_ipc.py)。
 4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显、暂停恢复、制动及停止确认。
+
+## P3 计步和末步等待
+
+每次授权创建一个 [TaskProgress](../../src/panda_deployment/task_progress.py)。内部调用使用 `TaskProgress(period_ns, steps)`，第二个参数改为授权步数，原来的 `authorize()` 已移除。控制器仅在接受动作后计步，包括只更新夹爪的动作。`stop_step` 只能缩短本轮上限，预览和被拒绝的动作不改变上限。停止确认后，状态消息继续报告本轮最终步数。
+
+8 Hz 下末步接纳后保留一个 125 ms 周期，期间继续监督故障和手动停止。[离线实验](../../offline_experiments/phase6e/episode.py)和实机主循环共用等待算法。P3 与 P2 的 122 个模拟场景逐项对比，夹爪指令及其时刻、回执及其时刻、停止结果均一致。比较忽略随机会话和请求标识。
 
 ## P2 兼容性变更
 

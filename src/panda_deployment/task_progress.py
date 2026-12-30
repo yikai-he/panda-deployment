@@ -5,18 +5,26 @@ from dataclasses import dataclass
 @dataclass
 class TaskProgress:
     period_ns: int
-    final_delay_ns: int
-    remaining: int = 0
+    limit: int
+    accepted: int = 0
     next_ns: int = 0
     last_message_ns: int = 0
     last_arm_ns: int = 0
 
-    def authorize(self, steps):
-        self.remaining = steps
-        self.next_ns = self.last_message_ns = self.last_arm_ns = 0
+    @property
+    def remaining(self):
+        return self.limit - self.accepted
 
-    def accept(self, submitted_ns, arm_submitted):
-        """Every accepted action advances the task, even without an arm update."""
+    def limit_for(self, stop_step):
+        return self.limit if stop_step is None else min(self.limit, stop_step)
+
+    def accept(self, submitted_ns, arm_submitted, *, stop_step=None):
+        """Only an accepted action can shorten the grant, including a gripper-only action."""
+        limit = self.limit_for(stop_step)
+        if limit <= self.accepted:
+            raise ValueError("No authorized steps remaining")
+        self.limit = limit
+        self.accepted += 1
         interval = submitted_ns - self.last_message_ns if self.last_message_ns else None
         arm_interval = None
         if arm_submitted:
@@ -24,8 +32,7 @@ class TaskProgress:
                 arm_interval = submitted_ns - self.last_arm_ns
             self.last_arm_ns = submitted_ns
         self.last_message_ns = submitted_ns
-        self.remaining -= 1
-        self.next_ns = submitted_ns + (self.period_ns if self.remaining else self.final_delay_ns)
+        self.next_ns = submitted_ns + self.period_ns
         return interval, arm_interval
 
     def completion_due(self, now_ns):

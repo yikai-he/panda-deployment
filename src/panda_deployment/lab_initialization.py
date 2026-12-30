@@ -368,5 +368,5 @@ class Initialization:
             print("Read-only capture complete. Check", self.output / "setup.json", flush=True)
             return False
         print("SETUP READY. Goal Base [m]:", data["goal_base_m"], "Policy World [m]:", data["goal_world_m"],
-              "\nCheck", self.output / "setup.png", "before authorization.", flush=True)
+              "\nSetup image:", self.output / "setup.png", "Live policy may start automatically on READY.", flush=True)
         return False

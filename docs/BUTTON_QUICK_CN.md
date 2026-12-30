@@ -33,16 +33,16 @@ python3 scripts/button_place.py --trial 1
 人员撤出，确认工具、负载、碰撞设置、整段路径、制动距离和物理急停后才能执行下条命令。准备阶段软件 stop 不生效。
 
 ```bash
-./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings
+./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings --preview-ready
 ```
 
-首次预演在另一 Opti 终端运行 `./scripts/lab button run --preview-ready`，等待提示后在 4090 执行 `./scripts/lab button policy --trial preview`。确认 No authorization sent，检查 setup.png 和 setup.json，退出预演策略。预演不验证真实接触。
+首次预演须等 Opti 显示 `PREVIEW ONLY` 后在 4090 执行 `./scripts/lab button policy --trial preview`。确认 No authorization sent，检查 setup.png 和 setup.json，退出预演策略和控制器。组名 preview 不会阻止运动。预演不验证真实接触。
 
 ## 已验收后的正式回合
 
-1. 确认控制器保持 disarmed、Idle，起点符合要求且无预授权。4090 执行 `PANDA_VIDEO=both ./scripts/lab button policy --trial expert_01`。
-2. 核对 BUTTON READY、释放时帽中心高度、目标 Z 比初始低 15 mm、训练范围和 TCP 余量。确认摆放与计划相符。训练范围外的 XY 或偏航会在 setup.json 和 summary.txt 中标记。使用 `--when-ready` 时这类偏差不会阻止自动启动，现场须事先核实摆放、标定和接触条件。目标越出带余量的 TCP 工作空间或观测无效时仍禁止启动。
-3. Opti 另一终端执行 `./scripts/lab button run --reviewed-home`，只授权一轮。运行中软件停止使用 `./scripts/lab button stop`。遇险按实验室物理急停流程处置。
+1. 先核对摆放、释放时帽中心高度、目标 Z 比初始低 15 mm、训练范围和 TCP 余量。训练范围外的 XY 或偏航仍可能自动启动。目标越出带余量的 TCP 工作空间或观测无效时仍禁止启动。
+2. Opti 执行 `./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`，等待 `Waiting for a new button policy`。
+3. 4090 执行 `PANDA_VIDEO=both ./scripts/lab button policy --trial expert_01`。READY 有效后自动执行一轮，无需额外授权。运行中软件停止使用 `./scripts/lab button stop`。遇险按实验室物理急停流程处置。
 4. 保留相机和 Reader 至终态写入。确认停稳并按现场流程解除接触、恢复初态。不得假设策略会自动抬起或控制器自动回位。故障或停车未确认时停止实验并保留日志。
 
 4090 输出位于 `outputs/trials/button/expert_01/`。20 轮使用同一组名。记录 episode_success、final_success 和中断数。实际开关触发、是否回弹及过压另行记录。

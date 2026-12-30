@@ -300,7 +300,7 @@ def test_missing_or_excessive_gripper_settings(monkeypatch):
 
 @pytest.mark.parametrize("case", [
     "extra_action_sender", "missing_action_subscriber", "ready_changed", "duplicate_state", "transient_fault",
-    "queued", "real_gap", "stale_queue", "combined", "child_exit", "start", "preview", "late_policy", "late_ready", "late_preview", "late_stop", "old_policy", "fault", "stop", "controller_changed",
+    "queued", "real_gap", "stale_queue", "combined", "combined_preview", "child_exit", "start", "preview", "late_policy", "late_ready", "late_preview", "late_stop", "old_policy", "fault", "stop", "controller_changed",
     "stale", "delayed", "lost", "cancel", "sender_changed", "latched", "wrong_session", "shutdown",
 ])
 @pytest.mark.parametrize("task", HOME_TASKS)
@@ -319,7 +319,7 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
     ros = Mock()
     tick = [0]
     controller = None
-    if case in ("combined", "child_exit", "late_policy", "late_stop"):
+    if case in ("combined", "combined_preview", "child_exit", "late_policy", "late_stop"):
         controller = Mock()
         controller.poll.side_effect = lambda: 1 if case == "child_exit" and tick[0] == 2 else None
         session.XYZ_SOCKET.touch()
@@ -416,9 +416,13 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
         channel.send.assert_called_once()
         assert tick[0] == 2
         return
-    if case == "combined":
-        session.run_once(ros, str, task, preview=False, controller=controller)
-        channel.send.assert_called_once()
+    if case in ("combined", "combined_preview"):
+        session.run_once(ros, str, task, preview=case == "combined_preview", controller=controller)
+        if case == "combined_preview":
+            socket.assert_not_called()
+            channel.send.assert_not_called()
+        else:
+            channel.send.assert_called_once()
         assert tick[0] == 4
         return
     if case in ("start", "preview"):
@@ -490,7 +494,8 @@ def test_auto_requires_freshly_initialized_goal_and_valid_placement(task):
             assert not session.auto_eligible(task, dict(data, placement=outside))
 
 @pytest.mark.parametrize("event", ["grant", "ctrl_c", "disconnect", "old_policy"])
-def test_foreground_controller_lifetime(monkeypatch, tmp_path, event):
+@pytest.mark.parametrize("preview", [False, True])
+def test_foreground_controller_lifetime(monkeypatch, tmp_path, event, preview):
     ros, process = Mock(), Mock()
     process.poll.return_value = None
     process.wait.side_effect = lambda: setattr(process.poll, "return_value", 0) or 0
@@ -504,18 +509,18 @@ def test_foreground_controller_lifetime(monkeypatch, tmp_path, event):
     run = Mock(side_effect={"ctrl_c": KeyboardInterrupt, "disconnect": RuntimeError}.get(event))
     monkeypatch.setattr(session, "run_once", run)
     if event == "grant":
-        assert session.launch_when_ready(["roslaunch"], "reach") == 0
+        assert session.launch_when_ready(["roslaunch"], "reach", preview=preview) == 0
         process.send_signal.assert_not_called()
     else:
         with pytest.raises(KeyboardInterrupt if event == "ctrl_c" else RuntimeError):
-            session.launch_when_ready(["roslaunch"], "reach")
+            session.launch_when_ready(["roslaunch"], "reach", preview=preview)
         if event == "old_policy":
             spawn.assert_not_called()
             run.assert_not_called()
             return
         process.send_signal.assert_called_once_with(session.signal.SIGINT)
     process.wait.assert_called_once()
-    run.assert_called_once_with(ros, str, "reach", preview=False, controller=process)
+    run.assert_called_once_with(ros, str, "reach", preview=preview, controller=process)
     ros.signal_shutdown.assert_called_once()
 
 
@@ -529,10 +534,11 @@ def test_controller_cli_explicit_combined_mode(tmp_path):
     (scripts / "lab_task.py").write_text("import sys; print(*sys.argv[1:])")
     flags = ["--reviewed-home", "--confirm-fci-and-collision-settings"]
     cmd = [scripts / "lab", "window_open", "controller", *flags]
-    for extra in ([], ["--when-ready"], ["--auto-init"], ["--auto-init", "--when-ready"]):
+    for extra in ([], ["--when-ready"], ["--preview-ready"], ["--auto-init"], ["--auto-init", "--when-ready"]):
         assert subprocess.check_output(cmd + extra, text=True).split() == [
             "controller", "--task", "window_open", "--start", *flags, *[x for x in extra if x != "--auto-init"]]
-    for extra in (["--when-ready", "--when-ready"], ["--auto-init", "--when-ready", "--when-ready"]):
+    for extra in (["--preview-ready", "--when-ready"], ["--when-ready", "--preview-ready"],
+                  ["--when-ready", "--when-ready"], ["--auto-init", "--when-ready", "--when-ready"]):
         assert subprocess.run(cmd + extra).returncode != 0
 
 

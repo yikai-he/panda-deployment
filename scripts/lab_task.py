@@ -95,8 +95,10 @@ def start_controller(args, parser):
         parser.error("Existing controller socket. Check the previous controller before startup.")
     print(f"LIVE {args.task}: automatic gripper activation, endpoint and Home preparation enabled. "
           "Motion may begin without prompts. Software stop is unavailable during preparation.", flush=True)
-    if args.when_ready:
-        print("LIVE: initialization followed by one automatic policy start on READY.", flush=True)
+    if args.preview_ready:
+        print("READY PREVIEW: initialization may move. No policy authorization will be sent.", flush=True)
+    else:
+        print("LIVE: the first new matching policy will start one episode on READY. No run command needed.", flush=True)
     result = subprocess.call([sys.executable, "-I", "-B", "scripts/controller_state_test.py",
                               args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]], cwd=ROOT)
     if result:
@@ -114,13 +116,11 @@ def start_controller(args, parser):
     launch = ["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
               "ros_mode:=action-task", f"reviewed_home:={args.task}", *options,
               f"policy_hz:={CONTROL['control_freq']}", "confirm_fci_and_collision_settings:=true"]
-    if args.when_ready:
-        if __package__:
-            from .lab_session import launch_when_ready
-        else:
-            from lab_session import launch_when_ready
-        return launch_when_ready(launch, args.task)
-    return subprocess.call(launch, cwd=ROOT)
+    if __package__:
+        from .lab_session import launch_when_ready
+    else:
+        from lab_session import launch_when_ready
+    return launch_when_ready(launch, args.task, preview=args.preview_ready)
 
 
 def list_tasks():
@@ -136,7 +136,7 @@ def report(data):
 
 
 def controller_command(args, parser):
-    if args.start or args.reviewed_home or args.auto_init or args.when_ready:
+    if args.start or args.reviewed_home or args.auto_init or args.when_ready or args.preview_ready:
         if not (args.start and args.reviewed_home and args.task in HOME_TASKS and sys.stdin.isatty()):
             parser.error("Reviewed Lab startup requires an explicit task and a local terminal")
 
@@ -236,10 +236,12 @@ def main(role, argv):
         modes.add_argument("--state-only", action="store_true", help="Publish state only using built-in Reach limits")
         modes.add_argument("--preview-only", action="store_true", help="Read-only preview using built-in limits by default")
         parser.add_argument("--limits", type=Path)
-        parser.add_argument("--when-ready", action="store_true", help="Start one episode automatically on a new READY after initialization")
+        startup = parser.add_mutually_exclusive_group()
+        startup.add_argument("--when-ready", action="store_true", help="Compatibility flag for the default automatic single start")
+        startup.add_argument("--preview-ready", action="store_true", help="Check READY without granting policy motion. Initialization may move.")
         parser.add_argument("--auto-init", action="store_true", help="Compatibility flag. Reviewed startup always initializes automatically.")
         parser.add_argument("--reviewed-home", action="store_true")
-        modes.add_argument("--start", action="store_true", help="Automatically prepare the gripper and Home without prompts before ROS startup. May move immediately.")
+        modes.add_argument("--start", action="store_true", help="Automatically prepare the gripper and Home without prompts before ROS startup. May move immediately. The first new policy starts on READY unless --preview-ready is set.")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
     if args.list and (args.action or args.contract):

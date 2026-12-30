@@ -196,7 +196,7 @@ def run_once(ros, string, task, *, preview, controller=None):
     with (XYZ_SOCKET.parent / "panda-task-once.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if preview:
-            wait_ready(ros, string, task)
+            wait_ready(ros, string, task, controller=controller)
             print(f"{task} READY preview passed. No authorization sent.")
             return
         if not sys.stdin.isatty() or os.tcgetpgrp(0) != os.getpgrp():
@@ -224,7 +224,7 @@ def run_once(ros, string, task, *, preview, controller=None):
             wait_ready(ros, string, task, grant=grant, controller=controller)
 
 
-def launch_when_ready(launch, task):
+def launch_when_ready(launch, task, *, preview):
     """Own roslaunch in the foreground. Never leave a detached waiter or re-arm."""
     import rospy
     from std_msgs.msg import String
@@ -237,7 +237,9 @@ def launch_when_ready(launch, task):
                 HARDWARE_STATE_TOPIC, ACTION_PREVIEW_TOPIC, ready_topic(task), ready_topic(task) + "_once")):
             raise RuntimeError("Exit the previous controller and policy before automatic startup")
         controller = subprocess.Popen(launch, cwd=ROOT)
-        run_once(rospy, String, task, preview=False, controller=controller)
+        run_once(rospy, String, task, preview=preview, controller=controller)
+        if not preview:
+            print("Automatic grant sent. This controller will not automatically re-arm.", flush=True)
         return controller.wait()
     finally:
         if controller is not None and controller.poll() is None:
@@ -376,11 +378,10 @@ class _PolicyReady:
             if "placement" in data:
                 print(data["placement"]["message"], flush=True)
             if self.once is not None and eligible:
-                print(f"{self.label} READY. A pending Opti grant can start motion now.", flush=True)
+                print(f"{self.label} READY. The default Opti controller can start motion now.", flush=True)
             else:
                 print(f"{self.label} manual mode only. Automatic start unavailable.", flush=True)
-            print("Manual start only if no waiter is active: check", self.output / "setup.png",
-                  f"then on Opti: {command(self.task)} run --reviewed-home", flush=True)
+            print("Setup image:", self.output / "setup.png", flush=True)
         self.manual.publish(state["session_id"])
         if self.once is not None:
             # A connected one-shot waiter may already have sent its grant.
@@ -451,6 +452,7 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
     result = {}
     try:
         if not review:
+            print(f"LIVE: {task} policy can trigger motion on READY. Check the Opti startup mode.", flush=True)
             ready = _PolicyReady(ros, string, task, directory, output)
         with suppress(Exception):
             reports = ros.Subscriber(THRESHOLD_TOPIC, string, lambda msg: messages.append(msg.data), queue_size=4)

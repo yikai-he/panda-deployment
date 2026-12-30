@@ -7,8 +7,10 @@ usage() {
     echo 'TASK: reach | push_cuboid | button | window_open | window_close | hammer'
     echo 'Opti: controller --state-only | gripper | stop'
     echo 'LIVE: reviewed controller startup automatically prepares the gripper and Home. Motion may begin without prompts.'
-    echo 'Opti reviewed: controller --reviewed-home --confirm-fci-and-collision-settings [--when-ready] | run --reviewed-home'
-    echo 'Opti: run --preview-ready | run --reviewed-home --when-ready (one episode, no policy wait timeout)'
+    echo 'LIVE: the first new matching policy starts one episode on READY by default. No separate run required.'
+    echo 'Opti: controller --reviewed-home --confirm-fci-and-collision-settings [--preview-ready | --when-ready]'
+    echo 'Controller --preview-ready checks READY without granting policy motion. Initialization can still move.'
+    echo 'Standalone run commands are separate. Do not mix them with a waiting controller.'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy [--trial NAME] | review (windows only, metaworld)'
 }
@@ -38,7 +40,7 @@ case "$mode" in
     # Accept the old --auto-init spelling. Reviewed startup always prepares Home.
     shift 3
     if [[ ${1:-} == --auto-init ]]; then shift; fi
-    [[ $# == 0 || ( $# == 1 && $1 == --when-ready ) ]] || exit 2
+    [[ $# == 0 || ( $# == 1 && ( $1 == --when-ready || $1 == --preview-ready ) ) ]] || exit 2
     load_opti_ros hardware
     export PANDA_ROBOT_ADDRESS="${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti}"
     exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start \

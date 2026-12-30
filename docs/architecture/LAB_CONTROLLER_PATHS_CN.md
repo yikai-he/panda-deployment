@@ -20,7 +20,7 @@
 
 1. Opti 的 [start_controller](../../scripts/lab_task.py) 依次运行状态采样、SDK 检查、夹爪准备和任务 Home，成功后才启动 [ROS 节点](../../launch/panda_hardware_controller.launch)。初始化可能运动，常驻控制器的本地停止通道此时尚未建立。
 2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_task_log=log)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
-3. Opti 有两条授权路径。手动运行经 `xyz-access --authorize-task`，预授权经 `run_once` 等待 READY 后发送一次。二者和 `lab TASK stop` 都依赖[本地套接字](../../src/panda_deployment/controller_ipc.py)。
+3. Opti 默认经 `run_once` 等待新策略 READY 后发送一次授权。控制器显式指定 `--preview-ready` 时只验证 READY，不发送授权。兼容的独立手动入口经 `xyz-access --authorize-task`，不能和等待流程混用。二者和 `lab TASK stop` 都依赖[本地套接字](../../src/panda_deployment/controller_ipc.py)。
 4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显、暂停恢复、制动及停止确认。
 
 ## P12 Reader 调用迁移
@@ -67,4 +67,4 @@ P2 在 P1 的 124 个模拟场景中保留六个实机任务的 122 个场景。
 
 P1 的[控制循环测试](../../tests/test_hardware_execution.py) 在禁用旧复位模块导入的情况下运行。两次回放的 188 条夹爪指令、700 条回执和 120 条停止结果一致。比较使用模拟时钟，排除每轮随机生成的会话和请求标识。
 
-[启动测试](../../tests/test_task_home.py) 拦截外部进程，覆盖六项任务的普通及预授权启动、初始化失败和 push_cube 拒绝。[入口测试](../../tests/test_franky_backend_ros.py) 检查已退役命令被拒绝。[路线测试](../../tests/test_episode_reset.py) 和 [IPC 测试](../../tests/test_controller_ipc.py) 分别验证离线路线与本机授权、停止。仓库外的旧脚本需要单独迁移。
+[启动测试](../../tests/test_task_home.py) 拦截外部进程，覆盖六项任务的默认自动启动及 READY 预演、初始化失败和 push_cube 拒绝。[入口测试](../../tests/test_franky_backend_ros.py) 检查已退役命令被拒绝。[路线测试](../../tests/test_episode_reset.py) 和 [IPC 测试](../../tests/test_controller_ipc.py) 分别验证离线路线与本机授权、停止。仓库外的旧脚本需要单独迁移。

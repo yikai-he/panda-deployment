@@ -197,7 +197,13 @@ def test_reviewed_home_launch_xml(monkeypatch, task, tmp_path):
     import sys
     import xml.etree.ElementTree as ET
 
-    monkeypatch.setitem(sys.modules, "rospy", SimpleNamespace(init_node=Mock()))
+    from scripts import lab_session
+    ros = Mock()
+    monkeypatch.setitem(sys.modules, "rospy", ros)
+    monkeypatch.setattr(lab_session, "XYZ_SOCKET", tmp_path / "fake.sock")
+    monkeypatch.setattr(lab_session, "graph", lambda _: ([], [], []))
+    waiter = Mock()
+    monkeypatch.setattr(lab_session, "run_once", waiter)
     monkeypatch.setitem(sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
     monkeypatch.setitem(sys.modules, "std_srvs.srv", SimpleNamespace(Trigger=object, TriggerResponse=object))
     monkeypatch.setitem(sys.modules, "robotiq_2f_gripper_control.msg", SimpleNamespace(
@@ -210,9 +216,10 @@ def test_reviewed_home_launch_xml(monkeypatch, task, tmp_path):
         monkeypatch.setattr(hardware, name, Mock())
     monkeypatch.setattr(hardware, "open_robot", Mock(return_value=(object(), object())))
 
+    process = Mock()
+
     def launch(args, cwd):
-        if args[0] != "roslaunch":
-            return 0
+        assert args[0] == "roslaunch"
         xml = ET.parse(cwd / "launch" / args[2])
         params = {a.get("name"): a.get("default") for a in xml.findall("arg")}
         params.update(a.split(":=", 1) for a in args[3:])
@@ -224,11 +231,15 @@ def test_reviewed_home_launch_xml(monkeypatch, task, tmp_path):
         bad[bad.index("--reviewed-home") + 1] = "reach" if task != "reach" else "button"
         assert hardware.main(bad) == 1
         hardware.open_robot.assert_not_called()
-        return hardware.main(argv)
+        process.wait.return_value = hardware.main(argv)
+        process.poll.return_value = process.wait.return_value
+        return process
 
-    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(lab_task.subprocess, "call", Mock(return_value=0))
+    monkeypatch.setattr(lab_task.subprocess, "Popen", launch)
     assert lab_task.main("controller", ["--task", task, "--start", "--reviewed-home",
                                          "--confirm-fci-and-collision-settings"]) == 0
+    waiter.assert_called_once_with(ros, str, task, preview=False, controller=process)
     hardware.open_robot.assert_called_once_with(hardware.Limits.lab_task(task), "mock-address", reviewed_task=task)
     kw = hardware.run_controller.call_args.kwargs
     assert kw["robotiq_output_type"] is object

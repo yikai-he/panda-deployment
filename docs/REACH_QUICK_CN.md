@@ -2,11 +2,11 @@
 
 两台电脑同步同一提交后重启控制器和策略。每轮启动 Policy 前摆放 40 mm 方块。默认用 10 个稳定样本估计方块中心的 Base XY，目标 Base Z 固定为 150 mm，以基座安装面为零点。训练时方块中心范围为 Base X 485–615 mm、Y −88–12 mm，高度在 80–250 mm 之间采样。建议在此 XY 区域摆放，核对 setup.json 和 setup.png，目标超出 TCP 工作区会拒绝就绪。回合内目标保持不变。七任务的实测 EE 合速度超过 40 mm/s 告警，超过 80 mm/s 停止，独立 Cartesian Home 共用该阈值。旧的本地任务、回合和限位文件不参与默认启动。
 
-按[日常启动与停止](DAILY_STARTUP.md)操作，两端任务名使用 `reach`。快捷命令 `./scripts/reach` 等价于 `./scripts/lab reach`。确认闭爪、Home 和本轮目标，等待 REACH READY 后再手动授权。准备阶段软件 stop 不可用。
+按[日常启动与停止](DAILY_STARTUP.md)操作，两端任务名使用 `reach`。快捷命令 `./scripts/reach` 等价于 `./scripts/lab reach`。默认控制器只等待一次新策略。确认闭爪、Home 和本轮目标后再启动策略，REACH READY 通过即自动执行一轮。只预演时在 Opti 启动控制器时指定 `--preview-ready`，核对 `PREVIEW ONLY`。准备阶段软件 stop 不可用。
 
-待命时缺少新鲜、对齐的观测就会撤销就绪。仅在未授权、相机流和机器人状态会话未变时，Reach 跟踪恢复后会重新检查 10 个稳定样本，保留原始起点和目标。重新看到 REACH READY 后再执行 run。提前执行不会排队，恢复跟踪也不会自动启动。物体偏移超过 10 mm、Reader 或控制器会话变更时需重新初始化。
+待命时缺少新鲜、对齐的观测就会撤销就绪。仅在未授权、相机流和机器人状态会话未变时，Reach 跟踪恢复后会重新检查 10 个稳定样本，保留原始起点和目标。一旦自动启动已取消，恢复跟踪不会重新授权。物体偏移超过 10 mm、Reader 或控制器会话变更时需重新初始化。
 
-Reader 启动等待 15 秒，policy 进程启动和初始化总限时 300 秒。Reach 首次稳定采样限时 120 秒，每 5 秒打印进度和近期异常，跟踪恢复时复查仍限时 15 秒。控制器授权后首步仍限时 10 秒，旧版独立发送命令不变。启动超时、状态异常或连接中断时不自动重试。检查控制器停稳回执、disarmed 和 Idle。两端结束后查看本轮 outputs/reach_real_*/episode.json 和 execution.jsonl，核对 evaluation_complete。已在运行的外部 Reader 保留，由 policy 启动的 Reader 随本轮退出。再次实验时若控制器保持运行且起点仍符合条件，按[正式评估](DAILY_STARTUP.md#5-已验收任务的正式评估)重新启动策略并单轮授权。
+Reader 启动等待 15 秒，policy 进程启动和初始化总限时 300 秒。Reach 首次稳定采样限时 120 秒，每 5 秒打印进度和近期异常，跟踪恢复时复查仍限时 15 秒。控制器授权后首步仍限时 10 秒，旧版独立发送命令不变。启动超时、状态异常或连接中断时不自动重试。检查控制器停稳回执、disarmed 和 Idle。两端结束后查看本轮 outputs/reach_real_*/episode.json 和 execution.jsonl，核对 evaluation_complete。已在运行的外部 Reader 保留，由 policy 启动的 Reader 随本轮退出。再次实验时确认停稳并退出旧进程，按[正式评估](DAILY_STARTUP.md#5-已验收任务的正式评估)重新启动控制器和策略。
 
 运行中若 FoundationPose 重新注册，控制器会刹停并等待，最长 15 秒。**暂停后可自动续跑，请勿进入工作区。** 无需重复 run。两端更新后须重启控制器、策略和旧版外部 Reader。详见[七任务暂停与恢复](LAB_V3_TASKS_CN.md#运行中-foundationpose-重新注册)。
 

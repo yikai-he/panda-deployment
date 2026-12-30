@@ -25,7 +25,7 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 | `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](WINDOW_CLOSE_CN.md)，EE +90° |
 | `hammer` | 张开 | 策略控制 | 钉盘自动采零、MA Home 0°，开合轴沿 Base X |
 
-日常操作统一见[启动、预演、手动授权及停止](DAILY_STARTUP.md)。控制器准备阶段可能开合夹爪、回位或转腕，尚不能使用 `lab TASK stop`。每次启动前核对[现场条件与停机措施](REAL_DEPLOYMENT_CN.md)。项目只接受通过指纹校验的 `.runtime/franky-091-review1`，不会回退到系统安装。
+日常操作统一见[启动、预演、单轮评估及停止](DAILY_STARTUP.md)。控制器准备阶段可能开合夹爪、回位或转腕，尚不能使用 `lab TASK stop`。每次启动前核对[现场条件与停机措施](REAL_DEPLOYMENT_CN.md)。项目只接受通过指纹校验的 `.runtime/franky-091-review1`，不会回退到系统安装。
 
 ### 夹爪端点与准备条件
 
@@ -45,18 +45,18 @@ Reach 的 `episode.json` 保存 `minimum_tcp_distance_m` 和 `last_tcp_distance_
 
 六个实机任务都可以只用两个终端。以 Window Open 为例，切换任务时两机使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前不要使用单轮预授权。
 
-1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings --when-ready`。这条命令同时允许初始化运动和下一轮策略运动。只读状态和 SDK 检查通过后，程序自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
+1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。只读状态和 SDK 检查通过后，程序自动准备夹爪、转腕或直线回位，可能触发夹爪激活全行程。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
 2. 等 Opti 显示 `Waiting for a new window_open policy` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
-初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。六个实机任务在 READY 待命时，若缺少相机采集时刻之后的机器人状态，最多等待 25 ms。Reach 和 Button 仅在未授权待命时等待，四个动态夹爪任务在运动时也等待。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再用 Opti 的 `run --preview-ready` 配合新启动的 4090 策略复查握手。
+初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。六个实机任务在 READY 待命时，若缺少相机采集时刻之后的机器人状态，最多等待 25 ms。Reach 和 Button 仅在未授权待命时等待，四个动态夹爪任务在运动时也等待。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)重新启动带 `--preview-ready` 的控制器复查握手。
 
 **等待新策略及首个有效 READY 不设总时限。** 预授权只对本次前台等待和同一控制器会话有效。等待期间须有人值守，离场前用 Ctrl+C 取消并确认已退出。控制器必须持续提供新鲜的 disarmed、Idle 状态和正确夹爪端点。Ctrl+C、ROS 关闭、旧策略、控制器会话变更、已观察到的策略断开、READY 丢失或过期均取消等待，合并模式会请求关闭本次启动的控制器，不自动重试。授权发出后，Opti 终端继续运行控制器，不再自动授权。此后软件停止使用 `./scripts/lab window_open stop`。再次使用两终端流程前，确认已停稳并退出旧控制器、旧策略。
 
 控制器进程仍运行不代表已再次预授权。等待不计入 60 秒运动时限。详见[静态与动态阈值](LAB_THRESHOLDS_CN.md)。
 
-所有实机任务启动控制器时均自动初始化。旧参数 `--auto-init` 仍兼容。省略 `--when-ready` 时，初始化后保持未授权。只读预演需在未启用单轮预授权的控制器上，先运行 `./scripts/lab window_open run --preview-ready` 再启动新策略，预演不会发送授权。窗口任务的 `review` 也不触发自动启动。保留独立的 `run --reviewed-home --when-ready` 供已在运行的未授权控制器使用。
+所有实机任务默认自动初始化并等待一个新策略。`--auto-init` 和 `--when-ready` 仍兼容。预演时在 **Opti controller** 命令末尾添加 `--preview-ready`，确认显示 `PREVIEW ONLY` 后再启动策略。夹爪和 Home 初始化仍可能运动。窗口 `review` 不发布 READY。独立 `run` 命令保留兼容性，不要与控制器自带的等待流程混用。
 
-自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。六个实机任务的初始 XY 训练范围，以及 Push Cuboid 和 Button 的训练偏航范围，仅作警告并写入 setup.json 和 summary.txt。使用 --when-ready 时，范围外也可能直接启动。工作区、开关窗高度、Hammer 朝向和钉盘零位检查仍生效。独立腕部回零、手动复位和只读检查保留原有行为。控制器初始化全程使用英文反馈，无需输入 `close`、`open`、`home` 或 `wrist`。
+自动模式要求本轮自动生成有效目标、控制器和夹爪状态匹配、新鲜对齐的视觉观测。六个实机任务的初始 XY 训练范围，以及 Push Cuboid 和 Button 的训练偏航范围，仅作警告并写入 setup.json 和 summary.txt。默认自动启动时，范围外也可能直接启动。工作区、开关窗高度、Hammer 朝向和钉盘零位检查仍生效。独立腕部回零、手动复位和只读检查保留原有行为。控制器初始化全程使用英文反馈，无需输入 `close`、`open`、`home` 或 `wrist`。
 
 ## 控制器启动时的任务 Home
 
@@ -113,7 +113,7 @@ Button R8 使用 160 mm 立方体底座、50 mm 间隙和 65 × 65 × 20 mm 按�
 
 按钮释放后，将按钮帽中心放在 Base X 610 mm、Y −38 mm 附近，边缘与基座坐标轴对齐。训练范围为 X 590 至 630 mm、Y −158 至 82 mm、偏航 ±8°。稳定采样后，终端和 setup.json 的 placement 给出实际位置、校正后的偏航角、回到训练中心的有符号偏移量及目标在 TCP 范围内的各轴余量。
 
-Button 超出训练范围会提示偏差并写入 setup.json 和 summary.txt。使用 --when-ready 时，范围外也可能直接启动，不会停下来等待确认。若目标到任一 TCP 边界的余量小于 4 mm，策略保存 setup.png 及 setup_valid=false 的 setup.json，并在发出 BUTTON READY 之前中止。此项检查只比较目标点和坐标范围，不验证按压路径或净空。调整前确认已停稳且控制器未授权，调整后重新启动策略采集初态。
+Button 超出训练范围会提示偏差并写入 setup.json 和 summary.txt。默认自动启动时，范围外也可能直接启动，不会停下来等待确认。若目标到任一 TCP 边界的余量小于 4 mm，策略保存 setup.png 及 setup_valid=false 的 setup.json，并在发出 BUTTON READY 之前中止。此项检查只比较目标点和坐标范围，不验证按压路径或净空。调整前确认已停稳且控制器未授权，调整后重新启动策略采集初态。
 
 ## 离线核对
 
@@ -167,7 +167,7 @@ Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已
 
 七个 Lab-v3 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限为 0.5°。Hammer 使用 MA Home 0°，夹爪张开。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
 
-正式 `panda_policy --inference-only` 对七任务自动执行初始化。先启动现场控制器和 ROS Reader，保持控制器为 `disarmed`。启动推理后等到终端显示 **SETUP READY**，核对本回合的 `setup.png` 和目标坐标，再启动独立发送端并按现场流程授权。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
+单独运行 `panda_policy --inference-only` 会初始化目标，不发动作。正式 `./scripts/lab TASK policy` 由父进程管理发送端，默认控制器下无需再做确认。**SETUP READY** 不是等待人工检查的提示。若要在运动前复核 `setup.png` 和目标坐标，先按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)单独预演。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
 
 以下是可选的独立诊断流程。只有显式传入 `--episode` 才使用指定回合文件。
 

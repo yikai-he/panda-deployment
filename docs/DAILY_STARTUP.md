@@ -1,6 +1,6 @@
 # 实验室日常启动
 
-六个实机任务均采用**启动即自动初始化**。已通过停车和自动启动验收的任务可用[两终端 READY 自动启动](LAB_V3_TASKS_CN.md#自动初始化与单轮预授权)。下文说明预演及手动授权模式。以下命令以 `button` 为例，整轮在两台机器上使用同一任务名。先看[任务表与摆放条件](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)。`push_cube` 仅供离线检查。
+六个实机任务默认[单轮自动启动](LAB_V3_TASKS_CN.md#自动初始化与单轮预授权)。**与 P15 候选版不同，启动新 Policy 即表示允许执行一轮。仅预演须在 Opti 的 controller 命令加 `--preview-ready`。** 下文说明预演及正式评估。以下命令以 `button` 为例，整轮在两台机器上使用同一任务名。先看[任务表与摆放条件](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)。`push_cube` 仅供离线检查。
 
 > **先确认如何停止。** 遇险按实验室物理急停流程处置。准备夹爪、回位或转腕时，ROS 控制器尚未运行，`lab TASK stop` 无法停止这些动作，启动终端 Ctrl+C 只能请求中止。控制器运行后的软件停止和回执见[停止与交接](#6-停止与交接)。关闭画面不会停止机械臂。
 
@@ -43,31 +43,29 @@
 
 **从此步开始可能实际运动。** 先核实空载夹爪、工具、负载、碰撞设置、工装、线缆、全程净空、制动距离和物理急停，人员离开工作区。检查异常时停止测试。Button 使用闭爪和 0°，两项窗口任务使用张开和 +90°。单独执行[腕部回零](LAB_V3_TASKS_CN.md#button-固定转腕与独立回零)另有空载张开要求，不能与控制器同时运行。
 
-**Opti 终端 A**　运行命令即确认已核验[夹爪端点和任务 Home](LAB_V3_TASKS_CN.md#控制器启动时的任务-home)及整条路径。保持前台。通过状态及 SDK 检查后，可能立即激活并全行程开合夹爪、回位或转腕，期间不会再提示输入。以下命令不含 `--when-ready`，确认控制器已启动、保持 disarmed 和 Idle 后，再选择下方流程。
-
-```bash
-./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings
-```
+Opti 启动控制器即确认已核验[夹爪端点和任务 Home](LAB_V3_TASKS_CN.md#控制器启动时的任务-home)及整条路径。保持前台。两种模式都可能立即激活并全行程开合夹爪、回位或转腕。下列第 4、5 节选择其一，每次从已退出旧控制器和旧策略开始。
 
 ## 4. 新权重首次现场复核
 
-仅在没有其他发送端、授权或自动等待进程时进行。**本节不授权策略运动。** 复核结束后退出策略，不接着执行第 5 节的授权命令。
+**Opti 预演**　只验证 READY，不发送策略运动授权。必须等到显示 `PREVIEW ONLY` 再启动 4090。若显示 `LIVE: one automatic start on READY`，不要启动策略，先取消等待。不要再另开 `run`。实验组名 `--trial preview` 本身没有禁止运动的作用。
 
-- **Button 或其他任务的 READY 预演**　Opti 终端 B 运行 `./scripts/lab button run --preview-ready`，看到等待提示后，在 4090 启动 `PANDA_VIDEO=overlay ./scripts/lab button policy`。核对 `No authorization sent`、`setup.png` 和 `setup.json`。Button R8 仿真留出集有 93/100 局达到 25 mm 过压阈值。15 mm 激活判据不提供按压深度保护，接触前须单独评估行程和受力。
-- **窗口首步复核**　[开窗](WINDOW_OPEN_CN.md)保持全关，在 4090 运行 `./scripts/lab window_open review`。[关窗](WINDOW_CLOSE_CN.md)从全关沿 Base −X 打开 80 mm，运行 `./scripts/lab window_close review`。每次只检查一项，取 10 帧核对起点、目标和 `review.json`。此时不要启动 policy 或 run。
+```bash
+./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings --preview-ready
+```
 
-记录两端提交、控制器会话和输出目录。此前有 576 ms 决策间隔触发 500 ms 看门狗，READY 通过不能验证运动中持续出帧或停车表现。
+- **4090 预演**　运行 `PANDA_VIDEO=overlay ./scripts/lab button policy`，核对 Opti 显示 `No authorization sent`，检查 `setup.png` 和 `setup.json`。Button R8 仿真留出集有 93/100 局达到 25 mm 过压阈值。15 mm 激活判据不提供按压深度保护，接触前须单独评估行程和受力。
+- **窗口首步复核**　Opti 预演命令换成相应窗口任务。4090 只运行 `./scripts/lab window_open review` 或 `./scripts/lab window_close review`，分别从全关或 80 mm 开度开始。检查 10 帧、起点、目标和 `review.json`。此时不发 READY，Opti 会继续等待。
+
+记录两端提交、控制器会话和输出目录。此前有 576 ms 决策间隔触发 500 ms 看门狗，READY 通过不能验证运动中持续出帧或停车表现。复核完退出策略和控制器，确认停稳。
 
 ## 5. 已验收任务的正式评估
 
-仅用于现场已验收的任务。确认第 3 节控制器处于 disarmed、Idle，没有等待中的预授权。
+仅用于已完成现场停车与自动启动验收的任务。在启动 Policy 前完成摆放、目标、净空与急停核验。超出训练摆放范围仍可能启动。
 
-1. **4090** 运行 `./scripts/lab button policy`。核对本轮 `setup.png`、摆放、目标、跟踪状态和任务 READY。就绪撤销或提示异常时不要授权。
-2. **Opti 终端 B** 现场确认后运行 `./scripts/lab button run --reviewed-home`，授权一轮。运行中重新注册可能暂停后自动续跑，人员保持在工作区外。
+1. **Opti** 运行 `./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`。等到显示 `Waiting for a new button policy. LIVE: one automatic start on READY`。等待没有总时限，保持现场值守，Ctrl+C 可取消等待。
+2. **4090** 运行 `PANDA_VIDEO=overlay ./scripts/lab button policy`。新策略完成初始化并持续满足 READY 条件后自动运行一轮，无需执行 `run`。等待取消、策略退出或一轮结束后不会自动重新授权。下一轮先确认停稳并退出旧进程，再启动控制器。
 
 默认最多接纳 200 步，首次确认成功后最多再接纳 10 步。固定 200 步实验在启动策略时设置 `PANDA_FIXED_HORIZON=1`。两种模式分开统计，详见[步数和终态](LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估)。
-
-[自动初始化与单轮预授权](LAB_V3_TASKS_CN.md#自动初始化与单轮预授权)是另一路径。仅在停车和自动启动均完成现场验收后使用，不与本页的手动授权或预演混用。
 
 ## 6. 停止与交接
 

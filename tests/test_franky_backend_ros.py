@@ -15,7 +15,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from panda_deployment import controller as motion_controller, gripper
+from panda_deployment import controller as motion_controller, episode_reset, gripper
 
 from helpers.limits import equal_positions
 
@@ -115,7 +115,7 @@ def setup(tmp_path, monkeypatch, request):
                         clearance_region_base_m={"min": [0.23, 0.11, 0.49], "max": [0.28, 0.14, 0.51]},
                         clearance_z_base_m=0.5)
         ros.reset_config.write_text(json.dumps(data))
-        reset_options["reset_plan"] = hardware.ResetPlan.load(ros.reset_config, limits)
+        reset_options["reset_plan"] = episode_reset.ResetPlan.load(ros.reset_config, limits)
     if param == "hammer-preview":
         from panda_deployment.action_adapter import ActionAdapter
         preview_adapter = ActionAdapter.lab_task("hammer", pad_offsets_by_width_m=[[0,0,0,-.08], [.08,0,0,-.06]])

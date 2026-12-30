@@ -114,7 +114,7 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, separate_box, rese
         limits = replace(limits, workspace_min=(0, -0.1, 0.25))
         data["reset_workspace_base_m"] = dict(min=[0.6, -0.1, 0.23], max=[0.7, 0, 0.31], review="fixture")
     config.write_text(json.dumps(data))
-    plan = hardware.ResetPlan.load(config, limits)
+    plan = episode_reset.ResetPlan.load(config, limits)
     assert plan.landing_tolerance_m == configured_tolerance
 
     sdk = Mock()
@@ -152,7 +152,7 @@ def test_recorded_reset_waypoint_landing(reset_files, caplog, separate_box, rese
             monitor(False)
 
         def run_reset():
-            return hardware.execute_episode_reset(controller, plan, lambda: False, Mock(), lambda: True,
+            return episode_reset.execute_episode_reset(controller, plan, lambda: False, Mock(), lambda: True,
                                                   restore_gripper)
 
         if plan.workspace:
@@ -223,7 +223,7 @@ def dynamic_files(reset_files, reset_validator):
     }
     config.write_text(json.dumps(data))
     limits = hardware.Limits.load(Path(args[3]))
-    plan = hardware.ResetPlan.load(config, limits)
+    plan = episode_reset.ResetPlan.load(config, limits)
     state = episode_reset.ResetState((0.25, 0.125, 0.5), (0.25, 0.125, 0.5),
                                      plan.orientation, plan.orientation, (0,) * 7, 30, 123)
     return config, data, mode, limits, plan, state
@@ -278,7 +278,7 @@ def test_dynamic_reset_requires_locally_configured_regions_and_validator(dynamic
     data[field] = value
     config.write_text(json.dumps(data))
     with pytest.raises(ValueError, match=reason):
-        hardware.ResetPlan.load(config, limits)
+        episode_reset.ResetPlan.load(config, limits)
 
 
 @pytest.mark.parametrize(("mode", "reason"), [
@@ -314,7 +314,7 @@ def test_reset_box_rejects_bad_review_geometry_or_other_overrides(reset_files, o
     data["reset_workspace_base_m"] = dict(box, **override) if override else override
     config.write_text(json.dumps(data))
     with pytest.raises(ValueError):
-        hardware.ResetPlan.load(config, hardware.Limits.load(Path(args[3])))
+        episode_reset.ResetPlan.load(config, hardware.Limits.load(Path(args[3])))
 
 
 def test_dynamic_workspace_reaches_validator_without_changing_task_limits(dynamic_files, monkeypatch):
@@ -322,10 +322,10 @@ def test_dynamic_workspace_reaches_validator_without_changing_task_limits(dynami
     task = replace(limits, workspace_min=(0.26, 0, 0))
     assert not task.contains(state.measured_ee_base_m)
     with pytest.raises(ValueError, match="workspace"):
-        hardware.ResetPlan.load(config, task)
+        episode_reset.ResetPlan.load(config, task)
     data["reset_workspace_base_m"] = dict(min=[0.18, 0, 0.39], max=[0.42, 0.4, 0.57], review="fixture")
     config.write_text(json.dumps(data))
-    plan = hardware.ResetPlan.load(config, task)
+    plan = episode_reset.ResetPlan.load(config, task)
     validate = Mock(wraps=episode_reset.validate_route)
     monkeypatch.setattr(episode_reset, "validate_route", validate)
     plan.prepare_dynamic(state, task, lambda: None)

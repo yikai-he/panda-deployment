@@ -45,3 +45,23 @@ def test_invalid_or_future_grants_are_ignored(clock):
     channel = messages(stamp + b" 0 0 0", stamp + b" 1 256 0", stamp + b" 1 0 256",
                        stamp + b" 1 -1 0", stamp + b" 1 0", ipc.grant_message(clock.ns + 1, []))
     assert ipc.poll_xyz_access(channel, True, Event()) is None
+
+
+def test_unconfigured_reset_replies_without_interrupting_lab_grant(clock):
+    import json
+
+    channel = Mock()
+    channel.recvfrom.side_effect = [
+        (b"preview-reset interactive", "preview"),
+        (f"confirm-reset {clock.ns} token".encode(), "confirm"),
+        (f"reset {clock.ns} digest".encode(), None),
+        (ipc.grant_message(clock.ns, [20, 10, 5]), None),
+        BlockingIOError(),
+    ]
+    stop = Event()
+    assert ipc.poll_xyz_access(channel, True, stop, allow_preview=True) == [20, 10, 5]
+    assert not stop.is_set()
+    assert [(address, json.loads(data)["error"]) for (data, address), _ in channel.sendto.call_args_list] == [
+        ("preview", "controller has no reset configuration loaded"),
+        ("confirm", "reset preview is no longer available"),
+    ]

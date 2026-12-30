@@ -7,14 +7,16 @@ import os
 import subprocess
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
-from .gripper import gripper_fresh
+from . import controller_ipc as ipc
+from .gripper import ROBOTIQ_MOVE_TIMEOUT_S, gripper_fresh
 from .control_protocol import COMMAND_TTL_NS, RobotCommand, encode, Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
 from .franky_motion import (
-    STOP_WAIT_S, check_motion_safety, commanded_pose, landing_tolerance_m, planner_at_rest, planner_start, stationary_issue,
+    Limits, STOP_WAIT_S, check_motion_safety, commanded_pose, landing_tolerance_m, planner_at_rest, planner_start, stationary_issue,
     MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error, translation_budget_m,
 )
 
@@ -477,7 +479,7 @@ class ResetRequests:
 
     def __init__(self, plan, controller, stop, interrupted, reply):
         self.plan = plan
-        self.digest = plan.config_sha256.encode("ascii") if plan is not None else None
+        self.digest = plan.config_sha256.encode("ascii")
         self.controller = controller
         self.stop = stop
         self.interrupted = interrupted
@@ -486,9 +488,6 @@ class ResetRequests:
         self.last_stamp = 0
 
     def queue_preview(self, address, digest):
-        if self.plan is None:
-            self.reply(address, {"error": "controller has no reset configuration loaded"})
-            return
         if digest == b"interactive":
             self.stop.set()
         self.preview = address, digest
@@ -583,3 +582,70 @@ def _preview_route(controller, reset_plan, interactive, read, reset_gripper_idle
     result = reset_plan.preview_segments(segments, reset_plan.orientation)
     result.update(mode="dynamic", start=asdict(snapshot), route_validated=True)
     return result, (snapshot, route)
+
+
+def interactive_reset():
+    with ipc.reset_reply_channel() as channel:
+        channel.settimeout(VALIDATOR_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
+        channel.send(b"preview-reset interactive")
+        preview = ipc.read_reset_reply(channel)
+        token = preview.pop("confirmation_token")
+        print(json.dumps(preview, indent=2), flush=True)
+        print("Dynamic route certified by the configured validator." if preview["route_validated"] else
+              "Fixed route. Confirm it matches the locally reviewed physical route.", flush=True)
+        try:
+            answer = input("Type reset to authorize this route: ")
+        except EOFError:
+            answer = ""
+        if answer.strip() != "reset":
+            print("Reset cancelled. The policy is stopped.")
+            return
+        channel.settimeout(len(preview["segments"]) * preview["waypoint_timeout_s"]
+                           + ROBOTIQ_MOVE_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
+        channel.send(f"confirm-reset {time.monotonic_ns()} {token}".encode("ascii"))
+        try:
+            print(json.dumps(ipc.read_reset_reply(channel), indent=2))
+        except (KeyboardInterrupt, OSError):
+            with suppress(OSError):
+                channel.send(b"stop")
+            raise
+
+
+def reset_command(args, parser):
+    """Legacy reset client. Lab task Home uses the independent Cartesian launcher."""
+    overrides = (args.limits, args.start_ee_base_m, args.commanded_ee_base_m, args.ee_quaternion_base_xyzw)
+    manual = any(value is not None for value in overrides)
+    if args.interactive:
+        if args.config is not None or manual:
+            parser.error("interactive reset uses the controller's state, loaded route, and loaded limits")
+        interactive_reset()
+        return 0
+    if args.config is None:
+        parser.error("--config is required for reset --dry-run or --authorize")
+    if not manual:
+        if args.authorize:
+            ipc.private_directory(ipc.XYZ_SOCKET.parent)
+        digest = hashlib.sha256(args.config.read_bytes()).hexdigest()
+        if args.authorize:
+            ipc.send_command(f"reset {time.monotonic_ns()} {digest}".encode("ascii"))
+            print("Local reset requested. Check the controller log and wait for disarmed state.")
+            return 0
+        with ipc.reset_reply_channel() as channel:
+            channel.settimeout(VALIDATOR_TIMEOUT_S + 1)
+            channel.send(f"preview-reset {digest}".encode("ascii"))
+            result = ipc.read_reset_reply(channel)
+    else:
+        if args.authorize:
+            parser.error("reset --authorize uses the live controller state and its loaded limits")
+        if args.start_ee_base_m is None:
+            parser.error("live reset preview uses the controller's state and loaded limits")
+        if args.limits is None:
+            parser.error("manual reset preview requires --limits")
+        limits = Limits.load(args.limits)
+        plan = ResetPlan.load(args.config, limits)
+        start = finite_vector(args.start_ee_base_m, 3, "measured start")
+        commanded = finite_vector(args.commanded_ee_base_m or start, 3, "commanded start")
+        orientation = unit_quaternion(args.ee_quaternion_base_xyzw or plan.orientation, "commanded start quaternion")
+        result = plan.preview(start, commanded, orientation, limits)
+    print(json.dumps(result, indent=2))
+    return 0

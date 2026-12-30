@@ -49,27 +49,35 @@ def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0, reset=None, allow_p
             stop.set()
             return None
         fields = data.split()
-        if reset is not None and allow_preview and address and len(fields) == 2 and fields[0] == b"preview-reset":
-            reset.queue_preview(address, fields[1])
-            continue
-        if reset is not None and len(fields) == 3 and fields[0] in (b"reset", b"confirm-reset"):
-            stamp = int(fields[1]) if fields[1].isdigit() else 0
-            if not stamp or not within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
-                continue
-            if fields[0] == b"confirm-reset":
-                if allow_preview and address:
-                    reset.confirm(address, stamp, fields[2])
-            elif reset.digest is not None:
-                if fields[2] == reset.digest:
-                    reset.request(stamp)
-                else:
-                    logging.getLogger("rosout.panda_hardware").warning("Episode reset refused: route digest mismatch")
-            continue
-        if arm and len(fields) in (1, 4) and all(field.isdigit() for field in fields):
-            stamp, *task = map(int, fields)
-            if stamp > grant_after_ns and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
-                if valid_task(task):
+        if len(fields) in (1, 4):
+            if arm and all(field.isdigit() for field in fields):
+                stamp, *task = map(int, fields)
+                if stamp > grant_after_ns and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS) and valid_task(task):
                     grant = task
+            continue
+        if allow_preview and address and len(fields) == 2 and fields[0] == b"preview-reset":
+            if reset is None:
+                send_reset_preview(channel, address, {"error": "controller has no reset configuration loaded"})
+            else:
+                reset.queue_preview(address, fields[1])
+            continue
+        if len(fields) != 3 or fields[0] not in (b"reset", b"confirm-reset"):
+            continue
+        stamp = int(fields[1]) if fields[1].isdigit() else 0
+        if not stamp or not within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
+            continue
+        if fields[0] == b"confirm-reset":
+            if not allow_preview or not address:
+                continue
+            if reset is None:
+                send_reset_preview(channel, address, {"error": "reset preview is no longer available"})
+            else:
+                reset.confirm(address, stamp, fields[2])
+        elif reset is not None:
+            if fields[2] == reset.digest:
+                reset.request(stamp)
+            else:
+                logging.getLogger("rosout.panda_hardware").warning("Episode reset refused: route digest mismatch")
     return grant
 
 

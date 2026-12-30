@@ -2,7 +2,6 @@
 """Franky ROS1 endpoint for local one-shot motion, telemetry and action previews."""
 
 import argparse
-import hashlib
 import json
 import os
 import sys
@@ -10,7 +9,6 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import suppress
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -21,7 +19,7 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC,
     PUSH_TASK, REACH_TASK, LAB_REACH_TASK,
     ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
-    COMMAND_TTL_NS, finite_vector, unit_quaternion,
+    COMMAND_TTL_NS, finite_vector,
 )
 from panda_deployment.lab_site import check_ros_transport
 from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
@@ -31,7 +29,7 @@ from panda_deployment.contact_trace import ContactTrace
 from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
-    Limits, POLL_S, STOP_WAIT_S, check_motion_safety, check_reach_target, check_translation,
+    Limits, POLL_S, check_motion_safety, check_reach_target, check_translation,
     open_robot, stationary_issue,
 )
 from panda_deployment.controller import (
@@ -40,12 +38,9 @@ from panda_deployment.controller import (
 )
 from panda_deployment.gripper import (
     TaskGripper, GRIPPER_PERIOD_NS, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
-    ROBOTIQ_MOVE_TIMEOUT_S, SEND_WAIT_S,
+    SEND_WAIT_S,
     check_gripper_owner, check_gripper_topics, gripper_fresh,
-    restore_reset_gripper, lab_closed, lab_open, load_gripper_profile, send_gripper,
-)
-from panda_deployment.episode_reset import (
-    VALIDATOR_TIMEOUT_S, ResetPlan, ResetRequests, execute_episode_reset, read_reset_state,
+    lab_closed, lab_open, load_gripper_profile, send_gripper,
 )
 from panda_deployment.perception.transforms import transform_point
 from panda_deployment import controller_ipc as ipc
@@ -103,41 +98,6 @@ def load_preview_adapter(path, *, state_only=False):
             pass
     return ActionAdapter(config["calibration"]["T_policy_world_base"], ee_from_tcp=ee_from_tcp,
                          policy_task=config.get("task", PUSH_TASK), diagnostic_goal_world_m=reference)
-
-
-def request_live_reset_preview(config):
-    digest = hashlib.sha256(config.read_bytes()).hexdigest()
-    with ipc.reset_reply_channel() as channel:
-        channel.settimeout(VALIDATOR_TIMEOUT_S + 1)
-        channel.send(f"preview-reset {digest}".encode("ascii"))
-        return ipc.read_reset_reply(channel)
-
-
-def interactive_reset():
-    with ipc.reset_reply_channel() as channel:
-        channel.settimeout(VALIDATOR_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
-        channel.send(b"preview-reset interactive")
-        preview = ipc.read_reset_reply(channel)
-        token = preview.pop("confirmation_token")
-        print(json.dumps(preview, indent=2), flush=True)
-        print("Dynamic route certified by the configured validator." if preview["route_validated"] else
-              "Fixed route. Confirm it matches the locally reviewed physical route.", flush=True)
-        try:
-            answer = input("Type reset to authorize this route: ")
-        except EOFError:
-            answer = ""
-        if answer.strip() != "reset":
-            print("Reset cancelled. The policy is stopped.")
-            return
-        channel.settimeout(len(preview["segments"]) * preview["waypoint_timeout_s"]
-                           + ROBOTIQ_MOVE_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
-        channel.send(f"confirm-reset {time.monotonic_ns()} {token}".encode("ascii"))
-        try:
-            print(json.dumps(ipc.read_reset_reply(channel), indent=2))
-        except (KeyboardInterrupt, OSError):
-            with suppress(OSError):
-                channel.send(b"stop")
-            raise
 
 
 def validate_interfaces(state_only, preview_adapter, execute_xyz, execute_task, robotiq_message_type,
@@ -345,29 +305,6 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
             return "stop_unconfirmed", None
         return grip.stop() if grip is not None else (None, None)
 
-    def reset_interrupted():
-        ipc.poll_xyz_access(xyz_channel, None, stop)
-        return interrupted()
-
-    def publish_reset_state(state):
-        state_pub.publish(encode(replace(state, controller_status="stopped")))
-
-    def reset_gripper_idle():
-        sample = controller.gripper_sample
-        if not grip_health(sample, time.monotonic_ns()):
-            raise RuntimeError("reset requires fresh Robotiq feedback and one driver")
-        registers = sample["registers"]
-        return (registers["gGTO"], registers["gOBJ"]) != (1, 0)
-
-    def read_preview(interactive):
-        publish = publish_reset_state if interactive else lambda state: state_pub.publish(encode(state))
-        read_reset_state(controller, reset_interrupted, publish)
-
-    def restore_grip(monitor):
-        return restore_reset_gripper(ros, gripper_sub, gripper_pub, controller,
-                                     robotiq_output_type or reset_output_type,
-                                     reset_plan.gripper, reset_interrupted, monitor)
-
     try:
         if execute_xyz:
             xyz_adapter = deepcopy(preview_adapter)
@@ -396,8 +333,75 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         controller = Controller(sdk, robot, limits, publish_result, mode=mode,
                                 stop_gripper=stop_gripper if execute_task else None)
 
-        reset = ResetRequests(reset_plan, controller, stop, interrupted,
-                              lambda address, reply: ipc.send_reset_preview(xyz_channel, address, reply))
+        reset = None
+        if reset_plan is not None:
+            from panda_deployment.episode_reset import ResetRequests, execute_episode_reset, read_reset_state
+            from panda_deployment.gripper import restore_reset_gripper
+
+            reset = ResetRequests(reset_plan, controller, stop, interrupted,
+                                  lambda address, reply: ipc.send_reset_preview(xyz_channel, address, reply))
+
+            def reset_interrupted():
+                ipc.poll_xyz_access(xyz_channel, None, stop)
+                return interrupted()
+
+            def publish_reset_state(state):
+                state_pub.publish(encode(replace(state, controller_status="stopped")))
+
+            def reset_gripper_idle():
+                sample = controller.gripper_sample
+                if not grip_health(sample, time.monotonic_ns()):
+                    raise RuntimeError("reset requires fresh Robotiq feedback and one driver")
+                registers = sample["registers"]
+                return (registers["gGTO"], registers["gOBJ"]) != (1, 0)
+
+            def read_preview(interactive):
+                publish = publish_reset_state if interactive else lambda state: state_pub.publish(encode(state))
+                read_reset_state(controller, reset_interrupted, publish)
+
+            def restore_grip(monitor):
+                return restore_reset_gripper(ros, gripper_sub, gripper_pub, controller,
+                                             robotiq_output_type or reset_output_type,
+                                             reset_plan.gripper, reset_interrupted, monitor)
+
+            def perform_reset():
+                nonlocal grip, xyz_request, xyz_candidate
+                address, prepared = reset.take()
+                arm.clear()
+                pending.clear()
+                if controller.fault_reason is None:
+                    publish_reset_state(controller.state())
+                    controller.stop()  # Finish the active policy under its original session.
+                    grip = xyz_request = xyz_candidate = None
+                    progress.remaining = progress.next_ns = 0
+                    recent.clear()
+                    preview_adapter.reset()
+                    xyz_adapter.reset()
+                if controller.fault_reason is None:
+                    controller.session_id = uuid.uuid4().hex
+                    controller.last_command_sequence = controller.last_command_timestamp = 0
+                    state_pub.publish(encode(controller.state()))
+                    try:
+                        check_gripper_owner(ros)
+                        outcome, position = execute_episode_reset(
+                            controller, reset_plan, reset_interrupted, publish_reset_state,
+                            reset_gripper_idle, restore_grip, prepared,
+                        )
+                        controller.log.info("Episode reset complete, Robotiq %s at gPO=%d", outcome, position)
+                        reply = {"status": controller.status, "robotiq_status": outcome, "gripper_gpo": position}
+                    except (ValueError, RuntimeError) as exc:
+                        ros.logwarn(f"Panda episode reset failed: {exc}")
+                        reply = {"error": str(exc)}
+                    finally:
+                        pending.clear()
+                        ipc.poll_xyz_access(xyz_channel, None, stop)
+                        state_pub.publish(encode(controller.state()))
+                else:
+                    ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
+                    reply = {"error": controller.fault_reason}
+                if address:
+                    reset.reply(address, reply)
+
         if windowed and trace_dir is not None:
             try:
                 controller.contact_trace = ContactTrace(trace_dir, preview_adapter)
@@ -487,52 +491,14 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 controller.stop()
                 arm.clear()
                 grip = None
-                reset.cancel()
+                if reset is not None:
+                    reset.cancel()
                 stop.clear()
-            request = reset.take()
-            if request is not None:
-                address, prepared = request
-                arm.clear()
-                pending.clear()
-                if controller.fault_reason is not None:
-                    ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
-                    if address:
-                        ipc.send_reset_preview(xyz_channel, address, {"error": controller.fault_reason})
-                    continue
-                publish_reset_state(controller.state())
-                controller.stop()  # Finish the active policy under its original session.
-                grip = xyz_request = xyz_candidate = None
-                progress.remaining = progress.next_ns = 0
-                recent.clear()
-                preview_adapter.reset()
-                xyz_adapter.reset()
-                if controller.fault_reason is None:
-                    controller.session_id = uuid.uuid4().hex
-                    controller.last_command_sequence = controller.last_command_timestamp = 0
-                    state_pub.publish(encode(controller.state()))
-                    try:
-                        check_gripper_owner(ros)
-                        outcome, position = execute_episode_reset(
-                            controller, reset_plan, reset_interrupted, publish_reset_state,
-                            reset_gripper_idle, restore_grip, prepared,
-                        )
-                        controller.log.info("Episode reset complete, Robotiq %s at gPO=%d", outcome, position)
-                        reply = {"status": controller.status, "robotiq_status": outcome, "gripper_gpo": position}
-                    except (ValueError, RuntimeError) as exc:
-                        ros.logwarn(f"Panda episode reset failed: {exc}")
-                        reply = {"error": str(exc)}
-                    finally:
-                        pending.clear()
-                        ipc.poll_xyz_access(xyz_channel, None, stop)
-                        state_pub.publish(encode(controller.state()))
-                else:
-                    ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
-                    reply = {"error": controller.fault_reason}
-                if address:
-                    ipc.send_reset_preview(xyz_channel, address, reply)
+            if reset is not None and reset.pending is not None:
+                perform_reset()
                 continue
             controller.read()
-            if reset.preview is not None:
+            if reset is not None and reset.preview is not None:
                 reset.show_preview(arm.is_set() or grip is not None, read_preview, reset_gripper_idle)
             waiting_for_echo = False
             feedback = controller.gripper_sample
@@ -800,39 +766,8 @@ def main(argv=None):
         if args.mode in ("serve", "gripper"):
             load_gripper_profile()
         if args.mode == "reset":
-            if args.interactive:
-                if any(value is not None for value in (args.config, args.limits, args.start_ee_base_m,
-                                                        args.commanded_ee_base_m, args.ee_quaternion_base_xyzw)):
-                    parser.error("interactive reset uses the controller's state, loaded route, and loaded limits")
-                interactive_reset()
-                return 0
-            if args.config is None:
-                parser.error("--config is required for reset --dry-run or --authorize")
-            if args.dry_run:
-                if args.start_ee_base_m is None:
-                    if any(value is not None for value in (args.limits, args.commanded_ee_base_m, args.ee_quaternion_base_xyzw)):
-                        parser.error("live reset preview uses the controller's state and loaded limits")
-                    result = request_live_reset_preview(args.config)
-                else:
-                    if args.limits is None:
-                        parser.error("manual reset preview requires --limits")
-                    limits = Limits.load(args.limits)
-                    plan = ResetPlan.load(args.config, limits)
-                    start = finite_vector(args.start_ee_base_m, 3, "measured start")
-                    commanded = finite_vector(args.commanded_ee_base_m or start, 3, "commanded start")
-                    orientation = unit_quaternion(args.ee_quaternion_base_xyzw or plan.orientation, "commanded start quaternion")
-                    result = plan.preview(start, commanded, orientation, limits)
-                print(json.dumps(result, indent=2))
-            else:
-                if any(value is not None for value in (args.limits, args.start_ee_base_m, args.commanded_ee_base_m,
-                                                        args.ee_quaternion_base_xyzw)):
-                    parser.error("reset --authorize uses the live controller state and its loaded limits")
-                ipc.private_directory(ipc.XYZ_SOCKET.parent)
-                digest = hashlib.sha256(args.config.read_bytes()).hexdigest()
-                data = f"reset {time.monotonic_ns()} {digest}".encode("ascii")
-                ipc.send_command(data)
-                print("Local reset requested. Check the controller log and wait for disarmed state.")
-            return 0
+            from panda_deployment.episode_reset import reset_command
+            return reset_command(args, parser)
         if args.mode == "xyz-access":
             ipc.private_directory(ipc.XYZ_SOCKET.parent)
             task = args.authorize_task or []
@@ -915,6 +850,7 @@ def main(argv=None):
                     raise ValueError("Lab-v3 execution uses built-in limits and independent reset")
                 validate_lab_start(limits)
             if args.reset_config:
+                from panda_deployment.episode_reset import ResetPlan
                 reset_plan = ResetPlan.load(Path(args.reset_config), limits)
         robotiq_message_type = robotiq_output_type = None
         serve_feedback = (execute_task or reset_plan is not None

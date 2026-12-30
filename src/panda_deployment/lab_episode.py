@@ -22,7 +22,7 @@ class Episode:
     def __init__(self, task, data, world_camera, nail=None, *, task_config=None):
         self.task = task
         self.spec = resolve_task(task, task_config)["training_goal"]
-        rules, _ = REGISTRY[task]
+        rules = REGISTRY[task].rules
         self.radius = self.spec.get("radius_m")
         self.goal = None
         self.axis = None
@@ -46,7 +46,7 @@ class Episode:
         if self.goal is None:
             if self.mode == "capture":
                 raise ValueError("Capture the goal before inference")
-            rules, _ = REGISTRY[self.task]
+            rules = REGISTRY[self.task].rules
             self.goal = rules.auto_goal(self, point)
 
     def initialize(self, obs):
@@ -101,7 +101,7 @@ class Episode:
         checked_observation(obs)
         self.initialize(obs)
         fault = self.fault(evidence)
-        rules, _ = REGISTRY[self.task]
+        rules = REGISTRY[self.task].rules
         p = obs[rules.SCORED_XYZ]
         diff = p - self.goal
         distance = float(np.linalg.norm(diff))
@@ -129,7 +129,7 @@ class Decisions:
         self.preview = preview
         task_config = resolve_task(task, task_config)
         data = episode_settings(task, episode, task_stream=task_stream, task_config=task_config)
-        rules, _ = REGISTRY[task]
+        rules = REGISTRY[task].rules
         if rules is hammer:
             hammer.validate_offsets(data)
         self.builder = TaskObservationBuilder(

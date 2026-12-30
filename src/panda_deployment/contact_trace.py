@@ -117,9 +117,9 @@ class ContactTrace:
             if len(samples) == 10 or ready.is_set():
                 self._end_tail()
 
-    def observe_hammer(self, sample, diag):
+    def observe_sample(self, sample, diag):
         """Use the validated pose and the same raw snapshot retained for the trace."""
-        if self.warning is not None or not self.history:
+        if diag.policy != HAMMER_POLICY or self.warning is not None or not self.history:
             return
         try:
             now, _, raw, grip, step, sequence, target = self.history[-1]

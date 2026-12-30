@@ -5,15 +5,20 @@ from .tasks import REGISTRY, button, hammer, reach, window
 
 # These IDs are the wire contract between the sender and controller.
 # Change them explicitly when incompatible revisions must reject each other.
-LAB_POLICY_IDS = {task: policy for task, (_, policy) in REGISTRY.items()}
-TASKS = tuple(LAB_POLICY_IDS)
-WINDOW_TASKS = ("window_open", "window_close")
-HOME_TASKS = ("reach", "push_cuboid", "button", *WINDOW_TASKS, "hammer")
-HARDWARE_POLICIES = tuple(LAB_POLICY_IDS[t] for t in HOME_TASKS)
-DYNAMIC_TASKS = ("push_cuboid", *WINDOW_TASKS, "hammer")
-OBJECT_TASKS = ("push_cube", "push_cuboid", "button", *WINDOW_TASKS)
-SITE_LIMIT_TASKS = (*OBJECT_TASKS, "hammer")
+LAB_POLICY_IDS = {task: spec.policy for task, spec in REGISTRY.items()}
+TASKS = tuple(REGISTRY)
 TASK_BY_POLICY = {pid: task for task, pid in LAB_POLICY_IDS.items()}
+if len(TASK_BY_POLICY) != len(TASKS):
+    raise ValueError("Lab policy IDs must be unique")
+WINDOW_TASKS = tuple(t for t, spec in REGISTRY.items() if spec.rules is window)
+HOME_TASKS = tuple(t for t, spec in REGISTRY.items() if spec.hardware)
+HARDWARE_POLICIES = tuple(LAB_POLICY_IDS[t] for t in HOME_TASKS)
+DYNAMIC_TASKS = tuple(t for t, spec in REGISTRY.items() if spec.dynamic_grip)
+SITE_LIMIT_TASKS = tuple(t for t, spec in REGISTRY.items() if spec.site_limits)
+OBJECT_TASKS = tuple(t for t in SITE_LIMIT_TASKS if REGISTRY[t].rules is not hammer)
+RESTRICTED_TCP_POLICIES = tuple(
+    spec.policy for spec in REGISTRY.values() if spec.dynamic_grip or spec.restrict_fixed_tcp
+)
 DYNAMIC_POLICIES = tuple(LAB_POLICY_IDS[t] for t in DYNAMIC_TASKS)
 FIXED_POLICIES = tuple(LAB_POLICY_IDS[t] for t in TASKS if t not in DYNAMIC_TASKS)
 STREAM_POLICIES = tuple(LAB_POLICY_IDS[t] for t in SITE_LIMIT_TASKS)
@@ -212,7 +217,7 @@ def load_task(task, root=ROOT, *, checkpoint=None):
 
 def training_goal(task, layout):
     """Report simulation geometry in metres, never as hardware movement commands."""
-    rules, _ = REGISTRY[task]
+    rules = REGISTRY[task].rules
     return rules.training_goal(task, layout)
 
 

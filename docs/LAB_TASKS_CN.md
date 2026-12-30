@@ -8,7 +8,9 @@
 
 ## 任务代码位置
 
-[任务注册表](../src/panda_deployment/tasks/__init__.py) 将七个任务名分别绑定到规则模块和 ROS 策略 ID。两种 Push 共用 `push.py`，开窗和关窗共用 `window.py`。Reach 和 Button 使用同名模块。Hammer 的评分规则位于 [hammer/__init__.py](../src/panda_deployment/tasks/hammer/__init__.py)。
+[任务注册表](../src/panda_deployment/tasks/__init__.py) 将七个任务名分别绑定到规则模块和 ROS 策略 ID，并声明实机准入、现场限位配置和夹爪模式。两种 Push 共用 `push.py`，开窗和关窗共用 `window.py`。Reach 和 Button 使用同名模块。Hammer 的评分规则位于 [hammer/__init__.py](../src/panda_deployment/tasks/hammer/__init__.py)。
+
+新增沿用 XYZ 和夹爪动作的任务时，先添加规则、权重和配置，在注册表声明 `TaskSpec`。默认 `hardware=False`，启用实机还需同步核对 `scripts/lab` 的任务列表。动态夹爪自动使用受限 TCP 工作空间。固定闭爪任务可通过 `restrict_fixed_tcp=True` 采用相同边界，例如 Button。预览和控制器共用这项选择。
 
 - [任务规则](../src/panda_deployment/tasks/) 中的 `training_goal` 从训练元数据提取目标，`SCORED_XYZ` 选择观测中参与评分的位置，`reached` 判断当前帧是否达标。Hammer 缺少钉轴时返回 `None`，本帧不计分。
 - [公共契约](../src/panda_deployment/lab_tasks.py) 管理控制参数、硬件任务范围和配置加载，并调用任务专属几何校验。注册任务不会自动开放实机入口。

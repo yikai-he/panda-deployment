@@ -584,3 +584,20 @@ def test_reach_npz_directory_without_legacy_session(tmp_path, monkeypatch):
     (tmp_path / "parity.npz").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="parity digest mismatch"):
         LabPolicy("reach", checkpoint=tmp_path)
+
+
+def test_shared_controller_task_profiles():
+    from panda_deployment.controller import load_lab_controller
+    from panda_deployment.lab_tasks import HOME_TASKS, LAB_POLICY_IDS, RESTRICTED_TCP_POLICIES
+    from panda_deployment.tasks import TaskSpec, reach
+
+    assert not TaskSpec(reach, "offline-test", site_limits=False).hardware
+    assert HOME_TASKS == ("reach", "push_cuboid", "button", "window_open", "window_close", "hammer")
+    assert DYNAMIC_TASKS == ("push_cuboid", "window_open", "window_close", "hammer")
+    for task in TASKS:
+        adapter, _ = load_lab_controller(task, None)
+        policy = LAB_POLICY_IDS[task]
+        assert adapter.policy_task == policy
+        assert adapter.execution_task == (None if task == "reach" else policy)
+        assert (adapter.pads is not None) == (task in DYNAMIC_TASKS)
+        assert (policy in RESTRICTED_TCP_POLICIES) == (task in (*DYNAMIC_TASKS, "button"))

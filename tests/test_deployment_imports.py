@@ -18,7 +18,7 @@ for task in ("reach", "button"):
     ("""sys.path.insert(0, "src")
 from panda_deployment.tasks import REGISTRY, registration_resolver
 from panda_deployment.tasks.window import placement, first_prediction
-assert REGISTRY["hammer"][0].SCORED_XYZ == slice(11, 14)
+assert REGISTRY["hammer"].rules.SCORED_XYZ == slice(11, 14)
 assert registration_resolver("cube.obj") is None""",
      ("numpy", "panda_deployment.tasks.hammer.pose", "panda_deployment.tasks.hammer.nail",
       "panda_deployment.tasks.hammer.diagnostics")),

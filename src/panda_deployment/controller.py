@@ -25,7 +25,10 @@ from .franky_motion import (
 from .franky_sdk import make_brake
 from .franky_readonly import FrankyReadOnlyBackend
 from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_width, lab_open, lab_closed
-from .lab_tasks import DYNAMIC_POLICIES, HARDWARE_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS, TASK_BY_POLICY, start_xyzw
+from .lab_tasks import (
+    DYNAMIC_POLICIES, HARDWARE_POLICIES, LAB_POLICY_IDS, SITE_LIMIT_TASKS,
+    STREAM_POLICIES, TASKS, TASK_BY_POLICY, start_xyzw,
+)
 from .perception.transforms import transform_point
 
 ARM_WINDOW_NS = 10_000_000_000
@@ -37,14 +40,10 @@ def load_lab_controller(task, site):
     """Bind the selected task, EE geometry and explicitly approved site limits."""
     from panda_deployment.action_adapter import ActionAdapter
 
-    if task == "reach":
-        if site is not None:
-            raise ValueError("Reach uses fixed limits")
-        limits = Limits.lab_reach()
-        validate_lab_start(limits)
-        return ActionAdapter.lab_reach(), limits
-    if task not in SITE_LIMIT_TASKS:
+    if task not in TASKS:
         raise ValueError("Select a Lab object task and its hardware limits")
+    if site is not None and task not in SITE_LIMIT_TASKS:
+        raise ValueError(f"{task.capitalize()} uses fixed limits")
     limits = Limits.lab_task(task) if site is None else Limits.load(site, object_task=task)
     validate_lab_start(limits)
     adapter = ActionAdapter.lab_task(task, tcp_offset_ee_m=limits.tcp_offset_ee_m,
@@ -53,7 +52,8 @@ def load_lab_controller(task, site):
         adapter.pads.offset(0.)
         adapter.pads.offset(ROBOTIQ_MAX_WIDTH_M)
         limits.check_tcp(HOME, start_xyzw(task), "Lab Home")
-    adapter.execution_task = adapter.policy_task
+    if task in SITE_LIMIT_TASKS:
+        adapter.execution_task = adapter.policy_task
     return adapter, limits
 
 
@@ -182,9 +182,8 @@ class Controller:
                     self.log.exception("Franky state read failed in controller status %s (%s)", status, reason)
         else:
             self.read_failed = False
-            if (self.contact_trace is not None and self.diagnostics.open
-                    and self.diagnostics.policy == LAB_POLICY_IDS["hammer"]):
-                self.contact_trace.observe_hammer(sample, self.diagnostics)
+            if self.contact_trace is not None and self.diagnostics.open:
+                self.contact_trace.observe_sample(sample, self.diagnostics)
 
     def state(self):
         self.sequence += 1

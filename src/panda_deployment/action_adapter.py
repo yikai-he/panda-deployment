@@ -9,8 +9,8 @@ import numpy as np
 from .control_protocol import PUSH_TASK, Quaternion, RobotMeasurement, XYZ, finite_number, finite_vector, unit_quaternion
 from .perception.transforms import invert, rotation_matrix_xyzw, transform_point, validate_transform
 from .lab_tasks import (
-    CLOSED_OFFSET, CONTROL, DYNAMIC_POLICIES, DYNAMIC_TASKS, DYNAMIC_TCP_BOUNDS,
-    DYNAMIC_TCP_TARGET_MARGIN_M, LAB_POLICY_IDS, mode,
+    CLOSED_OFFSET, CONTROL, DYNAMIC_POLICIES, DYNAMIC_TCP_BOUNDS,
+    DYNAMIC_TCP_TARGET_MARGIN_M, LAB_POLICY_IDS, RESTRICTED_TCP_POLICIES, mode,
 )
 from .policy import LAB_WORLD_FROM_BASE, LAB_GRIPPER_ACTION, TRAINING_TARGET_MAX_M, TRAINING_TARGET_MIN_M, checked_action, task_control
 
@@ -28,12 +28,16 @@ _LAB_BASE_FROM_WORLD = invert(np.asarray(LAB_WORLD_FROM_BASE, float))
 
 
 # Base -> World is a signed axis permutation plus translation, so the two
-# opposite corners suffice. Keep non-dynamic policy contracts unchanged.
+# opposite corners suffice. Button also uses the restricted workspace.
 _DEFAULT_BOUNDS = (TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M)
 _DYNAMIC_BOUNDS = np.sort([
     transform_point(np.asarray(LAB_WORLD_FROM_BASE, float), corner)
     for corner in DYNAMIC_TCP_BOUNDS
 ], axis=0)
+
+
+def _target_bounds(policy):
+    return _DYNAMIC_BOUNDS if policy in RESTRICTED_TCP_POLICIES else _DEFAULT_BOUNDS
 
 
 def _integrate_target(seed, delta, bounds):
@@ -59,7 +63,7 @@ def lab_action_preview(task, action, tcp_world_m=None):
         seed = np.asarray(tcp_world_m, dtype=float)
         if seed.shape != (3,) or not np.isfinite(seed).all():
             raise ValueError("Expected finite measured TCP XYZ")
-        bounds = _DYNAMIC_BOUNDS if task in DYNAMIC_TASKS or task == "button" else _DEFAULT_BOUNDS
+        bounds = _target_bounds(LAB_POLICY_IDS[task])
         target, clipped = _integrate_target(seed, delta, bounds)
         result.update(target_tcp_base_m=transform_point(_LAB_BASE_FROM_WORLD, target).tolist(), clipped=clipped)
     return result
@@ -205,7 +209,7 @@ class ActionAdapter:
             width = measurement.gripper_width_m
             actual_tcp = self.tcp_position_base(actual_ee, measurement.ee_quaternion_base_xyzw, width)
         measured_reference = self.control.reference == "measured"
-        bounds = _DYNAMIC_BOUNDS if self.pads is not None or self.policy_task == LAB_POLICY_IDS["button"] else _DEFAULT_BOUNDS
+        bounds = _target_bounds(self.policy_task)
         seed = None if measured_reference else self.target_world_m
         if seed is None:
             if seed_tcp_world_m is None and actual_tcp is not None:

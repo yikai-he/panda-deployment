@@ -99,7 +99,7 @@ class Initialization:
         if self.auto_disk:
             print("HAMMER: fully extend the unloaded disk, face Base +X and hold the fixture fixed.", flush=True)
         self.episode = decisions.episode
-        self.rules, _ = REGISTRY[self.episode.task]
+        self.rules = REGISTRY[self.episode.task].rules
         self.reference = decisions.reference
         self.output = output
         self.base_world = invert(self.builder.world_base)

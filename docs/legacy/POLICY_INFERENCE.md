@@ -106,7 +106,7 @@ PYTHONPATH="$TRAINING_SRC" python legacy/export_cube_policy.py \
 
 In the private copy of the Reach ROS YAML, set the artifact path, goal, and site calibration.
 Use `ROS_STATE_TOPIC=/panda_hardware/state` in the local lab environment and select the profile
-with `bash scripts/start_live_policy.sh --mode ros --policy-config "$REACH_POLICY_YAML"`.
+with `bash legacy/start_live_policy.sh --mode ros --policy-config "$REACH_POLICY_YAML"`.
 For state-only action preview, load the same Reach YAML on the controller. A Reach request carries
 the task label, and the adapter uses the measured TCP with a 0.1 m per-axis scale before the existing
 hardware increment and motion checks. [State-only preview](../LAB_V3_TASKS_CN.md#七任务控制器只读预览)

@@ -505,3 +505,39 @@ def test_checkpoint_preflight_rejects_legacy_directory(tmp_path):
     (tmp_path / "manifest.json").write_text("{}")
     with pytest.raises(ValueError, match="Missing policy for reach"):
         check_checkpoint("reach", tmp_path)
+
+
+def test_task_grip_override_is_local_and_reloaded(tmp_path):
+    from panda_deployment.lab_tasks import HOME_TASKS, session_grip, task_path
+
+    for task in HOME_TASKS:
+        assert session_grip(task) == (255, 5)
+    path = task_path("hammer", tmp_path)
+    path.parent.mkdir(parents=True)
+    original = task_path("hammer").read_text()
+    path.write_text(original + "\ngripper: {speed: 85}\n")
+    assert session_grip("hammer", root=tmp_path) == (85, 5)
+    cfg = load_task("hammer", tmp_path)
+    assert cli.preview(cfg)["dynamic_tool"]["robotiq_speed"] == 85
+    cfg["gripper"]["speed"] = 2
+    cfg["training_goal"].clear()
+    assert load_task("hammer", tmp_path)["training_goal"]["nail_target_m"] == .034
+    assert session_grip("hammer", root=tmp_path) == (85, 5)
+    path.write_text(original + "\ngripper: {force: 4}\n")
+    assert session_grip("hammer", root=tmp_path) == (255, 4)
+    assert all(session_grip(task) == (255, 5) for task in HOME_TASKS)
+
+
+@pytest.mark.parametrize("task, settings", [
+    ("hammer", "{speed: 256}"), ("hammer", "{force: 6}"), ("hammer", "{force: -1}"),
+    ("hammer", "{speed: true}"), ("hammer", "{speed: 10.0}"), ("hammer", "null"),
+    ("hammer", "{max_force: 100}"), ("hammer", "{force_threshold: 100}"),
+    ("reach", "{speed: 20}"), ("button", "{force: 3}"), ("push_cube", "{}"),
+])
+def test_task_grip_rejects_bad_registers_and_cap_changes(tmp_path, task, settings):
+    from panda_deployment.lab_tasks import task_path
+    path = task_path(task, tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(task_path(task).read_text() + f"\ngripper: {settings}\n")
+    with pytest.raises(ValueError):
+        load_task(task, tmp_path)

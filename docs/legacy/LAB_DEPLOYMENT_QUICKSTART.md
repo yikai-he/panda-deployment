@@ -148,8 +148,8 @@ PYLOG
 KF_CFG=configs/legacy/state_estimation_shadow.yaml
 python tools/validate_lab_perception.py --config "$LIVE_CFG" --input "$EPISODE" \
   --output-root "$LAB_ROOT/results" --state-estimation-config "$KF_CFG"
-bash scripts/start_live_policy.sh --mode perception --max-frames 200 --state-estimation-config "$KF_CFG"
-bash scripts/start_live_policy.sh --max-frames 200 --state-estimation-config "$KF_CFG"
+bash legacy/start_live_policy.sh --mode perception --max-frames 200 --state-estimation-config "$KF_CFG"
+bash legacy/start_live_policy.sh --max-frames 200 --state-estimation-config "$KF_CFG"
 ```
 
 离线验收的日志位于本次目录的 `replay/state_estimation.jsonl`。在线查看

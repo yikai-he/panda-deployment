@@ -1,4 +1,6 @@
 """lab-v3 deployment contracts. No ROS, SDK or training imports."""
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 # These IDs are the wire contract between the sender and controller.
@@ -37,6 +39,7 @@ _PAD_DZ_MM = (
 # Provisional target buffer only. See LAB_V3_TASKS_CN for trace and stop assumptions.
 DYNAMIC_TCP_TARGET_MARGIN_M = .004
 DYNAMIC_TCP_BOUNDS = ((.300, -.185, .023), (.700, .140, .340))
+FIXED_GRIP = (255, 5)  # Reach and Button preparation only
 DYNAMIC_TOOL = dict(
     pad_offsets_by_width_m=tuple((i / 200., 0., 0., dz / 1000.)
                                  for i, dz in enumerate(_PAD_DZ_MM)),
@@ -132,18 +135,27 @@ def mode(task):
     return "policy_controlled" if task in DYNAMIC_TASKS else "fixed_closed"
 
 
-def session_grip(task):
+def session_grip(task, *, root=ROOT):
     """Operating bytes are distinct from the validated hardware ceilings."""
-    if task in ("reach", "button"):
-        return 255, 5  # fixed closed, never actuated by the policy
-    if task not in DYNAMIC_TASKS:
+    if task not in HOME_TASKS:
         raise ValueError("No expert session for this task")
+    cfg = load_task(task, root)
+    if task not in DYNAMIC_TASKS:
+        return FIXED_GRIP
+    if "gripper" in cfg:
+        return cfg["gripper"]["speed"], cfg["gripper"]["force"]
+    return _grip_bytes(task, {})
+
+
+def _grip_bytes(task, overrides):
+    if not isinstance(overrides, dict) or set(overrides) - {"speed", "force"}:
+        raise ValueError(f"{task}: gripper accepts only speed and force")
     values = []
     for name in ("speed", "force"):
-        value = DYNAMIC_TOOL.get("robotiq_" + name)
+        value = overrides.get(name, DYNAMIC_TOOL.get("robotiq_" + name))
         limit = DYNAMIC_TOOL.get("robotiq_max_" + name)
         if type(value) is not int or type(limit) is not int or not 0 <= value <= limit <= 255:
-            raise ValueError(f"Missing or invalid built-in Robotiq {name} and limit for {task}")
+            raise ValueError(f"Missing or invalid Robotiq {name} and limit for {task}")
         values.append(value)
     return tuple(values)
 
@@ -165,23 +177,32 @@ def bundled_checkpoint(task, root=None):
     return experts / task / "best.pt"
 
 
+@lru_cache(maxsize=len(TASKS))
+def _parse_task(text):
+    # Key by contents so file edits are visible even in a long-lived process.
+    import yaml
+    return yaml.safe_load(text)
+
+
 def load_task(task, root=ROOT, *, checkpoint=None):
     """Use the version-controlled task contract on both hosts."""
-    import yaml
-
     expected_mode = mode(task)
     path = task_path(task, root)
-    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    cfg = deepcopy(_parse_task(path.read_text(encoding="utf-8")))
     if not isinstance(cfg, dict) or cfg.get("task") != task or cfg.get("gripper_mode") != expected_mode:
         raise ValueError(f"{path}: expected {task} / {expected_mode}")
-    fields = {"training_goal", "task", "artifact", "gripper_mode", "observation_targets", "goal", "success"}
+    fields = {"training_goal", "task", "artifact", "gripper_mode", "observation_targets"}
+    if "gripper" in cfg and task in DYNAMIC_TASKS:
+        fields.add("gripper")
+        speed, force = _grip_bytes(task, cfg["gripper"])
+        cfg["gripper"] = dict(speed=speed, force=force)
     if task == "reach":
         fields.update(("goal_world_m", "T_cad_task_object"))
     targets = cfg.get("observation_targets")
     if (set(cfg) != fields or not isinstance(targets, list)
             or len(targets) != (2 if task == "hammer" else 1)
             or not all(isinstance(s, str) and s.strip() for s in
-                       [*targets, cfg["artifact"], cfg["goal"], cfg["success"]])):
+                       [*targets, cfg["artifact"]])):
         raise ValueError(f"Invalid task fields in {path}")
     artifact = (root / cfg["artifact"]).resolve()
     if task in HOME_TASKS and artifact != bundled_checkpoint(task, root):

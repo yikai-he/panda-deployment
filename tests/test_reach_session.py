@@ -492,7 +492,7 @@ def test_controller_cli_explicit_combined_mode(tmp_path):
     cmd = [scripts / "lab", "window_open", "controller", *flags]
     for extra in ([], ["--when-ready"], ["--auto-init"], ["--auto-init", "--when-ready"]):
         assert subprocess.check_output(cmd + extra, text=True).split() == [
-            "controller", "--task", "window_open", "--start", *flags, *extra]
+            "controller", "--task", "window_open", "--start", *flags, *[x for x in extra if x != "--auto-init"]]
     for extra in (["--when-ready", "--when-ready"], ["--auto-init", "--when-ready", "--when-ready"]):
         assert subprocess.run(cmd + extra).returncode != 0
 

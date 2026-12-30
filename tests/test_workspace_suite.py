@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from scripts import panda_workspace_suite as suite
+from maintenance import panda_workspace_suite as suite
 
 
 def test_preview_and_start(monkeypatch, capsys):

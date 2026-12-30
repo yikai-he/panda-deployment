@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from tools import compare_reach_speed as compare
-from scripts.panda_motion_test import PROFILES, SpeedTest
+from maintenance.panda_motion_test import PROFILES, SpeedTest
 
 
 def log(path, session, fault=None):

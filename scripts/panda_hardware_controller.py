@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import (
-    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
+    ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC,
     PUSH_TASK, REACH_TASK, LAB_REACH_TASK,
     ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
     finite_vector, unit_quaternion,
@@ -32,7 +32,6 @@ from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES
 from panda_deployment.cartesian_home import HOME
 from panda_deployment.reach_warnings import EventLog
 from panda_deployment.contact_trace import ContactTrace
-from panda_deployment.control_protocol import THRESHOLD_TOPIC
 from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
@@ -45,9 +44,9 @@ from panda_deployment.controller import (
 )
 from panda_deployment.gripper import (
     RegistrationGrip, TargetEcho, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
-    ROBOTIQ_MOVE_TIMEOUT_S, ROBOTIQ_POSITION_TOLERANCE, SEND_WAIT_S,
-    check_gripper_owner, check_gripper_topics, grip_outcome, gripper_feedback, gripper_fresh,
-    restore_reset_gripper, lab_closed, lab_open, load_gripper_profile, robotiq_ready, send_gripper, stop_robotiq,
+    ROBOTIQ_MOVE_TIMEOUT_S, SEND_WAIT_S,
+    check_gripper_owner, check_gripper_topics, grip_outcome, gripper_fresh,
+    restore_reset_gripper, lab_closed, lab_open, load_gripper_profile, send_gripper, stop_robotiq,
 )
 from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, execute_episode_reset, prepare_reset_preview, read_reset_state,
@@ -239,8 +238,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
     task_period_ns = round(1e9 / policy_hz)
     policy_task = preview_adapter.policy_task if execute_task else None
     dynamic_gripper = policy_task in DYNAMIC_POLICIES
-    # Arrival can lag the echo when Button reverses grip on its last action.
-    final_grip_wait_ns = 1_500_000_000 if policy_task == LAB_POLICY_IDS["button"] else 500_000_000
+    final_grip_wait_ns = 500_000_000
     fixed = policy_task in FIXED_POLICIES
     windowed = fixed or dynamic_gripper
     if dynamic_gripper and (limits.robotiq_caps is None or limits.pad_offsets_by_width_m is None or

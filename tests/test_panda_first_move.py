@@ -19,7 +19,7 @@ DELTA_MM = (1, 0, 0)
 
 @pytest.fixture
 def cli(monkeypatch):
-    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    scripts = Path(__file__).resolve().parents[1] / "maintenance"
     monkeypatch.syspath_prepend(str(scripts))
     return importlib.import_module("panda_cartesian_move")
 

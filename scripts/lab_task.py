@@ -45,7 +45,9 @@ def preview(cfg, path=None, action=None):
                 measured_ee_speed_limit_m_s=LAB_EE_SPEED_LIMIT_M_S,
                 execution_disabled=True)
     if not closed:
-        info["dynamic_tool"] = DYNAMIC_TOOL
+        info["dynamic_tool"] = DYNAMIC_TOOL.copy()
+        for key, value in cfg.get("gripper", {}).items():
+            info["dynamic_tool"]["robotiq_" + key] = value
     if action is not None:
         from panda_deployment.action_adapter import lab_action_preview
         info.update(lab_action_preview(task, action))

@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from scripts import panda_workspace_test as ws
+from maintenance import panda_workspace_test as ws
 from panda_deployment.control_protocol import RobotMeasurement, RobotState
 
 

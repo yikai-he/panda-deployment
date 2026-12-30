@@ -29,16 +29,16 @@ case "$*" in
     load_opti_config
     exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
         --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS in configs/local/opti.env}" ;;
-  'controller --reviewed-home --confirm-fci-and-collision-settings'|\
-  'controller --reviewed-home --confirm-fci-and-collision-settings --when-ready'|\
-  'controller --reviewed-home --confirm-fci-and-collision-settings --auto-init'|\
-  'controller --reviewed-home --confirm-fci-and-collision-settings --auto-init --when-ready')
+  'controller --reviewed-home --confirm-fci-and-collision-settings'*)
     [[ $1 == controller && $2 == --reviewed-home && $3 == --confirm-fci-and-collision-settings ]] || exit 2
-    [[ $# == 3 || ( $# == 4 && ( $4 == --auto-init || $4 == --when-ready ) ) ||
-       ( $# == 5 && $4 == --auto-init && $5 == --when-ready ) ]] || exit 2
+    # Accept the old --auto-init spelling. Reviewed startup always prepares Home.
+    shift 3
+    if [[ ${1:-} == --auto-init ]]; then shift; fi
+    [[ $# == 0 || ( $# == 1 && $1 == --when-ready ) ]] || exit 2
     load_opti_ros hardware
     export PANDA_ROBOT_ADDRESS="${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS on Opti}"
-    exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start "${@:2}" ;;
+    exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start \
+        --reviewed-home --confirm-fci-and-collision-settings "$@" ;;
   gripper)
     load_opti_ros hardware
     exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task" ;;

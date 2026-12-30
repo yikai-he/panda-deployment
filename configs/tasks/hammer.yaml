@@ -1,7 +1,7 @@
 task: hammer
 artifact: experts/hammer/best.pt
 gripper_mode: policy_controlled
+# Optional task override in register bytes. Omitted fields inherit shared defaults.
+# gripper: {speed: 255, force: 5}
 observation_targets: [hammer_body, nail_disk]
-goal: nail_pressed
-success: nail_depth_reached
 training_goal: {nail_target_m: 0.034}

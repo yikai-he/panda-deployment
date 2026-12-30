@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from scripts import panda_motion_test as tool
+from maintenance import panda_motion_test as tool
 from panda_deployment.control_protocol import RobotMeasurement
 
 from helpers.hardware import Clock, FakeRos
@@ -44,7 +44,7 @@ def test_stream(monkeypatch, case):
     monkeypatch.setattr(tool, "time", clock)
     actions = tool.SpeedTest(int(case)) if case.isdigit() else tool.pattern("x", case == "zero")
     if case in ("probe", "stalled"):
-        from scripts.panda_workspace_test import Probe
+        from maintenance.panda_workspace_test import Probe
         actions = Probe("front")
     sid = "a"*32
     seq = 0

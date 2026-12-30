@@ -355,7 +355,7 @@ Opti 的 `Panda episode` 摘要新增以下字段。
 ### 现场参数与离线核对
 
 1. Hammer 按[钉盘初始化说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)摆好道具。默认 Policy 自动估计本轮盘心零位，目标沿 Base −X 压入 34 mm，无需填写固定钉盘配置。
-2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。现场确认的 Robotiq 运行字节和软件上限均为 rSP=255、rFR=5。开关窗每轮只在起点采一组 10 帧。开窗从全关开始，关窗从 80 mm 开度开始。
+2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。Robotiq 默认运行字节和软件上限均为 rSP=255、rFR=5。运行字节可[按任务配置](../configs/README.md#按任务设置夹爪)。开关窗每轮只在起点采一组 10 帧。开窗从全关开始，关窗从 80 mm 开度开始。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
 4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令仅检查本机控制配置，不连接硬件，也不跨主机比较文件。
 

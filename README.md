@@ -18,6 +18,8 @@
 
 Window Open Push V3 3.072M 从全关开始，沿 Base +X 开窗，目标行程 130 mm。Window Close Push V3 4.096M 从 80 mm 开度开始关窗。Button R8 4.5056M 不再使用动态开度，测试 100/100 触发，其中 93 局过压。开窗权重仅在仿真中验证，现场接触前须重新复核。双机同步更新，禁止与旧版策略混用。
 
+日常实机入口为 `scripts/lab`。维护用的单次运动和工作空间测试位于 [maintenance/](maintenance/)，旧版感知推理位于 [legacy/](legacy/)。原脚本路径保留兼容链接。[离线实验](offline_experiments/) 不参与日常启动，Docker 构建上下文也排除该目录。
+
 ## 随 Git 同步的六个 SAC Expert
 
 两台机器在停机后同步同一提交。4090 激活推理环境，在部署仓库根目录执行以下离线检查。无需连接硬件。

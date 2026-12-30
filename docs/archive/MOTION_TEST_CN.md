@@ -15,7 +15,7 @@
 运行测试的终端按回车或 Ctrl+C 可请求软件停止。另开一个同用户、同 XDG_RUNTIME_DIR 的 OptiPlex 终端，在仓库根目录预先准备下列命令，需要停止时执行。
 
 ```bash
-/usr/bin/python3 -B scripts/panda_motion_test.py --stop
+/usr/bin/python3 -B maintenance/panda_motion_test.py --stop
 ```
 
 这条命令直接发送本地 stop 报文，不依赖 ROS、模型或测试进程。作用范围是使用该用户本机动作套接字的控制器，无法停止其他独立脚本。命令退出码 0 仅表示报文已发送。控制循环、SDK 阻塞和系统调度可能延迟响应。检查控制端停止回执、Idle 和静止反馈。未确认时按现场停机流程处理。人工中止后不会自动重新使能。
@@ -30,8 +30,8 @@ OptiPlex 单机测试无需限值 JSON、Policy YAML 或 lab.env。控制器从�
 
 ```bash
 /usr/bin/python3 -B scripts/check_reach_motion.py --steps 8
-/usr/bin/python3 -B scripts/panda_motion_test.py --zero
-/usr/bin/python3 -B scripts/panda_motion_test.py --axis x
+/usr/bin/python3 -B maintenance/panda_motion_test.py --zero
+/usr/bin/python3 -B maintenance/panda_motion_test.py --axis x
 ```
 
 检查返回 2 表示阻塞，1 表示有提示需复核，0 仅表示未发现静态冲突。默认预览不连接设备。正反向测试按 Robot Base 轴依次请求 +2 mm 三次、−2 mm 三次、零平移两次，每步都以最新实测位置为参考。该序列不保证返回 Home，2 mm 也不是实际运动范围上限。零平移仍会进入授权控制流程，要求夹爪预先闭合。
@@ -58,7 +58,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 终端二先运行两步零平移。看到就绪后才在终端三授权。另留一个终端准备停止。等待授权窗口为 60 秒，超时后核对控制器状态。
 
 ```bash
-/usr/bin/python3 -B scripts/panda_motion_test.py --zero --execute
+/usr/bin/python3 -B maintenance/panda_motion_test.py --zero --execute
 ```
 
 终端三使用独立测试授权入口，授权报文保留 rSP=255、rFR=5。固定闭合 Reach 只监测夹爪反馈，不向驱动发送这些寄存器。确认只有本次测试发送动作且仍在等待两步授权后执行。等待超时后不要补发授权。授权报文沿用通用任务协议，不校验发送端身份。
@@ -72,7 +72,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 八步测试的命令分别在终端二与终端三执行。先确认终端二明确显示正在等待 8 步授权。不得同时运行两种测试。
 
 ```bash
-/usr/bin/python3 -B scripts/panda_motion_test.py --axis x --execute
+/usr/bin/python3 -B maintenance/panda_motion_test.py --axis x --execute
 ```
 
 ```bash
@@ -100,7 +100,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 
 ```bash
 /usr/bin/python3 -B scripts/check_reach_motion.py --steps 64
-/usr/bin/python3 -B scripts/panda_motion_test.py --speed-test 64
+/usr/bin/python3 -B maintenance/panda_motion_test.py --speed-test 64
 ```
 
 ### 分次执行
@@ -108,7 +108,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 完成上文短测与停止确认，复核整个往返范围和制动余量，确认控制器 disarmed、起点符合要求且只有本测试发送动作。保持停止终端可用。按上文启动同一 action-task 控制器，终端二运行
 
 ```bash
-/usr/bin/python3 -B scripts/panda_motion_test.py --speed-test 64 --execute
+/usr/bin/python3 -B maintenance/panda_motion_test.py --speed-test 64 --execute
 ```
 
 看到等待 64 步授权后，在终端三单独授权
@@ -124,7 +124,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 长测正常结束后自动统计。也可在仓库根目录离线读取指定的测试日志。
 
 ```bash
-/usr/bin/python3 -B scripts/panda_motion_test.py --analyze motion-test-具体编号.jsonl
+/usr/bin/python3 -B maintenance/panda_motion_test.py --analyze motion-test-具体编号.jsonl
 ```
 
 - EE 速度为首条请求后记录的平移速度模长，含末步收尾。P95 和峰值反映采样速度。检查回执频率及最大间隔，避免把发送延迟误判为规划慢。

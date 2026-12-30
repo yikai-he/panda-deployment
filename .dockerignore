@@ -82,3 +82,6 @@ models/*.stl
 *.tar.gz
 *.tgz
 *.zip
+
+# Local research outputs are not needed by deployment images.
+offline_experiments/

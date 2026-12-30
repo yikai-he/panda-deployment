@@ -2,6 +2,4 @@ task: window_open
 artifact: experts/window_open/best.pt
 gripper_mode: policy_controlled
 observation_targets: [window_handle_marker]
-goal: partial_open_from_closed
-success: opening_at_least_threshold
 training_goal: {stroke_m: 0.205, endpoint_m: 0.130, success_opening_m: 0.100}

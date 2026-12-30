@@ -1,4 +1,3 @@
-import importlib
 import json
 import math
 import sys
@@ -10,23 +9,12 @@ from unittest.mock import Mock
 import pytest
 
 from helpers.limits import equal_positions
+from maintenance import panda_cartesian_move as cli, panda_first_move as first_move
 
 from panda_deployment import franky_motion
 
 START = (0.25, 0.125, 0.5)
 DELTA_MM = (1, 0, 0)
-
-
-@pytest.fixture
-def cli(monkeypatch):
-    scripts = Path(__file__).resolve().parents[1] / "maintenance"
-    monkeypatch.syspath_prepend(str(scripts))
-    return importlib.import_module("panda_cartesian_move")
-
-
-@pytest.fixture
-def first_move(cli):
-    return importlib.import_module("panda_first_move")
 
 
 CONFIG = {
@@ -38,7 +26,7 @@ CONFIG = {
 
 
 @pytest.fixture
-def limits(cli, tmp_path):
+def limits(tmp_path):
     path = tmp_path / "limits.json"
     path.write_text(json.dumps(CONFIG))
     return cli.Limits.load(path, first_move=True)
@@ -98,7 +86,7 @@ def args_for(tmp_path):
     ]
 
 
-def test_cli_default_only_previews_and_execute_needs_confirmation(cli, first_move, tmp_path, monkeypatch, capsys):
+def test_cli_default_only_previews_and_execute_needs_confirmation(tmp_path, monkeypatch, capsys):
     open_robot = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", open_robot)
     args = args_for(tmp_path)
@@ -112,12 +100,12 @@ def test_cli_default_only_previews_and_execute_needs_confirmation(cli, first_mov
 
 
 @pytest.mark.parametrize("delta", [(0, 0, 0), (1, 1, 0), (2.01, 0, 0), (math.nan, 0, 0)])
-def test_bad_delta_fails_before_open(cli, limits, delta):
+def test_bad_delta_fails_before_open(limits, delta):
     with pytest.raises(ValueError):
         cli.plan(START, delta, limits)
 
 
-def test_both_segments_must_fit_workspace_and_step_budget(cli, limits):
+def test_both_segments_must_fit_workspace_and_step_budget(limits):
     with pytest.raises(ValueError, match="workspace"):
         cli.plan((0.9995, 0.125, 0.5), DELTA_MM, limits)
     with pytest.raises(ValueError, match="workspace"):
@@ -128,7 +116,7 @@ def test_both_segments_must_fit_workspace_and_step_budget(cli, limits):
         cli.plan(START, DELTA_MM, limits, commanded=(0.2511, START[1], START[2]))
 
 
-def test_legacy_config_keeps_stricter_relevant_limits(cli, tmp_path, limits):
+def test_legacy_config_keeps_stricter_relevant_limits(tmp_path, limits):
     path = tmp_path / "legacy.json"
     path.write_text(json.dumps(dict(CONFIG, safety=dict(CONFIG, max_speed_m_s=0.004,
                                                          position_limits=equal_positions(0.0015)),
@@ -183,7 +171,7 @@ def test_invalid_approved_dynamics_are_rejected(tmp_path, profile):
         franky_motion.Limits.load(path)
 
 
-def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, first_move, limits, sdk, tmp_path, monkeypatch):
+def test_one_confirmed_move_with_static_gap_and_coarse_landing(limits, sdk, tmp_path, monkeypatch):
     gap = 0.000605
     robot = Robot([state(100, command_gap=gap), state(150, command_gap=gap)] + [
         state(150 + i * 50, dx=i * 0.00015, mode="Move" if i < 4 else "Idle")
@@ -218,7 +206,7 @@ def test_one_confirmed_move_with_static_gap_and_coarse_landing(cli, first_move, 
 
 
 @pytest.mark.parametrize("second", [state(100), state(300), state(150, dx=0.001), state(150, mode="Move")])
-def test_bad_preflight_never_submits(cli, limits, sdk, second):
+def test_bad_preflight_never_submits(limits, sdk, second):
     robot = Robot([state(100), second], [])
     with pytest.raises(RuntimeError):
         cli.run_once(sdk, robot, limits, START, DELTA_MM, Mock())
@@ -232,7 +220,7 @@ def test_bad_preflight_never_submits(cli, limits, sdk, second):
     (False, state(150), RuntimeError, 1),
     (False, state(200, dx=0.0021), RuntimeError, 1),
 ])
-def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits, sdk, result, motion_state, error, stops):
+def test_motion_interrupt_failure_and_stale_state_stop_without_retry(limits, sdk, result, motion_state, error, stops):
     robot = Robot([state(100), state(150), motion_state], [result])
     emit = Mock()
     with pytest.raises(error):
@@ -243,7 +231,7 @@ def test_motion_interrupt_failure_and_stale_state_stop_without_retry(cli, limits
         emit.assert_called_with("sdk_motion_error", error=repr(result))
 
 
-def test_cli_waits_for_fresh_idle_after_join_without_a_joint_speed_gate(cli, limits, sdk):
+def test_cli_waits_for_fresh_idle_after_join_without_a_joint_speed_gate(limits, sdk):
     moving = state(200, dx=0.00015, mode="Move")
     idle = state(250, dx=0.0003)
     idle.dq[2] = 0.006
@@ -253,7 +241,7 @@ def test_cli_waits_for_fresh_idle_after_join_without_a_joint_speed_gate(cli, lim
     robot.stop.assert_not_called()
 
 
-def test_cli_reports_idle_confirmation_timeout_after_join(cli, limits, sdk, monkeypatch):
+def test_cli_reports_idle_confirmation_timeout_after_join(limits, sdk, monkeypatch):
     clock = iter((0.0, 0.02, 0.06))
     monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None))
     robot = Robot([state(100), state(150), state(200, mode="Move")], [True])
@@ -282,7 +270,7 @@ def test_stopmove_preserves_unexpected_join_errors(message, expected_preempt):
                             join_error=repr(error), preempted=expected_preempt)
 
 
-def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):
+def test_timeout_stops_and_does_not_repeat_translation(limits, sdk):
     robot = Robot([state(100), state(150)], [False])
     with pytest.raises(RuntimeError, match="timed out"):
         cli.run_once(sdk, robot, replace(limits, timeout=0.001), START, DELTA_MM, Mock())
@@ -290,7 +278,7 @@ def test_timeout_stops_and_does_not_repeat_translation(cli, limits, sdk):
     robot.stop.assert_called_once()
 
 
-def test_quarantine_before_sdk_load(cli, limits, monkeypatch):
+def test_quarantine_before_sdk_load(limits, monkeypatch):
     construct = Mock()
     check = Mock(return_value={"matches_target_python_abi_and_versions": True})
     monkeypatch.setattr(franky_motion, "check_sdk", check)
@@ -302,7 +290,7 @@ def test_quarantine_before_sdk_load(cli, limits, monkeypatch):
 
 
 @pytest.mark.parametrize("measured_dx", [0, -0.00015])
-def test_sdk_completion_requires_measurable_progress_in_requested_direction(cli, limits, sdk, measured_dx):
+def test_sdk_completion_requires_measurable_progress_in_requested_direction(limits, sdk, measured_dx):
     robot = Robot([state(100), state(150), state(200, dx=measured_dx)], [True])
     emit = Mock()
     with pytest.raises(RuntimeError, match="requested direction"):
@@ -312,7 +300,7 @@ def test_sdk_completion_requires_measurable_progress_in_requested_direction(cli,
     assert [call.args[0] for call in emit.call_args_list] == ["before", "after"]
 
 
-def test_stop_can_retry_without_resubmitting_even_if_log_fails(cli, limits, sdk):
+def test_stop_can_retry_without_resubmitting_even_if_log_fails(limits, sdk):
     robot = Robot([state(100), state(150)], [KeyboardInterrupt()])
     robot.join_motion.side_effect = [False, True]
 
@@ -332,7 +320,7 @@ def test_stop_can_retry_without_resubmitting_even_if_log_fails(cli, limits, sdk)
     ("O_ddP_EE_c", [0.001, 0, 0, 0, 0, 0]),
     ("O_T_EE_c", None),
 ])
-def test_invalid_commanded_start_aborts_before_move(cli, limits, sdk, field, value):
+def test_invalid_commanded_start_aborts_before_move(limits, sdk, field, value):
     before = state(150)
     setattr(before, field, value)
     robot = Robot([state(100), before], [])
@@ -342,7 +330,7 @@ def test_invalid_commanded_start_aborts_before_move(cli, limits, sdk, field, val
     robot.stop.assert_not_called()
 
 
-def test_contact_aborts_an_active_move(cli, limits, sdk):
+def test_contact_aborts_an_active_move(limits, sdk):
     sample = state(200, mode="Move")
     sample.cartesian_contact[0] = 1
     robot = Robot([state(100), state(150), sample], [False])
@@ -352,7 +340,7 @@ def test_contact_aborts_an_active_move(cli, limits, sdk):
     robot.stop.assert_called_once()
 
 
-def test_measured_step_limit_stops_even_at_low_speed(cli, limits, sdk):
+def test_measured_step_limit_stops_even_at_low_speed(limits, sdk):
     states = [state(100), state(150)] + [
         state(150 + i * 100, dx=dx, mode="Move")
         for i, dx in enumerate((0.0004, 0.0008, 0.0012, 0.0016, 0.00205), start=1)
@@ -380,7 +368,7 @@ def manual_args(tmp_path, delta, budget=0.05, **config):
     ((0, 0, 40), (0.25, 0.125, 0.54)),
     ((-12, 16, 0), (0.238, 0.141, 0.5)),
 ])
-def test_manual_cli_previews_a_base_vector_without_connection(cli, tmp_path, monkeypatch, capsys, delta, target):
+def test_manual_cli_previews_a_base_vector_without_connection(tmp_path, monkeypatch, capsys, delta, target):
     connect = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", connect)
     assert cli.main(manual_args(tmp_path, delta)) == 0
@@ -397,7 +385,7 @@ def test_manual_cli_previews_a_base_vector_without_connection(cli, tmp_path, mon
     ((0, 0, 40), 0.05, [1, 1, 0.53]),
     ((0, 0, 0), 0.05, [1, 1, 1]),
 ])
-def test_manual_cli_requires_approved_distance_and_workspace(cli, tmp_path, monkeypatch, delta, budget, workspace_max):
+def test_manual_cli_requires_approved_distance_and_workspace(tmp_path, monkeypatch, delta, budget, workspace_max):
     connect = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", connect)
     assert cli.main(manual_args(tmp_path, delta, budget, workspace_max_base_m=workspace_max)) == 1
@@ -406,7 +394,7 @@ def test_manual_cli_requires_approved_distance_and_workspace(cli, tmp_path, monk
 
 @pytest.mark.parametrize("delta", [(0, 0, 40), (1, 0, 1)])
 def test_first_move_cannot_use_manual_distance_or_multiple_axes(
-    cli, first_move, tmp_path, monkeypatch, delta,
+    tmp_path, monkeypatch, delta,
 ):
     connect = Mock(side_effect=AssertionError("attempted FCI access"))
     monkeypatch.setattr(cli, "open_robot", connect)
@@ -416,7 +404,7 @@ def test_first_move_cannot_use_manual_distance_or_multiple_axes(
 
 @pytest.mark.parametrize("travel_fraction", [1.0, 0.5])
 def test_manual_move_uses_shared_sdk_path_and_verifies_displacement(
-    cli, sdk, tmp_path, monkeypatch, travel_fraction,
+    sdk, tmp_path, monkeypatch, travel_fraction,
 ):
     monkeypatch.setattr(cli, "POLL_S", 0)
     requested = (0, 24, 32)
@@ -445,7 +433,7 @@ def test_manual_move_uses_shared_sdk_path_and_verifies_displacement(
     assert events[-1]["event"] == ("completed" if travel_fraction == 1 else "failed")
 
 
-def test_manual_move_stops_on_measured_workspace_exit(cli, sdk, tmp_path, monkeypatch):
+def test_manual_move_stops_on_measured_workspace_exit(sdk, tmp_path, monkeypatch):
     args = manual_args(tmp_path, (0, 0, 40), workspace_max_base_m=[1, 0.1251, 1])
     limits = cli.Limits.load(Path(args[1]))
     robot = Robot([state(100), state(150), state(250, dy=0.0002, mode="Move")], [False])

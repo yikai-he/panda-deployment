@@ -2,7 +2,7 @@
 
 > 文中以路径标注的历史实验结果或旧模型未随仓库提供。
 
-[中文报告](../../docs/archive/REACH_SYNCHRONOUS_EVALUATION_CN.md) · 逐场景统计（`results/episodes.csv`） · 影子监督（`results/shadow.csv`） · 汇总（`results/summary.json`）
+[中文报告](../reports/REACH_SYNCHRONOUS_EVALUATION_CN.md) · 逐场景统计（`results/episodes.csv`） · 影子监督（`results/shadow.csv`） · 汇总（`results/summary.json`）
 
 仅用于 CPU ManiSkill 仿真。旧的独立坐标目标 panda-reach-v3，不能用 lab-v1 的 Cube 目标模型替换。依赖与 [Phase 4C](../reach_ruckig/README.md) 相同。保留相邻训练仓库、资产、study01 原始 A、Phase 4C 原始 B 和 audit100.json。没有硬件或 ROS 入口。
 

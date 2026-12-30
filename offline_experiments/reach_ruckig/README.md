@@ -2,7 +2,7 @@
 
 > 文中以路径标注的历史实验结果或旧模型未随仓库提供。
 
-[中文结果](../../docs/archive/REACH_RUCKIG_CLOSED_LOOP_CN.md) · 逐场景统计（`results/episodes.csv`） · 分阶段统计（`results/stages.csv`） · 一致性检查（`results/audit100.json`）
+[中文结果](../reports/REACH_RUCKIG_CLOSED_LOOP_CN.md) · 逐场景统计（`results/episodes.csv`） · 分阶段统计（`results/stages.csv`） · 一致性检查（`results/audit100.json`）
 
 只在部署仓库根目录执行。需要同一工作区内的 maniskill-parallel-rl、对应资产、Phase 3B study01、Phase 3C reference01 和原模型。已有结果可直接分析，无需启动仿真。Python 分析依赖 NumPy、PyYAML、Matplotlib 和 Noto Sans CJK。仿真和策略复核沿用 [Phase 3B](../policy_supervision/README.md) 的 CPU 环境，Python 3.12、Torch 2.9.1、NumPy 1.26.4、SAPIEN 3.0.3、ManiSkill 3.0.1、Gymnasium 1.1.1、pytorch-kinematics 0.7.6。
 

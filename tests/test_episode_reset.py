@@ -226,7 +226,7 @@ def home_recording(flip=False):
 
 
 def test_recording_refuses_flipped_command_and_missing_feedback(dynamic_files):
-    from scripts.preview_cartesian_home import preview
+    from maintenance.preview_cartesian_home import preview
     config, _, mode, limits, _, _ = dynamic_files
     result = preview(home_recording(True), config, limits, 30, 123)
     assert result["measured_to_command_deg"] == pytest.approx(180)
@@ -241,7 +241,7 @@ def test_recording_refuses_flipped_command_and_missing_feedback(dynamic_files):
 
 
 def test_recording_fixed_home_and_bad_data(reset_files):
-    from scripts.preview_cartesian_home import preview
+    from maintenance.preview_cartesian_home import preview
     config, _, args = reset_files
     limits = hardware.Limits.load(Path(args[3]))
     result = preview(home_recording(), config, limits)

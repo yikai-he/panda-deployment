@@ -22,7 +22,7 @@
 
 Window Open Push V3 3.072M 从全关开始，沿 Base +X 开窗，目标行程 130 mm。Window Close Push V3 4.096M 从 80 mm 开度开始关窗。Button R8 4.5056M 不再使用动态开度，测试 100/100 触发，其中 93 局过压。开窗权重仅在仿真中验证，现场接触前须重新复核。双机同步更新，禁止与旧版策略混用。
 
-日常实机入口为 `scripts/lab`。维护用的单次运动和工作空间测试位于 [maintenance/](maintenance/)，旧版感知推理位于 [legacy/](legacy/)。原脚本路径保留兼容链接。[离线实验](offline_experiments/) 不参与日常启动，Docker 构建上下文也排除该目录。
+日常实机入口为 `scripts/lab`。维护工具、旧版感知和历史实验分别见[代码与工具](#代码与工具)。
 
 ## 随 Git 同步的六个 SAC Expert
 
@@ -60,9 +60,9 @@ python3 scripts/lab_setup.py check --skip-policy
 
 - 日常操作从 [scripts/lab](scripts/lab) 进入。会话管理已从 `reach_session.py` 更名为 [lab_session.py](scripts/lab_session.py)，六个实机任务共用。原有 `scripts/reach` 快捷入口仍可用。
 - [tools/](tools/) 存放离线验证、评估、CAD 导出和 Reach 诊断工具。原有命令将脚本路径前缀从 `scripts/` 换为 `tools/`，参数不变。
-- [legacy/](legacy/) 收纳旧版感知、推理与回放。旧调度器只供 [dry_run_sac_control.py](legacy/dry_run_sac_control.py) 使用。Reach 目录格式权重仍由主包的 [lab_policy.py](src/panda_deployment/lab_policy.py) 加载。
-- [maintenance/](maintenance/) 存放维护工具。离线路线检查继续使用 `./scripts/panda_reset --dry-run`。外部 Python 调用见[模块迁移表](docs/architecture/README.md#p5-module-migration)。
-- [offline_experiments/](offline_experiments/) 存放历史实验与分析。实机启动无需运行这些实验。
+- [legacy/](legacy/README.md) 收纳旧版感知、推理与回放。旧调度器只供 [dry_run_sac_control.py](legacy/dry_run_sac_control.py) 使用。Reach 目录格式权重仍由主包的 [lab_policy.py](src/panda_deployment/lab_policy.py) 加载。
+- [maintenance/](maintenance/README.md) 存放维护工具。离线路线检查继续使用 `./scripts/panda_reset --dry-run`。外部 Python 调用见[模块迁移表](docs/architecture/README.md#p5-p8-and-p9-module-migration)。
+- [offline_experiments/](offline_experiments/README.md) 存放历史实验与分析。实机启动无需运行这些实验。
 
 ## 按用途选择依赖
 
@@ -95,5 +95,5 @@ PANDA_GPU_REGRESSION=0 python3 -m pytest -ra
 | 检查 YOLO、FoundationPose、回放、Mock 和成功判据 | [感知与诊断](docs/LAB_PERCEPTION_CN.md) |
 | 连接 ROS、只读预览、授权和停止 | [控制器与 ROS](docs/PANDA_HARDWARE_ROS.md) · [Franky 只读检查](docs/FRANKY_READONLY.md) |
 | 控制与停机 | [控制参数](docs/CONTROLLER_CONFIGURATION_CN.md) · [Cartesian Home](docs/CARTESIAN_HOME_CN.md) · [末步停车审计](docs/FINAL_STOP_AUDIT_CN.md) |
-| 历史资料 | [阶段报告与旧测试](docs/archive/README.md) · [旧版感知和推理](docs/legacy/README.md) · [旧配置模板](configs/legacy/) |
+| 历史资料 | [阶段报告与旧测试](offline_experiments/README.md) · [旧版感知和推理](legacy/README.md) · [旧配置模板](configs/legacy/) |
 | 理解数据流或追溯历史 | [当前架构](docs/architecture/README.md) |

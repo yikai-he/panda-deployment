@@ -34,7 +34,8 @@ check.task_resources(check.TASKS, check.ROOT / "configs/lab_perception.yaml")"""
 assert lab_task.main("policy", ["--list"]) == 0""", ("numpy",)),
 ])
 def test_offline_imports(entry, excluded):
-    blocked = (*excluded, "cv2", "torch", "trimesh", "ultralytics", "pyrealsense2", "franky", "rospy")
+    blocked = (*excluded, "maintenance", "legacy", "offline_experiments",
+               "cv2", "torch", "trimesh", "ultralytics", "pyrealsense2", "franky", "rospy")
     code = f"""import sys
 sys.path.insert(0, ".")
 {entry}
@@ -53,3 +54,21 @@ def test_perception_exports():
         assert getattr(perception, name) is getattr(module, name)
     with pytest.raises(AttributeError):
         getattr(perception, "missing")
+
+
+@pytest.mark.parametrize("name", [
+    "panda_cartesian_move.py", "panda_first_move.py", "panda_motion_test.py",
+    "panda_workspace_suite.py", "panda_workspace_test.py", "preview_cartesian_home.py",
+    "start_live_policy.sh",
+])
+def test_compatibility_entry_points(name, tmp_path):
+    folder = "legacy" if name.endswith(".sh") else "maintenance"
+    command = ["bash"] if folder == "legacy" else [sys.executable, "-I", "-B"]
+    canonical = ROOT / folder / name
+    alias = ROOT / "scripts" / name
+    assert alias.resolve(strict=True) == canonical
+
+    def help_text(path):
+        return subprocess.check_output([*command, str(path), "--help"], cwd=tmp_path, text=True)
+
+    assert help_text(alias) == help_text(canonical)

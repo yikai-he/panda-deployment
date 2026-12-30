@@ -11,8 +11,6 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-if not (ROOT / "maintenance/panda_workspace_test.py").is_file():
-    ROOT = Path.cwd()
 sys.path.insert(0, str(ROOT))
 from maintenance.panda_workspace_test import Probe, HALF
 

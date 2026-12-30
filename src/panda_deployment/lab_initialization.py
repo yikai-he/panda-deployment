@@ -1,4 +1,4 @@
-"""Disarmed Lab-v3 setup. All geometric estimates are in metres in Robot Base."""
+"""Disarmed Lab setup. All geometric estimates are in metres in Robot Base."""
 from collections import deque
 import json
 import select
@@ -86,7 +86,7 @@ def push_placement(primary):
 
 
 def button_placement(primary, goal, layout=None):
-    """Report the Lab-v3 training distribution separately from TCP target limits."""
+    """Report the Lab training distribution separately from TCP target limits."""
     point = vector3(primary["position_base_m"])
     x, y = point[:2] * 1000
     rotation = upright_button_rotation(np.asarray(primary["rotation_base"]), np.eye(3))

@@ -25,7 +25,7 @@ from helpers.hardware import reach_submission_fixture
 from helpers.limits import BASE, APPROVED, load
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / "configs/policy_reach_lab_v3.example.yaml"
+CONFIG = ROOT / "configs/policy_reach_lab.example.yaml"
 
 
 def test_closed_pad_midpoint_home_and_target():

@@ -31,7 +31,7 @@ python3 scripts/window_open_place.py --trial 1
 
 ## 验收后的单轮自动开始
 
-完成[现场停车与自动启动验收](LAB_V3_TASKS_CN.md)后，退出旧控制器与策略，保持 ROS Master 和唯一夹爪驱动运行。复核夹爪空载、回位与 +90° 转腕路径、线缆、窗框、行程、FCI 和碰撞设置，人员撤离并值守物理急停。Opti 执行以下命令会立即准备夹爪并可能转腕、回位。初始化期间软件 stop 不可用。
+完成[现场停车与自动启动验收](LAB_TASKS_CN.md)后，退出旧控制器与策略，保持 ROS Master 和唯一夹爪驱动运行。复核夹爪空载、回位与 +90° 转腕路径、线缆、窗框、行程、FCI 和碰撞设置，人员撤离并值守物理急停。Opti 执行以下命令会立即准备夹爪并可能转腕、回位。初始化期间软件 stop 不可用。
 
 ```bash
 ./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings

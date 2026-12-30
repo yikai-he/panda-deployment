@@ -1,6 +1,6 @@
 # Panda 实机部署与回合操作
 
-OptiPlex 7040 负责 Panda 和 Robotiq 2F-85，4090 负责 L515 感知和推理。日常操作见[日常启动](DAILY_STARTUP.md)，实机任务和独立回零见[任务手册](LAB_V3_TASKS_CN.md)。现场地址、标定、模型和原始日志保留在本地。
+OptiPlex 7040 负责 Panda 和 Robotiq 2F-85，4090 负责 L515 感知和推理。日常操作见[日常启动](DAILY_STARTUP.md)，实机任务和独立回零见[任务手册](LAB_TASKS_CN.md)。现场地址、标定、模型和原始日志保留在本地。
 
 ## 1. 分工与现场配置
 
@@ -12,7 +12,7 @@ OptiPlex 7040 负责 Panda 和 Robotiq 2F-85，4090 负责 L515 感知和推理�
 | 4090 | [lab.env 模板](../configs/lab.env.example) → `configs/local/lab.env` | Reader 的 ROS 网络、状态话题和私有 IPC 目录 |
 | 4090 | `configs/local/` 下的 camera.yaml、calibration.yaml 和 foundationpose.yaml。独立诊断可另指定 episodes/ 文件 | [L515、外参、模型路径、TCP 与目标](LAB_SETUP_CN.md) |
 
-## lab-v3 固定工作区
+## Lab 固定工作区
 
 Reach 与任务 Home 共用代码内置范围，不读取现场工作区文件。Robot Base 坐标，单位 mm。前方为 +X，上方为 +Z，左右沿 Y 轴各 200 mm。
 
@@ -22,7 +22,7 @@ Reach 与任务 Home 共用代码内置范围，不读取现场工作区文件�
 | Y | −200 至 +200 | −238 至 +162 | −238 至 +162 |
 | Z | −60 至 +300 | 89 至 449 | 14.86837 至 374.86837 |
 
-lab-v3 Reach 使用 `lab-v3-tip70-pad-5`、`pad-midpoint` 和 `fixed_closed`。仿真闭合 Home 的中心高 74.86837 mm，实机 MA Home EE 高 149 mm，按单位姿态和零水平偏移推算 Z 偏移为 −74.13163 mm。这个估算只对齐标称坐标，未测量实机闭合几何。两台电脑同步更新，已有 lab-v3 YAML 也须同步 `tcp_offset_ee_m`。旧权重不能靠修改元数据迁移。
+Lab Reach 使用 `lab-v3-tip70-pad-5`、`pad-midpoint` 和 `fixed_closed`。仿真闭合 Home 的中心高 74.86837 mm，实机 MA Home EE 高 149 mm，按单位姿态和零水平偏移推算 Z 偏移为 −74.13163 mm。这个估算只对齐标称坐标，未测量实机闭合几何。两台电脑同步更新，已有 Lab YAML 也须同步 `tcp_offset_ee_m`。旧权重不能靠修改元数据迁移。
 
 **闭合时的净空尚未验收。** 假定指垫竖直、高 37.5 mm、桌面 Z 为 0，Home 下缘约高 56.12 mm。训练目标下限 19 mm 对应下缘仅高 0.25 mm，工作区下限甚至允许下缘低于桌面。未确认实际闭合中心、工具最低点和制动余量前，不执行低位运动。历史张开实验不能验证闭合净空。
 
@@ -64,7 +64,7 @@ rostopic echo -n 1 /Robotiq2FGripperRobotInput
 /usr/bin/python3 -B scripts/panda_gripper_init.py
 ```
 
-- `ready_open` 仅表示已激活并张开，不能授权 lab-v3 Reach。仅在无故障的 `reset` 状态且无负载、手指和物体已清场时，才可单独运行 `/usr/bin/python3 -B scripts/panda_gripper_init.py --activate`。输入 activate 后夹爪会全行程开合。
+- `ready_open` 仅表示已激活并张开，不能授权 Lab Reach。仅在无故障的 `reset` 状态且无负载、手指和物体已清场时，才可单独运行 `/usr/bin/python3 -B scripts/panda_gripper_init.py --activate`。输入 activate 后夹爪会全行程开合。
 - 若激活后短暂出现 `active_not_open`，待完全停止后用无参数命令复查。未就绪、非零 gFLT 或反馈异常时停止排查，不循环重置。消息类型无法加载时检查当前终端是否 source 了 catkin 工作空间。
 
 - Reach 授权前须按现场独立夹爪流程确认空载闭合。无参数检查应显示 `ready_closed`。要求反馈新鲜、已激活、无故障、gGTO=1、gPR=255、gOBJ=3，默认接受 gPO 252–255。gOBJ=2 为闭合遇阻，不能据此判定空载闭合。若返回 `closed_endpoint_unconfirmed`，先核实末端读数和指垫接触情况，不要反复发送闭合命令。
@@ -95,7 +95,7 @@ rostopic hz /panda_hardware/state
 
 ## 4. 独立运动测试与复位
 
-本分支从[任务 Home](LAB_V3_TASKS_CN.md#控制器启动时的任务-home)准备初态。独立回零只支持空载张开的 Button 夹爪在 Home XYZ 原位转腕。旧直线运动、七关节复位和历史诊断命令不用于现场启动。
+本分支从[任务 Home](LAB_TASKS_CN.md#控制器启动时的任务-home)准备初态。独立回零只支持空载张开的 Button 夹爪在 Home XYZ 原位转腕。旧直线运动、七关节复位和历史诊断命令不用于现场启动。
 
 ## 5. 4090 感知与推理
 
@@ -103,8 +103,8 @@ rostopic hz /panda_hardware/state
 
 ## 6. Reach 实机闭环待验收
 
-- 区分旧 `panda-reach-v3` 的每轴 0.100 m 和 `panda-reach-lab-v3` 的每轴 0.020 m。两者均为 8 Hz。lab-v3 使用 39 维观测、4 维动作、实测 TCP 和固定闭合夹爪。[Reach 现场配置](LAB_V3_TASKS_CN.md#reach-迁移与配置)要求核实 L515 外参，核对由初始方块位置和 Base Z 150 mm 生成的目标。
-- 核对两端任务标识、坐标变换与模型契约。lab-v3 使用 EE 局部偏移 [0, 0, −0.07413163] m，指垫中心 TCP 不等于 EE。Base 到 Policy World 的位置映射为 (−Y, X + 0.16, Z)，单位 m。标称 Home 的指垫中心 TCP 为 [0.038, 0.595, 0.07486837] m。物体、目标或桌面高度不符时先复核标定。
+- 区分旧 `panda-reach-v3` 的每轴 0.100 m 和 `panda-reach-lab` 的每轴 0.020 m。两者均为 8 Hz。Lab 使用 39 维观测、4 维动作、实测 TCP 和固定闭合夹爪。[Reach 现场配置](LAB_TASKS_CN.md#reach-迁移与配置)要求核实 L515 外参，核对由初始方块位置和 Base Z 150 mm 生成的目标。
+- 核对两端任务标识、坐标变换与模型契约。Lab 使用 EE 局部偏移 [0, 0, −0.07413163] m，指垫中心 TCP 不等于 EE。Base 到 Policy World 的位置映射为 (−Y, X + 0.16, Z)，单位 m。标称 Home 的指垫中心 TCP 为 [0.038, 0.595, 0.07486837] m。物体、目标或桌面高度不符时先复核标定。
 - 正常耗尽步数只代表回合结束。记录物理任务是否达标，另存控制器 episode 摘要、推理结果和配置版本。
 
 ## 7. 停止与交接

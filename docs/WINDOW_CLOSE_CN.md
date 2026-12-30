@@ -7,7 +7,7 @@
 - EE Home 为 Base (435, −38, 149) mm，绕 Base Z 转 +90°，XYZW 为 (0, 0, 0.707107, 0.707107)。夹爪张开，回合内由策略控制，标称初始 TCP 高度 88.75 mm。
 - 窗框宽 500 mm、高 300 mm，轨道长 410 mm，全行程 205 mm。按机器人 Base 坐标摆放。标称关闭端把手中心为 (605, −167, 180) mm。向 −X 打开 80 mm 后，把手中心约为 (525, −167, 180) mm，关窗方向沿 +X。
 - 红标中心高 220 mm，程序沿 Base Z 减 40 mm 得到把手中心。保持红标可见。程序只测起点，沿 Base +X 加 80 mm 推算关闭目标。现场需核对实际开度、轨道方向和净空，单点定位无法测出这些信息。
-- 现场先用 `./scripts/panda_reset --cartesian-home --task window_close --dry-run` 核对姿态。启动前按[任务手册](LAB_V3_TASKS_CN.md)检查腕部转动路径与夹具、台面、线缆的净空。
+- 现场先用 `./scripts/panda_reset --cartesian-home --task window_close --dry-run` 核对姿态。启动前按[任务手册](LAB_TASKS_CN.md)检查腕部转动路径与夹具、台面、线缆的净空。
 
 ## 只读检查与采集
 

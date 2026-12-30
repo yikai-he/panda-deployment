@@ -47,14 +47,14 @@ def check_lab_reach_frames(config):
     """Fixed virtual TCP expressed in the MA EE, not in the simulated palm."""
     world = np.asarray(config["calibration"]["T_policy_world_base"], dtype=float)
     if world.shape != (4, 4) or not np.allclose(world, LAB_WORLD_FROM_BASE, atol=1e-8, rtol=0):
-        raise ValueError("lab-v3 requires the MA policy world frame")
+        raise ValueError("Lab requires the MA policy world frame")
     state = config["robot_state"]
     if state["source"] == "ros1":
         offset = np.asarray(state.get("tcp_offset_ee_m"), dtype=float)
         if offset.shape != (3,) or not np.allclose(offset, CLOSED_OFFSET, atol=1e-8, rtol=0):
-            raise ValueError("lab-v3 requires the closed pad midpoint offset in EE coordinates")
+            raise ValueError("Lab requires the closed pad midpoint offset in EE coordinates")
     if config.get("canonicalize_cube_orientation", False) is not False:
-        raise ValueError("lab-v3 preserves cube orientation")
+        raise ValueError("Lab preserves cube orientation")
 
 
 def checked_observation(observation: np.ndarray) -> np.ndarray:
@@ -77,5 +77,5 @@ def evaluate_mean(torch, layers: list, observation: np.ndarray, task=None) -> np
         value = torch.nn.functional.linear(value, *layers[-1])
         action = checked_action(torch.tanh(value).numpy())
         if task == LAB_REACH_TASK:
-            action[3] = LAB_GRIPPER_ACTION  # Native lab-v3 Actor.execute masks the fourth output.
+            action[3] = LAB_GRIPPER_ACTION  # Native Lab Actor.execute masks the fourth output.
         return action

@@ -8,7 +8,7 @@
 |---|---|---|
 | `Limits.load_offline()` | [统一离线默认值](../configs/defaults/simulation.json) | simulation_default |
 | `Limits.load_offline(path)` | 仅含 position_limits 的文件逐项覆盖默认位置参数，可附 offline_only=true。完整研究文件独立解析 | offline_explicit |
-| Lab-v3 Reach 的 `--state-only`、默认 `--preview-only`、`action-task` 和独立 Cartesian Home | `Limits.lab_reach()`，固定为 `builtin://lab-v3/reach` | hardware_explicit |
+| Lab Reach 的 `--state-only`、默认 `--preview-only`、`action-task` 和独立 Cartesian Home | `Limits.lab_reach()`，固定为 `builtin://lab/reach` | hardware_explicit |
 | 其他模式的 `serve --limits PATH`、launch 的 `limits:=PATH`、单次运动工具 | `Limits.load(PATH)` 只读指定的现场文件，建议放在 `configs/local/panda_cartesian_move.json` | hardware_explicit |
 
 离线和实机各自选择入口，没有跨模式回退。Phase 5B 归档分析默认读取统一配置，支持 `--limits`。历史 Phase 3 研究仍显式指定其冻结数值，以便复现。示例为仅调整离线跟踪阈值的文件，目标阈值仍为 20 mm。
@@ -31,7 +31,7 @@
 | workspace_min_base_m、workspace_max_base_m | [0,0,0] 至 [1,1,1] | 必填，Robot Base XYZ 三轴下界严格小于上界，m |
 | existing_uniform_torque_threshold_nm、existing_uniform_force_threshold_n | 1、1 | 必填，现场已有统一碰撞设置，N·m、N |
 | relative_dynamics_factor | 无默认值 | Franky 单个因子或速度/加速度/Jerk 三项因子 |
-| measured_ee_speed_limit_m_s | 无独立离线默认值 | 新格式和 lab-v3 实机任务均须显式指定，实测 EE 线速度合量上限，m/s |
+| measured_ee_speed_limit_m_s | 无独立离线默认值 | 新格式和 Lab 实机任务均须显式指定，实测 EE 线速度合量上限，m/s |
 | approved_dynamics 下的 max_speed_m_s、max_acceleration_m_s2、max_jerk_m_s3 | 0.010、0.025、0.25 | 兼容旧配置，三项合量单位依次为 m/s、m/s²、m/s³，与新格式二选一 |
 | max_state_age_ns、watchdog_timeout_ns | 有效上限 100000000 ns | 可选，正整数，与已有 100 ms 上限一起取最小值 |
 | motion_timeout_s、position_tolerance_m | 60 s、0.00025 m | 普通模式可选，后者为预览容差，上限 0.25 mm |
@@ -42,7 +42,7 @@
 
 新文件使用 `relative_dynamics_factor`。统一值 `f` 表示三个因子都取 `f`。也可以写成数组 `[速度因子, 加速度因子, Jerk 因子]`。数值因子必须是 (0, 1] 内的有限数，不接受数字字符串、布尔值或 null。这三个因子分别作用于不同的导数，和 XYZ 方向无关。控制器逐次向 CartesianMotion 传入 RelativeDynamicsFactor，不设置 Robot 全局倍率。
 
-**Lab-v3 七任务** 的策略执行及 Reach 独立运动测试固定使用三个 0.05 因子、8 Hz、每轴 20 mm。实测 EE 平移合速度超过 40 mm/s 告警，超过 80 mm/s 停止。启动时省略档位和 limits，外部参数不能覆盖。详见[历史运动测试](archive/MOTION_TEST_CN.md)。独立 Cartesian Home 共用速度保护和 3 mm 到位容差。
+**Lab 七任务** 的策略执行及 Reach 独立运动测试固定使用三个 0.05 因子、8 Hz、每轴 20 mm。实测 EE 平移合速度超过 40 mm/s 告警，超过 80 mm/s 停止。启动时省略档位和 limits，外部参数不能覆盖。详见[历史运动测试](archive/MOTION_TEST_CN.md)。独立 Cartesian Home 共用速度保护和 3 mm 到位容差。
 
 其他文件入口仅接受数值因子。旧文件中的普通运动字符串别名已移除，对应数值为 `0.05`。实测速度上限仍需独立填写。
 

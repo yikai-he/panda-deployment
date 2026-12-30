@@ -1,4 +1,4 @@
-"""Export metric Lab-v3 visual primitives in observation frames, without PhysX."""
+"""Export metric Lab visual primitives in observation frames, without PhysX."""
 import argparse
 import hashlib
 import json

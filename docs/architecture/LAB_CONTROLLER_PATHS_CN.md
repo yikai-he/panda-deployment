@@ -1,4 +1,4 @@
-# Lab-v3 控制器依赖核查
+# Lab 控制器依赖核查
 
 以部署分支的 [Lab 入口](../../scripts/lab) 为准。这里记录代码依赖和离线回放结果。实机操作见[日常启动与停止](../DAILY_STARTUP.md)。
 
@@ -43,7 +43,7 @@
 
 ## P2 兼容性变更
 
-- 六项实机任务继续使用 `./scripts/lab TASK controller` 和 `./scripts/lab TASK policy`。发送端和控制器共用 `HARDWARE_POLICIES`。ROS 模式名 `action-task` 沿用，执行仅接受内置 Lab-v3 任务配置和 8 Hz。旧策略、自定义执行配置和 `push_cube` 无法发起运动。
+- 六项实机任务继续使用 `./scripts/lab TASK controller` 和 `./scripts/lab TASK policy`。发送端和控制器共用 `HARDWARE_POLICIES`。ROS 模式名 `action-task` 沿用，执行仅接受内置 Lab 任务配置和 8 Hz。旧策略、自定义执行配置和 `push_cube` 无法发起运动。
 - 退役独立 `action-xyz`、本机单次运动、`--authorize-xyz`、`--execute-xyz-log` 和旧任务的夹爪待发队列。现用任务协议仍带有 `execute_xyz` 和 `task` 两个标志。套接字路径保留，旧单时间戳消息无法授权。
 - 退役交互式 Episode Reset 和在线复位请求。非空 `--reset-config` 会在连接硬件前报错。旧路线仅支持 [panda_reset](../../scripts/panda_reset) 的 `--dry-run` 离线预览。任务 Home、独立 Cartesian Home、腕部和夹爪维护工具保留。
 - `lab TASK controller --state-only` 运行采样检查。[panda_controller](../../scripts/panda_controller) 保留常驻只读和预览入口。

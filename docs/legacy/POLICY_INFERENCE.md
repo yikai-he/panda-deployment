@@ -109,7 +109,7 @@ Use `ROS_STATE_TOPIC=/panda_hardware/state` in the local lab environment and sel
 with `bash legacy/start_live_policy.sh --mode ros --policy-config "$REACH_POLICY_YAML"`.
 For state-only action preview, load the same Reach YAML on the controller. A Reach request carries
 the task label, and the adapter uses the measured TCP with a 0.1 m per-axis scale before the existing
-hardware increment and motion checks. [State-only preview](../LAB_V3_TASKS_CN.md#七任务控制器只读预览)
+hardware increment and motion checks. [State-only preview](../LAB_TASKS_CN.md#七任务控制器只读预览)
 
 ## 同步到实验室
 

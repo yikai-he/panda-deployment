@@ -783,6 +783,6 @@ def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task, extr
 def test_hammer_open_x_home_rejects_legacy_policy_id():
     from panda_deployment.lab_tasks import LAB_POLICY_IDS, TASK_BY_POLICY
     assert start_xyzw("hammer") == start_xyzw("button") == (0., 0., 0., 1.)
-    assert LAB_POLICY_IDS["hammer"] == "panda-hammer-lab-v3-real-v2-fix2-open-x"
+    assert LAB_POLICY_IDS["hammer"] == "panda-hammer-lab-real-v2-fix2-open-x"
     assert "panda-hammer-lab-v3-sim" not in TASK_BY_POLICY
     assert "panda-hammer-lab-v3-sim-open-x" not in TASK_BY_POLICY

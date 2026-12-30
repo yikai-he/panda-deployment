@@ -97,7 +97,7 @@ def reach_parity_observations(torch, contract: dict, trajectory: Path | None) ->
 
         _, bank = scenes("reach")
         if hashlib.sha256(json.dumps(bank, sort_keys=True).encode()).hexdigest() != contract["bank_sha256"]:
-            raise ValueError("lab-v3 parity bank disagrees with checkpoint")
+            raise ValueError("Lab parity bank disagrees with checkpoint")
         rows = np.array([[*world(r["object_initial_xyz_base"]), *r["goal_xyz_world"]]
                          for split in ("train", "development") for r in bank[split]["vectors"]], dtype=np.float32)
     else:

@@ -1,4 +1,4 @@
-"""Standalone Lab-v3 inference for diagnostics and the hardware policy session."""
+"""Standalone Lab inference for diagnostics and the hardware policy session."""
 from __future__ import annotations
 
 import hashlib
@@ -213,7 +213,7 @@ class SACExpert:
 
 
 class BCPolicy:
-    """Bind the selected Lab-v3 task head once, independent of curriculum order."""
+    """Bind the selected Lab task head once, independent of curriculum order."""
     source = "bc"
 
     def __init__(self, cfg, payload):
@@ -230,12 +230,12 @@ class BCPolicy:
         metadata = payload["metadata"]
         data = metadata.get("data_contract")
         if not isinstance(data, dict) or data.get("schema") != "lab-v3":
-            raise ValueError("BC requires a Lab-v3 data_contract")
+            raise ValueError("BC requires a Lab data_contract")
         trained = metadata.get("training_datasets")
         if "training_datasets" in metadata and (not isinstance(trained, dict) or task not in trained):
             raise ValueError(f"No training data recorded for BC head {task}")
         if len(order) > 1 and "task_contracts" not in data:
-            raise ValueError("Multi-head BC requires per-task Lab-v3 contracts")
+            raise ValueError("Multi-head BC requires per-task Lab contracts")
         check_training(cfg, data["task_contracts"].get(task) if "task_contracts" in data else data)
         state = payload["state_dict"]
         for name, bound in (("action_low", -1), ("action_high", 1)):
@@ -287,7 +287,7 @@ def load_actor(cfg, checkpoint):
         if payload.get("kind") == BC_KIND:
             return BCPolicy(cfg, payload)
         if "kind" not in payload and "policy" in payload:
-            raise ValueError("Training snapshot lacks a deployable task order and Lab-v3 contracts. "
+            raise ValueError("Training snapshot lacks a deployable task order and Lab contracts. "
                              "Use save_panda_policy after Panda BC training.")
         if "kind" not in payload and "actor" in payload:
             return SACExpert(cfg, payload)

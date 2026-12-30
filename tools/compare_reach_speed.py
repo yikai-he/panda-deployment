@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline comparison of complete lab-v3 64-step speed tests. Python 3.8 + NumPy."""
+"""Offline comparison of complete Lab 64-step speed tests. Python 3.8 + NumPy."""
 import argparse
 import gzip
 import json
@@ -34,7 +34,7 @@ def metrics(path):
                 and a["session_id"] == b["session_id"] == end["session_id"]
                 and a["request_id"] == b["request_id"] and a["state_sequence"] == b["state_sequence"]
                 and request["monotonic_ns"] <= receipt["monotonic_ns"]
-                and a["policy_task"] == "panda-reach-lab-v3" and b["policy_hz"] == 8
+                and a["policy_task"] == "panda-reach-lab" and b["policy_hz"] == 8
                 and b["accepted"] and b["arm_submitted"] and b["task_steps_remaining"] == 63-i
                 and not b["target_rate_limited"] and a["action"][3] == gripper
                 and np.allclose(np.array(a["action"][:3])*.02, b["requested_xyz_m"], rtol=0, atol=1e-8),

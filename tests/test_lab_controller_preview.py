@@ -1,4 +1,4 @@
-"""Lab-v3 live decision to controller preview, no ROS or hardware."""
+"""Lab live decision to controller preview, no ROS or hardware."""
 import json
 import time
 from dataclasses import replace
@@ -141,7 +141,7 @@ def test_builtin_reach_read_only_launch(monkeypatch, flag, expected):
     assert lab_task.main("controller", ["--task", "reach", flag, "--confirm-fci-and-collision-settings"]) == 0
     limits = hardware.run_controller.call_args.args[4]
     assert limits == hardware.load_lab_controller("reach", None)[1]
-    assert limits.configuration_path == "builtin://lab-v3/reach"
+    assert limits.configuration_path == "builtin://lab/reach"
     kw = hardware.run_controller.call_args.kwargs
     assert kw["robotiq_output_type"] is None
     assert hardware.validate_interfaces(**{key: value for key, value in kw.items() if key != "trace_dir"}) == expected

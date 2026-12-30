@@ -13,7 +13,7 @@ from scripts import panda_hardware_controller as hc
 def test_lab_goal_is_geometry_only():
     d = EpisodeDiagnostics()
     d.geometry_adapter = hc.load_preview_adapter(
-        Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml")
+        Path(__file__).resolve().parents[1] / "configs/policy_reach_lab.example.yaml")
     d.begin("a", 0, "action-task", hc.LAB_REACH_TASK, 1, None)
     a = d.geometry_adapter
     a.diagnostic_goal_world_m = transform_point(a.world_from_base, (.4, 0, .1)).tolist()

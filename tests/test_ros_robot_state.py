@@ -256,9 +256,9 @@ def test_task_results_skip_malformed_and_foreign_messages():
     assert list(results) == ["next"]
 
 
-@pytest.mark.parametrize("task", [None, "panda-push-cube-v3", REACH_TASK, "panda-push-cube-lab-v3"])
+@pytest.mark.parametrize("task", [None, "panda-push-cube-v3", REACH_TASK, "panda-push-cube-lab"])
 def test_task_sender_requires_hardware_policy(task):
     policy = dict(task=task, sample_ns=10, action_ready_monotonic_ns=10, execution_mode="inference_only",
                   source="native_sac", action_valid=True, observation_valid=True)
     assert not ros_state_reader.fresh_task_decision(policy, 10)
-    assert ros_state_reader.fresh_task_decision(dict(policy, task="panda-reach-lab-v3"), 10)
+    assert ros_state_reader.fresh_task_decision(dict(policy, task="panda-reach-lab"), 10)

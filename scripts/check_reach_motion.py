@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only lab-v3 configuration check. No ROS, Franky, policy weights or hardware."""
+"""Read-only Lab configuration check. No ROS, Franky, policy weights or hardware."""
 import argparse
 import math
 from pathlib import Path
@@ -27,13 +27,13 @@ def check(limits, steps):
     margins = [min(x-lo, hi-x) for x, lo, hi in zip(HOME, limits.workspace_min, limits.workspace_max)]
     errors, warnings = [], []
     if not limits.contains(HOME):
-        errors.append("MA Home 在任务工作区外，lab-v3 无法授权")
+        errors.append("MA Home 在任务工作区外，Lab 无法授权")
     elif min(margins) < scale - 1e-12:
         warnings.append("从 Home 发出的部分满幅目标会超出任务工作区")
     if LAB_TASK_START.home_tolerance_m > limits.tracking_error_limit_m:
         errors.append("起点位置容差超过跟踪误差阈值")
     if limits.measured_ee_speed_limit_m_s is None:
-        errors.append("缺少显式 measured_ee_speed_limit_m_s，lab-v3 无法启动")
+        errors.append("缺少显式 measured_ee_speed_limit_m_s，Lab 无法启动")
     elif limits.planning_speed_warning == "single_axis_planning_speed_exceeds_measured_limit":
         warnings.append(f"单轴规划速度上限 {v*1000:g} mm/s 已高于实测合速度保护值 "
                         f"{limits.max_speed*1000:g} mm/s，运动中可能触发停止")
@@ -62,11 +62,11 @@ def main():
             parser.error("--clearance-mm 与 --ee-z-mm 必须共同提供有限正数")
     if args.steps < 1:
         parser.error("--steps 必须为正整数")
-    print("仅离线检查 lab-v3 Reach，不连接设备，不发送动作")
+    print("仅离线检查 Lab Reach，不连接设备，不发送动作")
     try:
         limits = (Limits.lab_reach() if args.limits is None else
                   Limits.load(args.limits, require_approved_dynamics=True, reach_only=True))
-        print("任务配置" if args.limits is None else "仅离线检查文件，实机 lab-v3 不加载", limits.configuration_path)
+        print("任务配置" if args.limits is None else "仅离线检查文件，实机 Lab 不加载", limits.configuration_path)
         margins, first, errors, warnings = check(limits, args.steps)
     except (OSError, ValueError, OverflowError) as exc:
         print("配置读取失败", exc)

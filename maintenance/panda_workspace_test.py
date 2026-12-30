@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview six lab-v3 face probes or request one locally authorized out-and-back."""
+"""Preview six Lab face probes or request one locally authorized out-and-back."""
 import argparse
 import json
 import math

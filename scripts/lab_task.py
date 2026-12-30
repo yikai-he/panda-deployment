@@ -1,4 +1,4 @@
-"""One task selector for lab-v3 policy diagnostics and hardware controller setup."""
+"""One task selector for Lab policy diagnostics and hardware controller setup."""
 import argparse
 import json
 import os
@@ -36,11 +36,11 @@ def preview(cfg, path=None, action=None):
     control = read_contract(cfg, contract) if contract else CONTROL
     info = dict(cfg, control=control, required_start_ee_xyzw=start_xyzw(task), training_home_tcp_base_m=home_tcp(task),
                 hardware_tcp_offset_ee_m=CLOSED_OFFSET if closed else None,
-                tcp_status="nominal_closed" if closed else "estimated_lab_v3_pad_midpoint",
+                tcp_status="nominal_closed" if closed else "estimated_lab_pad_midpoint",
                 missing_files=[] if artifact.is_file() else [n for n in ("manifest.json", "model.npz", "parity.npz")
                                if not (artifact / n).is_file()],
                 checked_contract=str(contract) if contract else None,
-                integration="lab_v3",
+                integration="Lab",
                 measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S,
                 measured_ee_speed_limit_m_s=LAB_EE_SPEED_LIMIT_M_S,
                 execution_disabled=True)
@@ -155,7 +155,7 @@ def controller_command(args, parser):
         return controller_preview(args.task, args.episode, args.limits)
     if args.start:
         if args.limits or args.episode:
-            parser.error("Lab-v3 hardware execution requires built-in settings")
+            parser.error("Lab hardware execution requires built-in settings")
         load_task(args.task)
         return start_controller(args, parser)
     if args.episode and not args.limits:
@@ -223,7 +223,7 @@ def main(role, argv):
     parser.add_argument("--action", type=float, nargs=4, help="Preview a normalized action offline")
     parser.add_argument("--episode", type=Path)
     if role == "policy":
-        parser.add_argument("--checkpoint", type=Path, help="Lab-v3 SAC Expert 或 fm-state-replay BC 单文件")
+        parser.add_argument("--checkpoint", type=Path, help="Lab SAC Expert 或 fm-state-replay BC 单文件")
         parser.add_argument("--live", type=Path)
         parser.add_argument("--output", type=Path)
         parser.add_argument("--experiment", help="实验名称，仅写入日志")

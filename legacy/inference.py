@@ -1,4 +1,4 @@
-"""Legacy single-cube diagnostics. Lab-v3 deployment uses lab_async and lab_episode."""
+"""Legacy single-cube diagnostics. Lab deployment uses lab_async and lab_episode."""
 
 from __future__ import annotations
 
@@ -131,14 +131,14 @@ class PolicySession:
                     raise ValueError("ROS1 robot state is live only; use manual inputs for recorded RGB-D")
                 self.ros_state = RosPolicyState(config["robot_state"], path.resolve().parent, inputs.world_from_base)
                 if self.task == LAB_REACH_TASK:
-                    self.ros_state.tcp_offset_source = "lab_v3_closed_pad_midpoint_estimate"
+                    self.ros_state.tcp_offset_source = "lab_closed_pad_midpoint_estimate"
                 if self.task in REACH_TASKS and self.ros_state.tcp_offset_ee_m is None:
                     raise ValueError("Reach ROS requires hardware state with an explicit EE-to-TCP offset")
             self.inputs = inputs
             self.artifact = (path.resolve().parent / Path(config["artifact"]).expanduser()).resolve()
             if self.task == LAB_REACH_TASK and self.artifact.is_file():
                 if live and inputs.calibration_status != "calibrated":
-                    raise ValueError("Live Lab-v3 checkpoint requires calibrated camera")
+                    raise ValueError("Live Lab checkpoint requires calibrated camera")
                 self.policy = LabPolicy("reach", checkpoint=self.artifact)
             else:
                 self.policy = CubePolicy(self.artifact, expected_task=self.task)
@@ -256,7 +256,7 @@ class PolicySession:
                 tcp_m, opening = state["tcp_world_m"], state["gripper_opening_ratio"]
             if self.task == LAB_REACH_TASK and opening != 0:
                 failure_stage = "lab_reach_gripper_not_closed"
-                raise ValueError("lab-v3 Reach requires a closed gripper width")
+                raise ValueError("Lab Reach requires a closed gripper width")
             failure_stage = "invalid_observation"
             world_pose = inputs.object_pose(pose.T_frame_object)
             with np.errstate(over="ignore"):

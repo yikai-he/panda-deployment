@@ -1,4 +1,4 @@
-"""Prepare and check Lab-v3 files offline. Does not source lab.env or open devices."""
+"""Prepare and check Lab files offline. Does not source lab.env or open devices."""
 import argparse
 import json
 from pathlib import Path

@@ -1,4 +1,4 @@
-# Lab-v3 配置索引
+# Lab 配置索引
 
 日常操作见[启动手册](../docs/DAILY_STARTUP.md)。首次准备见[现场配置](../docs/LAB_SETUP_CN.md)。从仓库根目录运行命令。
 
@@ -13,7 +13,7 @@
 
 `python3 scripts/lab_setup.py init` 只补齐缺失的五个现场模板。需要七个离线回合模板时加 `--with-examples`，旧参数 `--ipc DIR` 也会生成这些示例。模板中的空值需现场核实，不能直接作为有效标定。`local/tasks/` 不覆盖仓库任务契约。私有配置留在本机，换机时按[双机同步说明](../docs/GITHUB_SYNC.md)迁移。
 
-[legacy/](legacy/) 收纳旧版感知、L515 单任务和状态估计模板。根目录的 `policy_*_smoke.yaml`、`policy_reach_lab_v3.example.yaml`、`episode_reset*.json`、`panda_cartesian_move.example.json` 保留原路径，供兼容工具与回归测试使用。历史模板不参与日常实机启动。
+[legacy/](legacy/) 收纳旧版感知、L515 单任务和状态估计模板。根目录的 `policy_*_smoke.yaml`、`policy_reach_lab.example.yaml`、`episode_reset*.json`、`panda_cartesian_move.example.json` 供兼容工具与回归测试使用。历史模板不参与日常实机启动。
 
 ## 按任务设置夹爪
 

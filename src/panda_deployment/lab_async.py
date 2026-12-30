@@ -1,4 +1,4 @@
-"""Latest-pose Lab-v3 policy clock. All times use the local monotonic clock."""
+"""Latest-pose Lab policy clock. All times use the local monotonic clock."""
 from copy import copy
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor

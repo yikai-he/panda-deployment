@@ -1,8 +1,8 @@
 # Cartesian Home 与转腕
 
-任务 Home 在控制器启动时准备。先在仓库根目录运行 `./scripts/panda_reset --cartesian-home --task button` 查看绝对目标，加 `--check-sdk` 可离线检查 SDK 构造器。实际动作需要在[任务启动](LAB_V3_TASKS_CN.md#控制器启动时的任务-home)时逐次核对并确认。直接 Cartesian 运动和旧版七关节复位入口已移除。
+任务 Home 在控制器启动时准备。先在仓库根目录运行 `./scripts/panda_reset --cartesian-home --task button` 查看绝对目标，加 `--check-sdk` 可离线检查 SDK 构造器。实际动作需要在[任务启动](LAB_TASKS_CN.md#控制器启动时的任务-home)时逐次核对并确认。直接 Cartesian 运动和旧版七关节复位入口已移除。
 
-只需把 Button 夹爪转回 MA 0° 时，使用[独立回零](LAB_V3_TASKS_CN.md#button-固定转腕与独立回零)。该操作要求夹爪已张开且 EE 位于 Home XYZ，不会规划接近路径。异常停机见[停机与交接](REAL_DEPLOYMENT_CN.md#7-停止与交接)。
+只需把 Button 夹爪转回 MA 0° 时，使用[独立回零](LAB_TASKS_CN.md#button-固定转腕与独立回零)。该操作要求夹爪已张开且 EE 位于 Home XYZ，不会规划接近路径。异常停机见[停机与交接](REAL_DEPLOYMENT_CN.md#7-停止与交接)。
 
 ## 首次实机验证记录
 

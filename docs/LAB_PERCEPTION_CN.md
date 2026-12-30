@@ -1,6 +1,6 @@
-# Lab-v3 七任务 FoundationPose 只读诊断
+# Lab 七任务 FoundationPose 只读诊断
 
-从 panda-deployment 根目录执行。默认仅记录位姿和可选的 39 维观测。显式选择 Mock、SAC Expert 或 BC 时会额外记录动作预览。本脚本不会直接发送动作。正式评估由[统一推理入口](LAB_V3_TASKS_CN.md#七任务固定时域评估)启用 task_stream，会写入供独立授权发送端使用的 policy 记录。
+从 panda-deployment 根目录执行。默认仅记录位姿和可选的 39 维观测。显式选择 Mock、SAC Expert 或 BC 时会额外记录动作预览。本脚本不会直接发送动作。正式评估由[统一推理入口](LAB_TASKS_CN.md#七任务固定时域评估)启用 task_stream，会写入供独立授权发送端使用的 policy 记录。
 
 ## 模型与参考点
 
@@ -40,7 +40,7 @@ python3 tools/verify_lab_perception.py
 
 现场无需重新导出 CAD。按[现场初始化](LAB_SETUP_CN.md)运行 `python3 scripts/lab_setup.py init` 补齐缺失模板。核实 L515 序列号、SDK 和外参。
 
-**L515 近距离深度**　Lab-v3 共用的相机后端在每次启动 L515 数据流后、预热前将传感器的 `min_distance` 设置为 250 mm 并回读，包括硬件重置后的新数据流。选项不支持或回读不符时中止启动。关闭数据流时尝试恢复原值，恢复失败时记录警告。此设置独立于软件深度过滤和 YOLO 掩码的 35% 有效深度要求。
+**L515 近距离深度**　Lab 共用的相机后端在每次启动 L515 数据流后、预热前将传感器的 `min_distance` 设置为 250 mm 并回读，包括硬件重置后的新数据流。选项不支持或回读不符时中止启动。关闭数据流时尝试恢复原值，恢复失败时记录警告。此设置独立于软件深度过滤和 YOLO 掩码的 35% 有效深度要求。
 
 在 4090 上单独运行 `python3 scripts/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60`，核对 `camera_startup.min_distance.actual_mm` 为 250。原值可能为 490 mm，会滤掉距离约 390 mm 的按钮帽。启动检查仅验证相机，Button 仍需核对本轮 `setup.png`、`setup.json` 中的初始位置及向下 15 mm 的目标。
 
@@ -134,7 +134,7 @@ python3 scripts/lab_perception.py --task push_cuboid --config "$P" --replay data
 
 ### Reach 无标记红方块的方向
 
-Lab-v3 Reach 默认在生成 39 维观测时处理立方体的 24 种旋转对称性。先选择局部 Z 轴最接近 Base 正 Z 的朝向，保留测得的倾斜。首次决策选择最接近 Base 轴的等价姿态，连续跟踪时参考上一决策。丢失跟踪或切换相机流后重新选择。这个约定无法恢复无标记方块的绝对偏航角。Reach 无需设置 `stabilize_yaw`。
+Lab Reach 默认在生成 39 维观测时处理立方体的 24 种旋转对称性。先选择局部 Z 轴最接近 Base 正 Z 的朝向，保留测得的倾斜。首次决策选择最接近 Base 轴的等价姿态，连续跟踪时参考上一决策。丢失跟踪或切换相机流后重新选择。这个约定无法恢复无标记方块的绝对偏航角。Reach 无需设置 `stabilize_yaw`。
 
 实时和回放均保留原始 `poses.cube.T_camera_cad`。有效决策的 `reach_orientation` 同时记录 CAD 偏移转换后的 `raw_world_xyzw` 和进入策略的 `policy_world_xyzw`。位置和目标不随姿态选择改变。
 
@@ -148,7 +148,7 @@ python3 tools/reach_live_review.py
 
 ### Reach 双机只读联合预览
 
-OptiPlex 按[控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)启动 Reach，确认启动摘要为 `execution_mode=preview`，仅运行一个控制器。保持 4090 Reader 接收新鲜的 `disarmed` 状态、机械臂 Idle、夹爪空载闭合。4090 在 metaworld 环境运行以下命令。
+OptiPlex 按[控制器只读预览](LAB_TASKS_CN.md#七任务控制器只读预览)启动 Reach，确认启动摘要为 `execution_mode=preview`，仅运行一个控制器。保持 4090 Reader 接收新鲜的 `disarmed` 状态、机械臂 Idle、夹爪空载闭合。4090 在 metaworld 环境运行以下命令。
 
 ```bash
 python3 tools/reach_live_review.py --controller-preview
@@ -205,9 +205,9 @@ python3 scripts/lab_perception.py --task push_cuboid --replay data/episode01 \
 
 也可以在支持实时观测的任务上改用 --live、相机配置文件及对应的现场 episodes/<任务>.yaml。--mock-policy 和 --checkpoint 互斥。检查点用 PyTorch 在 CPU 上以 weights_only=True 读取。任务、控制、目标或模型参数检查失败时停止，不自动回退到 Mock。
 
-原生 Panda Lab-v3 SAC Expert 支持两种均值网络。旧版使用两个 256 维 ReLU 隐藏层。R2 使用四个 256 维隐藏层，首层使用 LayerNorm 和 Tanh，后三层使用 LeakyReLU（负斜率 0.01）。R2 配置中的 `network: sawyer` 表示网络结构，仍须提供 Panda Lab-v3 环境契约。两种网络均对均值执行 tanh，再应用任务动作掩码。Reach 的成功半径必须为 50 mm。
+原生 Panda Lab SAC Expert 支持两种均值网络。旧版使用两个 256 维 ReLU 隐藏层。R2 使用四个 256 维隐藏层，首层使用 LayerNorm 和 Tanh，后三层使用 LeakyReLU（负斜率 0.01）。R2 配置中的 `network: sawyer` 表示网络结构，仍须提供 Panda Lab 环境契约。两种网络均对均值执行 tanh，再应用任务动作掩码。Reach 的成功半径必须为 50 mm。
 
-Mock 将目标与实测 TCP 的差值按 20 mm 归一化并逐轴限幅。四个动态任务第四维用 2 × 归一化开度 − 1 测试动态通道，其他任务固定为 +1。此信号只测试接口，不能用来评价任务表现。三种策略均仅在有效决策帧的 frames.jsonl 中写入 preview，包含来源、4D 动作、请求的 Base 位移和裁剪后的 TCP 目标。ROS 发送端不接受该字段。真实策略在异步实时模式还可生成独立的 controller_preview，供[七任务控制器只读预览](LAB_V3_TASKS_CN.md#七任务控制器只读预览)使用。预览不包含硬件授权、碰撞检查或机器人反馈。
+Mock 将目标与实测 TCP 的差值按 20 mm 归一化并逐轴限幅。四个动态任务第四维用 2 × 归一化开度 − 1 测试动态通道，其他任务固定为 +1。此信号只测试接口，不能用来评价任务表现。三种策略均仅在有效决策帧的 frames.jsonl 中写入 preview，包含来源、4D 动作、请求的 Base 位移和裁剪后的 TCP 目标。ROS 发送端不接受该字段。真实策略在异步实时模式还可生成独立的 controller_preview，供[七任务控制器只读预览](LAB_TASKS_CN.md#七任务控制器只读预览)使用。预览不包含硬件授权、碰撞检查或机器人反馈。
 
 ### BC GeneralPolicy 的部署约定
 
@@ -219,8 +219,8 @@ python3 scripts/lab_perception.py --task push_cuboid --replay data/episode01 \
 ```
 
 - 支持 fm-state-replay/cw/cw_fm/bc_policy.py 中的 general_policy_multi_head_mse_v1，四层共享 ReLU 网络，首层含 LayerNorm，隐藏宽度 256 或 512。task_order 保存训练实际使用的任务名顺序。部署端按 --task 查一次索引，记录在 preview.task_id 中。网络仍输入原始 39D 观测，任务编号单独选择输出头。
-- 七任务采用 Lab-v3 短名称，例如 reach、push_cube 和 hammer。metadata.training_datasets 存在时选中的任务须有训练记录，避免误用尚未训练的输出头。单任务 BC 可以只含一个头。
-- 在训练机的 fm-state-replay 内调用下列保存函数。contracts_by_task 只包含本阶段已训练头，值来自采集该任务示范时的原生 Lab-v3 contract。保留完整 task_order，避免持续学习阶段间头索引变化。保存时会附上每个已训练头的八组参考输入和掩码前输出，部署加载时核对所选头。
+- 七任务采用 Lab 短名称，例如 reach、push_cube 和 hammer。metadata.training_datasets 存在时选中的任务须有训练记录，避免误用尚未训练的输出头。单任务 BC 可以只含一个头。
+- 在训练机的 fm-state-replay 内调用下列保存函数。contracts_by_task 只包含本阶段已训练头，值来自采集该任务示范时的原生 Lab contract。保留完整 task_order，避免持续学习阶段间头索引变化。保存时会附上每个已训练头的八组参考输入和掩码前输出，部署加载时核对所选头。
 
 ```python
 from cw_deployment.panda_policy import save_panda_policy
@@ -228,9 +228,9 @@ from cw_deployment.panda_policy import save_panda_policy
 save_panda_policy(policy, "policy.pt", contracts_by_task)
 ```
 
-现有 G8 Sawyer 实验的 bc.pt、trained.pt 属于训练快照，不能用于 Panda。缺少对应 Lab-v3 契约的 BC、MetaWorld 和 MJX 权重会被拒绝。不能通过重命名或补写不匹配的契约来迁移权重。当前支持确定性 GeneralPolicy。
+现有 G8 Sawyer 实验的 bc.pt、trained.pt 属于训练快照，不能用于 Panda。缺少对应 Lab 契约的 BC、MetaWorld 和 MJX 权重会被拒绝。不能通过重命名或补写不匹配的契约来迁移权重。当前支持确定性 GeneralPolicy。
 
-BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设为 +1，push_cuboid、window_open、window_close、hammer 保留网络输出。默认只做预览。实机推理请使用[统一权重入口](LAB_V3_TASKS_CN.md)，动态任务还需核实[动态夹爪标定和限位](LAB_V3_TASKS_CN.md#hammer-动态夹爪)。
+BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设为 +1，push_cuboid、window_open、window_close、hammer 保留网络输出。默认只做预览。实机推理请使用[统一权重入口](LAB_TASKS_CN.md)，动态任务还需核实[动态夹爪标定和限位](LAB_TASKS_CN.md#hammer-动态夹爪)。
 
 ## 回合管理与实测反馈
 
@@ -262,7 +262,7 @@ BC 和 SAC 共用动作掩码及目标转换。固定闭爪任务的第四维设
 
 Hammer 的结果只描述压入深度。若需要核实是否由锤头有效击打，可另行查阅实验录像。旧回放的 axial_contact 和 valid_drive 不参与计分。明确报告 blocked、object_lost 或 invalid_contact 为真时，故障优先终止。视觉暂时丢失只重置连续计数，不等同于确认物体掉落。
 
-固定时域包含初始观测、200 次动作和各动作后的观测，合计 201 次观测。初始观测可用于确定目标和生成首个动作，不计入第 1 至 200 步的成功统计。固定时域模式下达标不缩短轨迹。六个实机任务默认使用[成功确认后的步数上限](LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估)，首次连续达标后最多再接纳 10 步，总步数不超过 200。
+固定时域包含初始观测、200 次动作和各动作后的观测，合计 201 次观测。初始观测可用于确定目标和生成首个动作，不计入第 1 至 200 步的成功统计。固定时域模式下达标不缩短轨迹。六个实机任务默认使用[成功确认后的步数上限](LAB_TASKS_CN.md#实机步数上限与固定时域评估)，首次连续达标后最多再接纳 10 步，总步数不超过 200。
 
 | 字段 | 含义 |
 |---|---|

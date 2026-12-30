@@ -1,4 +1,4 @@
-"""Offline lab-v3 last-window experiment with the existing controller and fake Franky."""
+"""Offline Lab last-window experiment with the existing controller and fake Franky."""
 import csv
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +25,7 @@ def test_last_window(case, rig, monkeypatch):
     for module in (hc, fm, franky_readonly, motion_controller, gripper):
         monkeypatch.setattr(module, "time", clock)
     rows = summaries(monkeypatch)
-    adapter = hc.load_preview_adapter(ROOT / "configs/policy_reach_lab_v3.example.yaml")
+    adapter = hc.load_preview_adapter(ROOT / "configs/policy_reach_lab.example.yaml")
     task = hc.LAB_REACH_TASK
     n = 200 if case == "forward" else 2
     progress = schedule(n)

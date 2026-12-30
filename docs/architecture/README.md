@@ -1,8 +1,8 @@
 # Panda Deployment Architecture
 
-## Lab-v3 deployment
+## Lab deployment
 
-[Lab-v3 控制器依赖核查](LAB_CONTROLLER_PATHS_CN.md)
+[Lab 控制器依赖核查](LAB_CONTROLLER_PATHS_CN.md)
 
 All seven tasks support offline checks. Six tasks use the [Lab launcher](../DAILY_STARTUP.md) with their bundled SAC checkpoints. Independent policy checks also support multi-head BC. The selected task
 sets the observation targets, goal geometry, success rule and gripper mode.
@@ -42,7 +42,7 @@ flowchart TD
 
 The ROS node owns device connections and the polling loop. The controller
 reports accepted steps. A completed evaluation includes the fresh post-stop
-observation at the effective step limit. By default, the episode ends at step 200 or ten steps after the first confirmed success, whichever comes first. See [evaluation modes](../LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估). Calibration and physical acceptance remain site
+observation at the effective step limit. By default, the episode ends at step 200 or ten steps after the first confirmed success, whichever comes first. See [evaluation modes](../LAB_TASKS_CN.md#实机步数上限与固定时域评估). Calibration and physical acceptance remain site
 responsibilities. See [site checks](../LAB_SETUP_CN.md).
 
 ## P5, P8 and P9 module migration

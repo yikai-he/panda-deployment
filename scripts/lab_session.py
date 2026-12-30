@@ -1,4 +1,4 @@
-"""One Lab-v3 session with manual or single-use local authorization."""
+"""One Lab session with manual or single-use local authorization."""
 from collections import deque
 from contextlib import ExitStack, suppress
 import fcntl

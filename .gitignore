@@ -64,7 +64,7 @@ third_party/
 foundationpose_weights/
 weights/
 *.pt
-# Reviewed Lab-v3 SAC checkpoints
+# Reviewed Lab SAC checkpoints
 !/experts/button/best.pt
 !/experts/hammer/best.pt
 !/experts/push_cuboid/best.pt
@@ -145,7 +145,7 @@ Makefile
 *.a
 *.cu.o
 
-# Generated Lab-v3 simulation geometry only
+# Generated Lab simulation geometry only
 !/configs/lab_cad/*.obj
 
 # Local ROS/camera setup and backup copies

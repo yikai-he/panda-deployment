@@ -1,4 +1,4 @@
-"""Shared Lab-v3 observation, policy and fixed-horizon evaluation."""
+"""Shared Lab observation, policy and fixed-horizon evaluation."""
 import json
 import os
 import time

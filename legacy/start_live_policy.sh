@@ -178,7 +178,7 @@ try:
             from panda_deployment.control_protocol import LAB_REACH_TASK
             from panda_deployment.lab_policy import LabPolicy
             if policy["task"] != LAB_REACH_TASK or inputs.calibration_status != "calibrated":
-                raise ValueError("Live checkpoints require calibrated Lab-v3 Reach")
+                raise ValueError("Live checkpoints require calibrated Lab Reach")
             LabPolicy("reach", checkpoint=artifact)
         else:
             for name in ("manifest.json", "model.npz", "parity.npz"):

@@ -1,6 +1,6 @@
-# 放在 configs/local/。模型路径相对于此 YAML。lab-v3 固定闭合夹爪。实机须复核 MA 工具坐标和相机标定。
-task: panda-reach-lab-v3
-artifact: ../../artifacts/panda-reach-lab-v3
+# 放在 configs/local/。模型路径相对于此 YAML。Lab 固定闭合夹爪。实机须复核 MA 工具坐标和相机标定。
+task: panda-reach-lab
+artifact: ../../artifacts/panda-reach-lab
 canonicalize_cube_orientation: false
 max_frame_age_s: 0.2
 calibration:
@@ -38,4 +38,4 @@ robot_state:
   max_receive_skew_s: 0.2
 goal:
   frame: policy_world
-  position_m: [null, null, null]  # lab-v3 本回合固定目标，单位 m
+  position_m: [null, null, null]  # Lab 本回合固定目标，单位 m

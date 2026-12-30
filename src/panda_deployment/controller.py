@@ -44,7 +44,7 @@ def load_lab_controller(task, site):
         validate_lab_start(limits)
         return ActionAdapter.lab_reach(), limits
     if task not in SITE_LIMIT_TASKS:
-        raise ValueError("Select a Lab-v3 object task and its hardware limits")
+        raise ValueError("Select a Lab object task and its hardware limits")
     limits = Limits.lab_task(task) if site is None else Limits.load(site, object_task=task)
     validate_lab_start(limits)
     adapter = ActionAdapter.lab_task(task, tcp_offset_ee_m=limits.tcp_offset_ee_m,
@@ -52,7 +52,7 @@ def load_lab_controller(task, site):
     if adapter.pads:
         adapter.pads.offset(0.)
         adapter.pads.offset(ROBOTIQ_MAX_WIDTH_M)
-        limits.check_tcp(HOME, start_xyzw(task), "Lab-v3 Home")
+        limits.check_tcp(HOME, start_xyzw(task), "Lab Home")
     adapter.execution_task = adapter.policy_task
     return adapter, limits
 
@@ -62,9 +62,9 @@ def validate_lab_start(limits):
     if not limits.contains(HOME):
         raise ValueError(f"MA Home EE {HOME} outside task workspace {limits.workspace_min}..{limits.workspace_max}")
     if limits.measured_ee_speed_limit_m_s is None:
-        raise ValueError("lab-v3 requires explicit measured_ee_speed_limit_m_s")
+        raise ValueError("Lab requires explicit measured_ee_speed_limit_m_s")
     if LAB_TASK_START.home_tolerance_m > limits.tracking_error_limit_m:
-        raise ValueError("lab-v3 start tolerance exceeds tracking error limit")
+        raise ValueError("Lab start tolerance exceeds tracking error limit")
 
 
 class ExecutionMode(Enum):
@@ -601,7 +601,7 @@ class Controller:
         return None
 
     def stop(self, fault=None, *, error=None, window_check=None):
-        # A lab-v3 horizon interrupts a live stream, unlike a joined finite target.
+        # A Lab horizon interrupts a live stream, unlike a joined finite target.
         window = window_check is not None
         diag = self.diagnostics
         snapshot = (time.monotonic_ns(), time.time_ns(), self.raw, self.gripper_sample) if diag.open else None

@@ -18,7 +18,7 @@ def log(path, session, fault=None):
         t = i*125_000_000
         add("reference",step=i+1,base_x_offset_mm=offset)
         ids = dict(session_id=session,request_id=str(i),state_sequence=i)
-        add("request",**ids,policy_task="panda-reach-lab-v3",action=[0,.5,0,-1])
+        add("request",**ids,policy_task="panda-reach-lab",action=[0,.5,0,-1])
         add("receipt",**ids,accepted=True,arm_submitted=True,command_sequence=i,
             measured_to_commanded_ee_m=.0005,policy_hz=8,task_steps_remaining=63-i,
             target_rate_limited=False,requested_xyz_m=[0,.01,0],submission_tcp_world_m=[0,.595,0],

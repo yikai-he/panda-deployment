@@ -11,7 +11,7 @@
 |panda-reach-v3|原有红方块模型|100 mm|8 Hz|策略第四维|
 |panda-reach-lab-v3|MA Home 的 lab-v3 Reach|20 mm|8 Hz|固定张开，第四维 −1|
 
-保留 lab.env 和独立任务 YAML。两台电脑使用同一份[新任务模板](../../configs/policy_reach_lab_v3.example.yaml)，相机与目标字段仍需填写，模型目录按 YAML 位置解析。旧版 YAML、旧权重继续配套使用。lab-v2 的固定闭合夹爪契约不能套用。
+保留 lab.env 和独立任务 YAML。两台电脑使用同一份[新任务模板](../../configs/policy_reach_lab.example.yaml)，相机与目标字段仍需填写，模型目录按 YAML 位置解析。旧版 YAML、旧权重继续配套使用。lab-v2 的固定闭合夹爪契约不能套用。
 
 [导出器](../../legacy/export_cube_policy.py)读取原生 Actor .pt 和配套训练代码，通过 lab-v3 场景库摘要校验，重建动作掩码，比较部署推理与原生 Actor。示例仅离线导出，不启动控制器。输出目录须为新目录。
 

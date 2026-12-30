@@ -1,4 +1,4 @@
-"""One independent registration/tracking state machine per Lab-v3 target."""
+"""One independent registration/tracking state machine per Lab target."""
 from __future__ import annotations
 
 import os

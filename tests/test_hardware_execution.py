@@ -1,4 +1,4 @@
-"""Exercise the production lab-v3 controller loop without ROS, SDK or network I/O."""
+"""Exercise the production Lab controller loop without ROS, SDK or network I/O."""
 from collections import deque
 from dataclasses import replace
 import json
@@ -22,7 +22,7 @@ from helpers.replay import summaries
 from panda_deployment import franky_motion as fm, franky_readonly
 from scripts import panda_hardware_controller as hc
 
-CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml"
+CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab.example.yaml"
 
 
 @pytest.mark.parametrize("paused", [False, True])

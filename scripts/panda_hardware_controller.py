@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Franky ROS1 endpoint for Lab-v3 task execution, telemetry and action previews."""
+"""Franky ROS1 endpoint for Lab task execution, telemetry and action previews."""
 
 import argparse
 import json
@@ -65,7 +65,7 @@ def load_preview_adapter(path, *, state_only=False):
                                        tcp_offset_ee_m=config.get("tcp_offset_ee_m"),
                                        pad_offsets_by_width_m=config.get("pad_offsets_by_width_m"))
     if config.get("task") in LAB_POLICY_IDS.values() and config["task"] != LAB_REACH_TASK:
-        raise ValueError("Use lab_preview_task for a non-Reach Lab-v3 preview")
+        raise ValueError("Use lab_preview_task for a non-Reach Lab preview")
     if config.get("task") == LAB_REACH_TASK:
         from panda_deployment.policy import check_lab_reach_frames
         check_lab_reach_frames(config)
@@ -92,11 +92,11 @@ def validate_interfaces(preview_adapter, robotiq_message_type, robotiq_output_ty
         return ExecutionMode.PREVIEW if preview_adapter is not None else ExecutionMode.STATE_ONLY
     task = getattr(preview_adapter, "policy_task", None)
     if task not in HARDWARE_POLICIES or robotiq_message_type is None:
-        raise ValueError("Execution requires a Lab-v3 hardware task and Robotiq feedback")
+        raise ValueError("Execution requires a Lab hardware task and Robotiq feedback")
     if task in STREAM_POLICIES and getattr(preview_adapter, "execution_task", None) != task:
-        raise ValueError("Unbound Lab-v3 adapter supports controller preview only")
+        raise ValueError("Unbound Lab adapter supports controller preview only")
     if policy_hz != CONTROL["control_freq"] or preview_adapter.control.period_ns != round(1e9 / policy_hz):
-        raise ValueError("lab-v3 requires 8 Hz")
+        raise ValueError("Lab requires 8 Hz")
     return ExecutionMode.TASK
 
 
@@ -201,7 +201,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         if not grant:
             return None
         if grant[0] > CONTROL["horizon"]:
-            ros.logwarn("Authorization exceeds Lab-v3 horizon")
+            ros.logwarn("Authorization exceeds Lab horizon")
             return None
         if dynamic_gripper and any(value > cap for value, cap in zip(grant[1:], limits.robotiq_caps)):
             ros.logwarn("Authorization exceeds Robotiq speed or force limits")
@@ -528,9 +528,9 @@ def main(argv=None):
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
     serve.add_argument("--ros-mode", choices=("state-only", "action-task"), default="state-only")
     serve.add_argument("--robotiq-feedback", choices=("true", "false"), default="false")
-    serve.add_argument("--lab-task", default="", help="Lab-v3 task, or reach for built-in state-only limits")
+    serve.add_argument("--lab-task", default="", help="Lab task, or reach for built-in state-only limits")
     serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
-    serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="Lab-v3 task execution requires 8 Hz")
+    serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="Lab task execution requires 8 Hz")
     serve.add_argument("--reset-config", help="retired, must be empty")
     access = modes.add_parser("xyz-access", help="authorize or stop Policy execution locally")
     operation = access.add_mutually_exclusive_group(required=True)
@@ -590,13 +590,13 @@ def main(argv=None):
             if execute_task:
                 task = args.lab_task or "reach"
                 if task not in HOME_TASKS or args.limits or args.action_preview_config:
-                    raise ValueError("Execution requires built-in Lab-v3 hardware settings")
+                    raise ValueError("Execution requires built-in Lab hardware settings")
                 if args.policy_hz != CONTROL["control_freq"]:
-                    raise ValueError("Lab-v3 execution requires 8 Hz")
+                    raise ValueError("Lab execution requires 8 Hz")
                 preview_adapter, limits = load_lab_controller(task, None)
             elif args.lab_task:
                 if args.limits is not None:
-                    raise ValueError("Built-in Lab-v3 state-only cannot override --limits")
+                    raise ValueError("Built-in Lab state-only cannot override --limits")
                 expected, limits = load_lab_controller(args.lab_task, None)
                 if args.action_preview_config:
                     preview_adapter = load_preview_adapter(Path(args.action_preview_config), state_only=True)
@@ -605,9 +605,9 @@ def main(argv=None):
                             (not expected.pads and tuple(preview_adapter.tcp_offset_in_ee) != limits.tcp_offset_ee_m)):
                         raise ValueError("Built-in preview requires matching task and TCP geometry")
                     if args.robotiq_feedback != "true":
-                        raise ValueError("Built-in Lab-v3 preview requires Robotiq feedback")
+                        raise ValueError("Built-in Lab preview requires Robotiq feedback")
             elif args.limits is None:
-                parser.error("Provide --limits or select built-in Lab-v3 state-only settings")
+                parser.error("Provide --limits or select built-in Lab state-only settings")
             elif args.action_preview_config:
                 preview_adapter = load_preview_adapter(Path(args.action_preview_config), state_only=True)
                 if (preview_adapter.policy_task in MEASURED_POLICIES

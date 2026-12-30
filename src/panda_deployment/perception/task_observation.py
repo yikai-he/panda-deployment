@@ -1,4 +1,4 @@
-"""Reproduce ManiSkill Lab-v3 frame() from synchronized diagnostic decisions."""
+"""Reproduce ManiSkill Lab frame() from synchronized diagnostic decisions."""
 from __future__ import annotations
 
 import numpy as np

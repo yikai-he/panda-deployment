@@ -1,6 +1,6 @@
 # Externally supplied perception assets
 
-Lab-v3 ships [CAD geometry](../configs/lab_cad/manifest.json) in metres. Supply the trained weights locally. The `.gitignore` keeps all
+Lab ships [CAD geometry](../configs/lab_cad/manifest.json) in metres. Supply the trained weights locally. The `.gitignore` keeps all
 contents of this directory private except this file.
 
 Recommended local layout:
@@ -28,10 +28,10 @@ loads scorer/refiner configuration and checkpoint files from `weights/` under
 its pinned checkout. Link or mount the configured model directory there.
 The adapter verifies that the resolved files are exactly the configured files.
 
-The Lab-v3 [registry](../configs/lab_yolo_registry.json) binds the six local
+The Lab [registry](../configs/lab_yolo_registry.json) binds the six local
 weights to task IDs, class names, CAD digests and training metrics. Run
 `python3 scripts/check_lab_yolo.py` from the repository root to verify them.
-Lab-v3 uses configs/lab_cad/*.obj. The standalone red_cube.obj is for legacy profiles.
+Lab uses configs/lab_cad/*.obj. The standalone red_cube.obj is for legacy profiles.
 
 ## Required provenance record
 

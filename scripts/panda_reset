@@ -6,7 +6,7 @@ if [[ ${1:-} == --cartesian-home ]]; then
     exec /usr/bin/python3 -B "$here/panda_cartesian_home.py" "$@"
 fi
 if [[ ${1:-} == --joint-home ]]; then
-    echo "Lab-v2 joint Home has been retired. No motion requested." >&2
+    echo "Joint Home has been retired. No motion requested." >&2
     exit 2
 fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then

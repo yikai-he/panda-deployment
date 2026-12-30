@@ -279,13 +279,13 @@ class Limits:
 
     @classmethod
     def lab_task(cls, task):
-        """Shared Lab-v3 motion envelope. Bind physical tool data before use."""
+        """Shared Lab motion envelope. Bind physical tool data before use."""
         from .lab_tasks import (
             CLOSED_OFFSET, DYNAMIC_TASKS, DYNAMIC_TOOL, LAB_EE_SPEED_LIMIT_M_S,
             LAB_EE_SPEED_WARNING_M_S, TASKS,
         )
         if task not in TASKS:
-            raise ValueError("Unknown Lab-v3 task")
+            raise ValueError("Unknown Lab task")
 
         def bound(delta):
             return tuple(round(x + d, 9) for x, d in zip(LAB_HOME_EE, delta))
@@ -297,7 +297,7 @@ class Limits:
                       position_limits=dict.fromkeys(POSITION_FIELDS, .045),
                       measured_ee_speed_limit_m_s=LAB_EE_SPEED_LIMIT_M_S,
                       relative_dynamics_factor=LAB_REACH_FACTOR)
-        limits = cls._parse(config, f"builtin://lab-v3/{task}", "hardware_explicit",
+        limits = cls._parse(config, f"builtin://lab/{task}", "hardware_explicit",
                             require_approved_dynamics=True, reach_only=True)
         limits = replace(limits, measured_ee_speed_warning_m_s=LAB_EE_SPEED_WARNING_M_S,
                          stream_orientation_limit_rad=math.radians(3))

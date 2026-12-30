@@ -1,4 +1,4 @@
-"""Read-only lab-v3 Reach configuration and ideal diagonal reversal check."""
+"""Read-only Lab Reach configuration and ideal diagonal reversal check."""
 import argparse
 import csv
 import json

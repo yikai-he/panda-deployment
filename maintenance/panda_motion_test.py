@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OptiPlex-only, one explicitly authorized lab-v3 motion test. Default preview only."""
+"""OptiPlex-only, one explicitly authorized Lab motion test. Default preview only."""
 import argparse
 from collections import deque
 import json
@@ -121,7 +121,7 @@ def analyze(path):
     print(f"最大请求长度 {requested.max():.3f} mm，接纳时最大 EE 跟踪误差"
           f" {max(r['measured_to_commanded_ee_m'] for r in rows)*1000:.3f} mm")
     if len(references) >= len(rows) and np.all(intervals > 0):
-        # Lab-v3 world Y is Base X plus a constant.
+        # Lab world Y is Base X plus a constant.
         start = 0
         for end in range(1, len(rows)):
             if references[end] != references[start] or end == len(rows)-1:
@@ -322,7 +322,7 @@ def main(argv=None):
         if args.speed_test and (args.zero or args.axis):
             parser.error("--speed-test 独立使用，不与 --axis 或 --zero 混用")
         actions = SpeedTest(args.speed_test) if args.speed_test else pattern(axis, args.zero)
-        print(f"lab-v3 Reach，{control.policy_hz} Hz，每轴满幅 {control.xyz_scale_m*1000:g} mm，"
+        print(f"Lab Reach，{control.policy_hz} Hz，每轴满幅 {control.xyz_scale_m*1000:g} mm，"
               f"Base {axis.upper()}，{len(actions)} 步，理想 {len(actions)/control.policy_hz:g} s，要求夹爪已闭合")
         if args.speed_test:
             print("相对首次实测 TCP 的 Base X 参考 (mm, 步数)", PROFILES[args.speed_test])

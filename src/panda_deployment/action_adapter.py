@@ -50,7 +50,7 @@ def lab_masked_action(task, action):
 
 
 def lab_action_preview(task, action, tcp_world_m=None):
-    """Apply the training mask and project a Lab-v3 action without hardware access."""
+    """Apply the training mask and project a Lab action without hardware access."""
     raw = lab_masked_action(task, action)
     delta = raw[:3] * CONTROL["scale"]
     result = dict(masked_action=raw.tolist(),
@@ -192,7 +192,7 @@ class ActionAdapter:
                 max_increment_m=None, dynamic_tcp_workspace=None) -> Candidate:
         raw = action_vector(action)
         if self.policy_task in LAB_POLICY_IDS.values() and not self.pads and raw[3] != LAB_GRIPPER_ACTION:
-            raise ValueError("lab-v3 requires the fixed-closed gripper action")
+            raise ValueError("Lab requires the fixed-closed gripper action")
         actual_ee = actual_tcp = width = None
         desired_orientation = self.held_ee_quaternion
         if desired_orientation is None and commanded_orientation is not None:

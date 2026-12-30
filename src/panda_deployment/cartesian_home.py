@@ -52,7 +52,7 @@ class HomePoseLimits:
 # Pose tolerances used for direct Home and pre-submission drift checks.
 MA_START = HomePoseLimits(max_angular_speed_rad_s=.016, home_tolerance_m=.001, home_tolerance_rad=.002)
 
-# Shared by Lab-v3 task admission and independent Cartesian Home.
+# Shared by Lab task admission and independent Cartesian Home.
 LAB_TASK_START = replace(MA_START, home_tolerance_m=.003, home_tolerance_rad=math.radians(.5),
                          wrist_factor=LAB_REACH_FACTOR, wrist_angular_limit_rad_s=2.,
                          measured_j7_limit_rad_s=2., measured_j1_j6_limit_rad_s=.5)
@@ -76,7 +76,7 @@ def factors(limits):
 
 def home_orientation(limits):
     for task in TASKS:
-        if limits.configuration_path == f"builtin://lab-v3/{task}":
+        if limits.configuration_path == f"builtin://lab/{task}":
             return start_xyzw(task)
     return XYZW
 

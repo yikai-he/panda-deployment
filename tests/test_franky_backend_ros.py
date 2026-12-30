@@ -650,7 +650,7 @@ def test_lab_reach_without_site_files(monkeypatch):
     connect.assert_not_called()
     assert hardware.main(args + ["--limits", "", "--action-preview-config", "", "--reset-config", ""]) == 0
     limits = connect.call_args.args[0]
-    assert limits.configuration_path == "builtin://lab-v3/reach"
+    assert limits.configuration_path == "builtin://lab/reach"
     assert limits.dynamics.factors == (.05,)*3
     assert limits.max_speed == .08 and limits.measured_ee_speed_warning_m_s == .04
     assert limits.planning_speed_warning is None

@@ -1,16 +1,16 @@
-"""lab-v3 deployment contracts. No ROS, SDK or training imports."""
+"""Lab deployment contracts. No ROS, SDK or training imports."""
 from pathlib import Path
 
 # These IDs are the wire contract between the sender and controller.
 # Change them explicitly when incompatible revisions must reject each other.
 LAB_POLICY_IDS = {
-    "reach": "panda-reach-lab-v3",
-    "push_cube": "panda-push-cube-lab-v3",
-    "push_cuboid": "panda-push-cuboid-lab-v3-sim",
-    "button": "panda-button-lab-v3-r8-closed-x",
-    "window_open": "panda-window-open-lab-v3-sim-push-v3-jaw90",
-    "window_close": "panda-window-close-lab-v3-sim-push-v3-jaw90",
-    "hammer": "panda-hammer-lab-v3-real-v2-fix2-open-x",
+    "reach": "panda-reach-lab",
+    "push_cube": "panda-push-cube-lab",
+    "push_cuboid": "panda-push-cuboid-lab-sim",
+    "button": "panda-button-lab-r8-closed-x",
+    "window_open": "panda-window-open-lab-sim-push-v3-jaw90",
+    "window_close": "panda-window-close-lab-sim-push-v3-jaw90",
+    "hammer": "panda-hammer-lab-real-v2-fix2-open-x",
 }
 TASKS = tuple(LAB_POLICY_IDS)
 WINDOW_TASKS = ("window_open", "window_close")
@@ -25,7 +25,7 @@ FIXED_POLICIES = tuple(LAB_POLICY_IDS[t] for t in TASKS if t not in DYNAMIC_TASK
 STREAM_POLICIES = tuple(LAB_POLICY_IDS[t] for t in SITE_LIMIT_TASKS)
 HAMMER_POLICY = LAB_POLICY_IDS["hammer"]
 CONTROL = dict(sim_freq=200, control_freq=8, scale=.020, horizon=200, reference="measured")
-# Lab-v3 training URDF, symmetric pad midpoint. Hardware width 0..80 mm
+# Lab training URDF, symmetric pad midpoint. Hardware width 0..80 mm
 # parametrizes the inner gap from q=0.81 to q=0, linearly in gap (not angle).
 # Anchor open TCP at 88.75 mm above Base with hardware EE at 149 mm.
 # These are model estimates, not measured EE offsets or clearance guarantees.
@@ -35,7 +35,7 @@ _PAD_DZ_MM = (
     -70.152437, -68.982003, -67.642542, -66.120158, -64.397135,
     -62.450533, -60.250000,
 )
-# Provisional target buffer only. See LAB_V3_TASKS_CN for trace and stop assumptions.
+# Provisional target buffer only. See LAB_TASKS_CN for trace and stop assumptions.
 DYNAMIC_TCP_TARGET_MARGIN_M = .004
 DYNAMIC_TCP_BOUNDS = ((.300, -.185, .023), (.700, .140, .340))
 FIXED_GRIP = (255, 5)  # Reach and Button preparation only
@@ -64,7 +64,7 @@ WINDOW_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
 
 
 def xy_placement(task, position):
-    # Lab-v3 initial cube, hammer grasp point and window handle ranges in Base mm.
+    # Lab initial cube, hammer grasp point and window handle ranges in Base mm.
     xmin, xmax, ymin, ymax = {
         "reach": (485, 615, -88, 12),
         "hammer": (435, 595, -148, 72),
@@ -130,7 +130,7 @@ class HorizonMetrics:
 
 def mode(task):
     if task not in TASKS:
-        raise ValueError(f"Unknown lab-v3 task: {task}")
+        raise ValueError(f"Unknown Lab task: {task}")
     return "policy_controlled" if task in DYNAMIC_TASKS else "fixed_closed"
 
 
@@ -259,13 +259,13 @@ def validate_contract(task, contract):
         action_mask=[1, 1, 1, int(free)], fixed_action=[0, 0, 0, 1],
     )
     if not isinstance(contract, dict):
-        raise ValueError("Expected a lab-v3 contract object")
+        raise ValueError("Expected a Lab contract object")
     for key, value in expected.items():
         if key not in contract or contract[key] != value:
-            raise ValueError(f"lab-v3 {task}: expected {key}={value!r}")
+            raise ValueError(f"Lab {task}: expected {key}={value!r}")
     layout = contract.get("layout")
     if not isinstance(layout, dict) or layout.get("control") != CONTROL:
-        raise ValueError("Invalid lab-v3 layout or control")
+        raise ValueError("Invalid Lab layout or control")
     home = layout.get("home", {})
     palm = [0, -.3826834323650898, .9238795325112867, 0]
     sim_ee = [0, 0, 0, 1]
@@ -286,7 +286,7 @@ def validate_contract(task, contract):
             or home.get("ee_xyzw") != sim_ee or home.get("palm_world_wxyz") != palm
             or contract.get("palm_world_wxyz") != policy_palm
             or not isinstance(layout.get("gripper_mode"), dict) or layout["gripper_mode"].get(task) != grip):
-        raise ValueError(f"Invalid lab-v3 {task} Home or gripper")
+        raise ValueError(f"Invalid Lab {task} Home or gripper")
     layouts = layout.get("layouts")
     key = task
     if not isinstance(layouts, dict) or not isinstance(layouts.get(key), dict):

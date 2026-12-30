@@ -13,6 +13,22 @@ from panda_deployment.control_protocol import LAB_REACH_TASK
 from legacy.inference import PolicySession
 
 
+@pytest.mark.parametrize("task", TASKS)
+def test_lab_wire_ids_reject_previous_versions(task):
+    from panda_deployment.control_protocol import ActionPreview
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS, TASK_BY_POLICY
+
+    current = LAB_POLICY_IDS[task]
+    assert current.startswith("panda-" + task.replace("_", "-") + "-lab")
+    assert "-lab-v" not in current
+    assert TASK_BY_POLICY[current] == task
+    for version in (1, 2, 3):
+        old = current.replace("-lab", f"-lab-v{version}")
+        assert old not in TASK_BY_POLICY
+        with pytest.raises(ValueError, match="unsupported action policy task"):
+            ActionPreview("a" * 32, 1, "b" * 32, (0, 0, 0, 1), execute_xyz=True, task=True, policy_task=old)
+
+
 def native(task):
     free = task in DYNAMIC_TASKS
     grip = "policy_controlled" if free else "fixed_closed"
@@ -156,7 +172,7 @@ def check_reach_session(path, source, head):
     row = session.process(replace(frame, acquisition_monotonic_ns=time.monotonic_ns()), pose)
     assert row["action_valid"] and row["task"] == LAB_REACH_TASK and row["task_id"] == head
     assert row["action"][3] == 1
-    # Feed the exact same camera pose, TCP and goal through the shared Lab-v3 builder.
+    # Feed the exact same camera pose, TCP and goal through the shared Lab builder.
     import numpy as np
     from panda_deployment.lab_episode import Decisions
     calibration = path.parent / "calibration.yaml"
@@ -357,7 +373,7 @@ def test_builtin_experiment(task, monkeypatch):
         tcp_workspace_min_base_m=[.2,-.5,.01], tcp_workspace_max_base_m=[.8,.5,.5],
         robotiq_max_speed=20, robotiq_max_force=5))
     adapter, limits = load_lab_controller(task, None)
-    assert limits.configuration_path == "builtin://lab-v3/" + task
+    assert limits.configuration_path == "builtin://lab/" + task
     assert limits.max_speed == .08 and limits.measured_ee_speed_warning_m_s == .04
     assert limits.dynamics_factors == (.05,)*3
     episode = lab_tasks.task_path(task)
@@ -385,7 +401,7 @@ def test_sim_tool_shared_by_controller_and_preview(task, monkeypatch):
         cli.main("controller", ["--task", task, "--start", "--confirm-fci-and-collision-settings"])
     run.assert_not_called()
     info = cli.preview(load_task(task))
-    assert info["execution_disabled"] and info["tcp_status"] == "estimated_lab_v3_pad_midpoint"
+    assert info["execution_disabled"] and info["tcp_status"] == "estimated_lab_pad_midpoint"
     assert info["dynamic_tool"]["pad_offsets_by_width_m"] == limits.pad_offsets_by_width_m
     assert limits.robotiq_caps == lab_tasks.session_grip(task) == (255, 5)
     assert limits.tcp_workspace == ((.300, -.185, .023), (.700, .140, .340))

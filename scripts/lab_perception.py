@@ -1,4 +1,4 @@
-"""Read-only Lab-v3 perception, with optional decision-aligned 39D diagnostics."""
+"""Read-only Lab perception, with optional decision-aligned 39D diagnostics."""
 import argparse
 import os
 from contextlib import nullcontext
@@ -88,7 +88,7 @@ def main():
     parser.add_argument("--sync-live", action="store_true", help="Use original synchronous live baseline")
     policy = parser.add_mutually_exclusive_group()
     policy.add_argument("--mock-policy", action="store_true", help="Read-only deterministic action preview")
-    policy.add_argument("--checkpoint", type=Path, help="Read-only Lab-v3 SAC Expert or multi-head BC .pt preview")
+    policy.add_argument("--checkpoint", type=Path, help="Read-only Lab SAC Expert or multi-head BC .pt preview")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--replay", type=Path)
@@ -121,7 +121,7 @@ def run_perception(task, *, episode, output, task_config=None, live=None, checkp
         raise ValueError("Select exactly one live or replay source")
     if task_stream and not (live and episode and checkpoint
                             and not sync_live and not mock_policy and limit is None):
-        raise ValueError("--task-stream requires an async Lab-v3 task, live episode and real checkpoint")
+        raise ValueError("--task-stream requires an async Lab task, live episode and real checkpoint")
     if sync_live and not (live and episode):
         raise ValueError("--sync-live requires --live and --episode")
     task_config = resolve_task(task, task_config)

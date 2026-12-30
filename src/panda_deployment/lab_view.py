@@ -1,4 +1,4 @@
-"""Optional read-only Lab-v3 display. Only the spawned viewer opens a GUI."""
+"""Optional read-only Lab display. Only the spawned viewer opens a GUI."""
 import multiprocessing
 import os
 from queue import Empty, Full

@@ -141,7 +141,7 @@ class RobotState:
         if self.start_policy is not None and (
                 self.start_policy not in LAB_POLICY_IDS.values() or self.controller_status != "disarmed"
                 or not self.valid or self.fault_reason is not None):
-            raise ValueError("invalid Lab-v3 gripper start state")
+            raise ValueError("invalid Lab gripper start state")
         if self.pause_sequence is not None:
             positive_int(self.pause_sequence, "pause_sequence")
             if (self.controller_status != "moving" or self.task_steps is None or not self.valid
@@ -232,14 +232,14 @@ class ActionPreview:
         if self.stop_step is not None and (
                 type(self.stop_step) is not int or not 1 <= self.stop_step <= CONTROL["horizon"]
                 or not self.task or self.policy_task not in LAB_POLICY_IDS.values()):
-            raise ValueError("invalid Lab-v3 stop step")
+            raise ValueError("invalid Lab stop step")
         if self.resume_sequence is not None:
             positive_int(self.resume_sequence, "resume_sequence")
             if not self.task or self.policy_task not in LAB_POLICY_IDS.values() or self.state_sequence <= self.resume_sequence:
-                raise ValueError("resume requires a new Lab-v3 task observation")
+                raise ValueError("resume requires a new Lab task observation")
         if self.execute_xyz and self.policy_task in STREAM_POLICIES:
             if not self.task or any(abs(x) > 1 for x in self.action):
-                raise ValueError("Lab-v3 requires bounded task actions")
+                raise ValueError("Lab requires bounded task actions")
             if self.policy_task in DYNAMIC_POLICIES:
                 digest = self.pad_calibration_id
                 if (self.tcp_offset_ee_m is not None or not isinstance(digest, str) or len(digest) != 64
@@ -247,10 +247,10 @@ class ActionPreview:
                     raise ValueError("Dynamic gripper requires dynamic pad calibration without tcp_offset_ee_m")
             else:
                 if self.action[3] != 1 or self.pad_calibration_id is not None:
-                    raise ValueError("fixed-closed Lab-v3 requires the closed gripper action")
+                    raise ValueError("fixed-closed Lab requires the closed gripper action")
                 object.__setattr__(self, "tcp_offset_ee_m", finite_vector(self.tcp_offset_ee_m, 3, "tcp_offset_ee_m"))
             if self.finish is not None:
-                raise ValueError("Lab-v3 completion is controlled by the authorized step budget")
+                raise ValueError("Lab completion is controlled by the authorized step budget")
         elif self.finish is not None or self.tcp_offset_ee_m is not None or self.pad_calibration_id is not None:
             raise ValueError("unexpected task execution metadata")
         elif self.policy_task is not None and self.policy_task not in (PUSH_TASK, *REACH_TASKS):

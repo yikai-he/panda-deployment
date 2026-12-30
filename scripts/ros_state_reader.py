@@ -380,7 +380,7 @@ def main(argv=None):
     mode.add_argument("--inspect", action="store_true", help="print the latest IPC snapshot without ROS")
     mode.add_argument("--preview-action", type=float, nargs=4, metavar=("X", "Y", "Z", "GRIPPER"),
                       help="send four normalized values for a single preview")
-    mode.add_argument("--preview-log", type=Path, help="preview a fresh live_results.jsonl action or async Lab-v3 frames.jsonl candidate")
+    mode.add_argument("--preview-log", type=Path, help="preview a fresh live_results.jsonl action or async Lab frames.jsonl candidate")
     mode.add_argument("--execute-task-log", type=Path, help="run the locally authorized bounded 4D task")
     args = parser.parse_args(argv)
     try:

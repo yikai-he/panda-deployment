@@ -1,8 +1,10 @@
-# Panda 实机部署 · Lab-v3
+# Panda 实机部署 · Lab
 
-**[日常启动与停止](docs/DAILY_STARTUP.md)** · [配置索引](configs/README.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [任务手册](docs/LAB_V3_TASKS_CN.md)
+**[日常启动与停止](docs/DAILY_STARTUP.md)** · [配置索引](configs/README.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [任务手册](docs/LAB_TASKS_CN.md)
 
 4090 负责 L515 感知和 8 Hz 策略推理，Opti 负责本地授权和实机监督。七个任务支持离线检查，其中六个提供实机入口。SAC Expert 与确定性 BC 共用 39 维观测和同一套部署工具。
+
+**双机同步更新**　任务系列统一称为 Lab。ROS 策略标识和内置配置路径已去掉 Lab 版本号，例如 `panda-reach-lab` 和 `builtin://lab/reach`。Opti 和 4090 必须切换到同一提交并重启相关进程。旧标识不能直接驱动新版控制器。训练契约和具体模型版本保持原值，见[同步说明](docs/GITHUB_SYNC.md)。
 
 旧版任务执行、独立 XYZ、单次本机运动和交互复位已退役。外部脚本迁移见[控制器入口与兼容性](docs/architecture/LAB_CONTROLLER_PATHS_CN.md)。
 
@@ -48,11 +50,11 @@ python3 scripts/check_lab_yolo.py
 python3 scripts/lab_setup.py check --skip-policy
 ```
 
-六项实机任务默认最多接纳 **200 步**，首次确认成功后最多再接纳 10 步。固定 200 步对比实验需在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`。保护停止、故障和授权上限始终生效。分析时同时核对 [评估完整性](docs/LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
+六项实机任务默认最多接纳 **200 步**，首次确认成功后最多再接纳 10 步。固定 200 步对比实验需在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`。保护停止、故障和授权上限始终生效。分析时同时核对 [评估完整性](docs/LAB_TASKS_CN.md#实机步数上限与固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
 
-**与 P15 候选版的区别**　六个实机任务默认[单轮自动启动](docs/LAB_V3_TASKS_CN.md#自动初始化与单轮预授权)。控制器启动时夹爪和 Home 可能立即运动。看到 Opti 等待新策略后，4090 启动同任务 `policy` 即表示允许执行一轮，READY 通过就可能运动，无需 `run`。仅预演时必须在 Opti 的 **controller 命令**加 `--preview-ready`，并确认显示 `PREVIEW ONLY`。不要沿用旧版预演流程。
+**与 P15 候选版的区别**　六个实机任务默认[单轮自动启动](docs/LAB_TASKS_CN.md#自动初始化与单轮预授权)。控制器启动时夹爪和 Home 可能立即运动。看到 Opti 等待新策略后，4090 启动同任务 `policy` 即表示允许执行一轮，READY 通过就可能运动，无需 `run`。仅预演时必须在 Opti 的 **controller 命令**加 `--preview-ready`，并确认显示 `PREVIEW ONLY`。不要沿用旧版预演流程。
 
-正式会话由 `scripts/lab` 管理 Reader 和发送端，自动启用[实时画面](docs/LAB_V3_TASKS_CN.md#实时目标显示)。启动策略前完成现场核验。评估自动写入[实验日志](docs/LAB_V3_TASKS_CN.md#实验日志)。同一父目录下的 `summary.csv` 按回合汇总感知计分和控制器回执。
+正式会话由 `scripts/lab` 管理 Reader 和发送端，自动启用[实时画面](docs/LAB_TASKS_CN.md#实时目标显示)。启动策略前完成现场核验。评估自动写入[实验日志](docs/LAB_TASKS_CN.md#实验日志)。同一父目录下的 `summary.csv` 按回合汇总感知计分和控制器回执。
 
 ## 代码与工具
 

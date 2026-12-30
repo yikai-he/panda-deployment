@@ -1,4 +1,4 @@
-# Lab-v3 七任务部署
+# Lab 七任务部署
 
 正常末步使用[连续制动扩展](../native/final_brake/README.md)。更新控制器时须同步安装 Opti 端的原生模块。制动期间仍会沿当前速度方向移动，需预留制动距离。
 
@@ -133,7 +133,7 @@ Button 超出训练范围会提示偏差并写入 setup.json 和 summary.txt。�
 
 ## 实机步数上限与固定时域评估
 
-七个 Lab-v3 任务的频率为 8 Hz，最多接纳 200 步。Reach、Push Cuboid、Button、Window Open、Window Close 和 Hammer 实机默认在首次连续达标后最多再接纳 10 步。成功确认使用 success_frames，Button 使用 1 个有效帧，其他任务默认连续 3 个有效决策帧。初始观测和等待启动的帧不计入。以首次确认时的控制器步数为准，例如第 51 步确认，上限为 61，第 196 步确认则仍为 200。后续离开目标、重复达标或暂停恢复均不延长。人工停止、故障及其他保护可以更早结束回合。
+七个 Lab 任务的频率为 8 Hz，最多接纳 200 步。Reach、Push Cuboid、Button、Window Open、Window Close 和 Hammer 实机默认在首次连续达标后最多再接纳 10 步。成功确认使用 success_frames，Button 使用 1 个有效帧，其他任务默认连续 3 个有效决策帧。初始观测和等待启动的帧不计入。以首次确认时的控制器步数为准，例如第 51 步确认，上限为 61，第 196 步确认则仍为 200。后续离开目标、重复达标或暂停恢复均不延长。人工停止、故障及其他保护可以更早结束回合。
 
 需要固定 200 步对比时，在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`，例如 `PANDA_FIXED_HORIZON=1 PANDA_VIDEO=overlay ./scripts/lab push_cuboid policy`。两种模式应分开统计。旧任务 push_cube、离线回放及 Mock 保持原有时域。
 
@@ -146,7 +146,7 @@ Button 超出训练范围会提示偏差并写入 setup.json 和 summary.txt。�
 
 Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已[随 Git 同步](../README.md)。使用默认 Expert 时可省略下文命令中的 `--checkpoint` 及其路径。先用 `./scripts/panda_policy --task reach` 核对实际文件和推理结果。旧的本地任务配置不会覆盖默认权重。
 
-实验室推理机只需部署仓库、PyTorch 和原有感知与 ROS 运行环境。SAC 使用原生 Lab-v3 best.pt，BC 使用[训练机保存的确定性 GeneralPolicy](LAB_PERCEPTION_CN.md#bc-generalpolicy-的部署约定)。不需要安装 fm-state-replay、ManiSkill 或复制 FM 模型、教师、数据集、优化器。只使用可信来源的权重文件。
+实验室推理机只需部署仓库、PyTorch 和原有感知与 ROS 运行环境。SAC 使用原生 Lab best.pt，BC 使用[训练机保存的确定性 GeneralPolicy](LAB_PERCEPTION_CN.md#bc-generalpolicy-的部署约定)。不需要安装 fm-state-replay、ManiSkill 或复制 FM 模型、教师、数据集、优化器。只使用可信来源的权重文件。
 
 ```bash
 ./scripts/panda_policy --task reach --checkpoint /models/best.pt
@@ -165,7 +165,7 @@ Reach、Push Cuboid、Window Open、Window Close、Button 和 Hammer 的 SAC 已
 
 ## 授权前初始化
 
-七个 Lab-v3 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限为 0.5°。Hammer 使用 MA Home 0°，夹爪张开。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
+七个 Lab 任务及 Reach 独立运动测试共用 3 mm 的 Home 起点位置容差。实测 EE 和指令 EE 到 Home 的三维距离均须满足该限制，姿态误差上限为 0.5°。Hammer 使用 MA Home 0°，夹爪张开。独立 Cartesian Home 也使用 3 mm 到位容差。起点容差不补偿动作漂移，连续出现同向偏移时应先检查实测位置、指令位置和提交目标。
 
 单独运行 `panda_policy --inference-only` 会初始化目标，不发动作。正式 `./scripts/lab TASK policy` 由父进程管理发送端，默认控制器下无需再做确认。**SETUP READY** 不是等待人工检查的提示。若要在运动前复核 `setup.png` 和目标坐标，先按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)单独预演。采样期间不运行策略、不计成功、不占用 200 步。授权后，物体和机器人状态继续实时更新，39 维观测最后三维与成功判定共用同一个冻结目标。
 
@@ -253,7 +253,7 @@ python3 scripts/lab_perception.py --task push_cube --live configs/local/camera.y
 
 ## 任务与模型
 
-Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-lab-v3`。
+Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-lab`。
 
 | 任务 | 观测对象 | 仿真目标参数 | 夹爪 |
 |---|---|---|---|
@@ -270,7 +270,7 @@ Push Cube 使用 `push_cube`，默认模型目录为 `artifacts/panda-push-cube-
 - [公共契约](../src/panda_deployment/lab_tasks.py)校验 39 维观测、4 维动作、实测 TCP 参考、20 mm/轴、8 Hz、200 步，以及任务、夹爪、掩码、Home 和指垫中心。闭合 Home TCP 标称高度 74.86837 mm，实机偏移是估算值。动态任务采用仿真模型估算 TCP，张开时 Home TCP 标称高度为 88.75 mm。
 - 正式任务读取仓库内的 `configs/tasks/<task>.yaml`。旧的 `configs/local/tasks` 覆盖文件不生效。替换推理权重时显式传入 `--checkpoint`。
 - 默认检查模型目录中的 manifest.json。也可在任一预览命令后加 `--contract 路径` 检查原生契约 JSON、含 contract 的配置或含 source_contract 的导出清单。该检查不读取 .pt 权重。缺少清单时 checked_contract 为 null，使用公共参数预览。missing_files 只表示文件缺失情况，不验证权重或数值一致性。
-- 旧版 Push 烟雾测试和旧版 Reach 权重不属于 lab-v3。禁止通过重命名文件或修改模型元数据替代任务适配。
+- 旧版 Push 烟雾测试和旧版 Reach 权重不属于 Lab。禁止通过重命名文件或修改模型元数据替代任务适配。
 
 ## Reach 迁移与配置
 
@@ -295,7 +295,7 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 
 本节的动态夹爪要求适用于 **push_cuboid、window_open、window_close、hammer**。每个任务均从已张开且静止的夹爪开始，用当前开度计算 TCP。Push Cuboid 保持 MA Home 的 EE 姿态。Window Open 和 Window Close 使用 +90° Home。Hammer 启动时自动采集钉盘零位，使用下述实机姿态。
 
-**Hammer 起始姿态** 实机使用 MA Home 0°，EE 姿态 XYZW 为 [0, 0, 0, 1]。夹爪张开，两指垫中心连线沿 Base X。仿真在首步前旋转 −45° 补偿安装角，实机无需重复补偿。新策略标识为 `panda-hammer-lab-v3-real-v2-fix2-open-x`，两端须同步更新并重启。若当前仍在旧 −45° 姿态，初始化可能转腕回到 0°。先核验现场安装方向、夹爪及往返路线净空。
+**Hammer 起始姿态** 实机使用 MA Home 0°，EE 姿态 XYZW 为 [0, 0, 0, 1]。夹爪张开，两指垫中心连线沿 Base X。仿真在首步前旋转 −45° 补偿安装角，实机无需重复补偿。新策略标识为 `panda-hammer-lab-real-v2-fix2-open-x`，两端须同步更新并重启。若当前仍在旧 −45° 姿态，初始化可能转腕回到 0°。先核验现场安装方向、夹爪及往返路线净空。
 
 **旧配置迁移** 两台机器同步更新。四项动态任务的协议标识包含 `-sim`，禁止混用旧发送端或旧控制器。原有固定 TCP 文件无法用于动态任务。`lab_setup.py init` 仅创建缺失文件。工具几何来源和运行参数见下文。使用仿真默认权重，不使用 `--deployment-home` 对照权重。
 
@@ -359,7 +359,7 @@ Opti 的 `Panda episode` 摘要新增以下字段。
 ### 现场参数与离线核对
 
 1. Hammer 按[钉盘初始化说明](LAB_PERCEPTION_CN.md#hammer-钉盘标定)摆好道具。默认 Policy 自动估计本轮盘心零位，目标沿 Base −X 压入 34 mm，无需填写固定钉盘配置。
-2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab-v3 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。Robotiq 默认运行字节和软件上限均为 rSP=255、rFR=5。运行字节可[按任务配置](../configs/README.md#按任务设置夹爪)。开关窗每轮只在起点采一组 10 帧。开窗从全关开始，关窗从 80 mm 开度开始。
+2. 四项共用 `src/panda_deployment/lab_tasks.py` 的 `DYNAMIC_TOOL`。Lab 训练配置 `configs/tasks.json` 给出 Base 下的 TCP 范围，单位为 mm，最小值 [300, −185, 23]，最大值 [700, 140, 340]。原 EE 限制和碰撞、速度、跟踪保护同时生效。Robotiq 默认运行字节和软件上限均为 rSP=255、rFR=5。运行字节可[按任务配置](../configs/README.md#按任务设置夹爪)。开关窗每轮只在起点采一组 10 帧。开窗从全关开始，关窗从 80 mm 开度开始。
 3. 实机开度 0 至 80 mm 对应训练 URDF 在关节角 0.81 至 0 rad 间的内侧间距，按间距线性映射，每 5 mm 取一个点。EE 系 X、Y 偏移按对称模型取零。用张开 TCP 高度 88.75 mm 减实机 Home EE 高度 149 mm 得到张开偏移 −60.25 mm，再按连杆运动学计算其余偏移。闭合、40 mm、张开时的 Z 偏移分别约为 −74.13、−72.03、−60.25 mm。训练观测仍按开度除以 0.085 m。实机三点手量用于对照，未用来拟合曲线。模型估计不保证指尖对桌布和工装的实际净空。运行 `./scripts/panda_controller --task push_cuboid` 可离线查看内置参数。
 4. 估计 TCP 和动作目标使用当前反馈开度进行插值。控制器按指令姿态计算所有开度节点共同允许的 EE 目标区间，在六个面各预留 4 mm 的临时目标余量。裁剪会记录 `dynamic_tcp_workspace` 并同步更新 TCP 目标。控制器仍独立检查全部开度和 EE 工作空间。两台机器用标定表摘要核对几何配置。下列命令仅检查本机控制配置，不连接硬件，也不跨主机比较文件。
 
@@ -382,7 +382,7 @@ python3 scripts/lab_setup.py check --role controller --task hammer
 
 ## 运行中 FoundationPose 重新注册
 
-七个 Lab-v3 任务共用这套流程。两端更新后重启控制器、Reader 和策略进程。首次注册与摆放检查沿用原流程。
+七个 Lab 任务共用这套流程。两端更新后重启控制器、Reader 和策略进程。首次注册与摆放检查沿用原流程。
 
 - 运行中触发注册后，策略侧发送暂停心跳。控制器开始减速，确认机械臂停稳且夹爪满足暂停条件后发布本次暂停编号。减速中收到人工停止请求会等待已提交的停车指令完成，超时仍触发后备停车并记录失败。暂停期间任务状态仍可显示为 moving。**条件满足时会自动续跑，人员请保持在工作区外。** 需要中止时使用原有停止流程。
 - 固定闭爪任务继续检查闭合端点。如果动态夹爪目标尚未回显，机械臂先减速，夹爪原指令可能继续执行。控制器从原发送时刻起最多等待 500 ms，不下发新目标，超时终止。确认回显后若夹爪仍在运动则发送一次停止请求，核对停止回读。闭合接触或已到位时保持原指令。恢复前需要三次独立反馈，位置变化不超过 3 个计数。张开受阻时等待，不自动续跑。夹爪反馈失效、接触状态改变或位置异常会终止。反馈稳定不能证明物体没有滑落。Panda 接触、碰撞及故障联锁保持有效。

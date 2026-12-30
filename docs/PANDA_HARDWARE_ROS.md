@@ -1,4 +1,4 @@
-# Lab-v3 双机 ROS 与动作授权
+# Lab 双机 ROS 与动作授权
 
 现场接线、上电、碰撞设置和工具检查见[实机操作](REAL_DEPLOYMENT_CN.md)。同一时间只有一个客户端可以占用 FCI。
 
@@ -12,7 +12,7 @@ Opti 使用[单次状态采集](DAILY_STARTUP.md#2-验证状态流)。这条命�
 
 ### 启动与授权
 
-使用[六任务入口](LAB_V3_TASKS_CN.md#六个-expert-共用的启动入口)。控制器完成夹爪与 Home 准备后发布状态，策略端管理本轮 Reader 和动作发送。请勿同时启动旧 Reader 或第二个策略实例。核对 setup.png 和任务 READY 后再在 Opti 单独授权。
+使用[六任务入口](LAB_TASKS_CN.md#六个-expert-共用的启动入口)。控制器完成夹爪与 Home 准备后发布状态，策略端管理本轮 Reader 和动作发送。请勿同时启动旧 Reader 或第二个策略实例。核对 setup.png 和任务 READY 后再在 Opti 单独授权。
 
 ## 停止与异常
 

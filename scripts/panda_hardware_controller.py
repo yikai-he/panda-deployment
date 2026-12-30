@@ -523,7 +523,8 @@ def main(argv=None):
         if args.mode in ("serve", "gripper"):
             load_gripper_profile()
         if args.mode == "reset":
-            from panda_deployment.episode_reset import reset_command
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from maintenance.episode_reset import reset_command
             return reset_command(args, parser)
         if args.mode == "xyz-access":
             ipc.private_directory(ipc.XYZ_SOCKET.parent)

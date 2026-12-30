@@ -63,7 +63,7 @@ PYTHONPATH="$PROJECT/src" python - <<'PY'
 import os
 from pathlib import Path
 import cv2, numpy as np, torch
-from panda_deployment.legacy.artifacts import CubePolicy, PARITY_TOLERANCE, sha256_file
+from panda_deployment.policy_artifacts import CubePolicy, PARITY_TOLERANCE, sha256_file
 
 path = Path(os.environ["POLICY_ARTIFACT"])
 actor = CubePolicy(path)

@@ -8,7 +8,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from panda_deployment import episode_reset as er, franky_motion as fm
+from maintenance import episode_reset as er
+from panda_deployment import franky_motion as fm
 from panda_deployment.diagnostics import EpisodeDiagnostics
 
 from helpers.limits import APPROVED, BASE, equal_positions, load

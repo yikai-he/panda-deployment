@@ -9,7 +9,7 @@ import pytest
 from helpers.limits import equal_positions
 
 from scripts import panda_hardware_controller as hardware
-from panda_deployment import episode_reset
+from maintenance import episode_reset
 
 
 @pytest.fixture

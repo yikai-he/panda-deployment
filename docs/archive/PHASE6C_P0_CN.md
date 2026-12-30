@@ -20,7 +20,7 @@ PYTHONPATH=../maniskill-parallel-rl/src python legacy/export_cube_policy.py \
   --checkpoint "$TRAINED_REACH_ACTOR" --output artifacts/panda-reach-lab-v3
 ```
 
-[模型加载](../../src/panda_deployment/legacy/artifacts.py)检查源契约、环境与任务标识，[推理端](../../src/panda_deployment/legacy/inference.py)按任务限频，ROS 复用 policy_task 做精确匹配。新模型固定张开，拒绝其他夹爪指令。保留真实夹爪开度反馈及其估计误差。35 mm 仅为几何到达提示，无法据此证明实物无接触。新版没有改变旧版 50 mm 诊断。
+[模型加载](../../src/panda_deployment/policy_artifacts.py)检查源契约、环境与任务标识，[推理端](../../legacy/inference.py)按任务限频，ROS 复用 policy_task 做精确匹配。新模型固定张开，拒绝其他夹爪指令。保留真实夹爪开度反馈及其估计误差。35 mm 仅为几何到达提示，无法据此证明实物无接触。新版没有改变旧版 50 mm 诊断。
 
 ## 2. Home 与速度配置
 

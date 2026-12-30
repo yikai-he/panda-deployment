@@ -7,9 +7,10 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from panda_deployment.control_protocol import finite_vector, unit_quaternion
-from panda_deployment.episode_reset import RESET_ORIENTATION_TOLERANCE_RAD, ResetPlan, ResetState
+from maintenance.episode_reset import RESET_ORIENTATION_TOLERANCE_RAD, ResetPlan, ResetState
 from panda_deployment.franky_motion import Limits, check_state, commanded_pose, orientation_error, planner_start
 from panda_deployment.franky_readonly import FrankyReadOnlyBackend, FrankyStateReadError
 

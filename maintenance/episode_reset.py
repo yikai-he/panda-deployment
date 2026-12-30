@@ -10,8 +10,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
-from .control_protocol import Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
-from .franky_motion import (
+from panda_deployment.control_protocol import Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
+from panda_deployment.franky_motion import (
     Limits,
     MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error, translation_budget_m,
 )

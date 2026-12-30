@@ -36,9 +36,22 @@ flowchart TD
 | action_adapter.py | Apply measured TCP geometry and convert actions to targets |
 | controller.py | Admit, supervise and stop motion |
 | gripper.py | Check Robotiq feedback, ownership and gripper commands |
-| episode_reset.py | Validate offline reset routes and preview geometry |
+| policy_artifacts.py | Check NPZ manifests and load directory-based Reach models |
 
 The ROS node owns device connections and the polling loop. The controller
 reports accepted steps. A completed evaluation includes the fresh post-stop
 observation at the effective step limit. By default, the episode ends at step 200 or ten steps after the first confirmed success, whichever comes first. See [evaluation modes](../LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估). Calibration and physical acceptance remain site
 responsibilities. See [site checks](../LAB_SETUP_CN.md).
+
+## P5 module migration
+
+The Lab launcher and the offline CLI commands keep their existing paths. For Python callers, the following imports have moved.
+
+| Previous module | Current module |
+|---|---|
+| `panda_deployment.legacy.artifacts` | `panda_deployment.policy_artifacts` |
+| `panda_deployment.legacy.inference` | `legacy.inference` |
+| `panda_deployment.legacy.scheduler` | `legacy.dry_run_sac_control` |
+| `panda_deployment.episode_reset` | `maintenance.episode_reset` |
+
+Only the NPZ loader ships in the Python package among these four modules. Run the other tools from a checkout. For direct imports, include the repository root and its `src` directory on the Python path. The read-only `state_review` module stays in the package because Lab startup uses it to capture and validate the robot state.

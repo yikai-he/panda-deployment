@@ -7,7 +7,7 @@ import torch
 from maniskill_parallel_rl.envs.tabletop import make
 from maniskill_parallel_rl.config import ROLLOUT_SETTINGS
 from maniskill_parallel_rl.contract import contract
-from panda_deployment.legacy.artifacts import CubePolicy
+from panda_deployment.policy_artifacts import CubePolicy
 from common import CFG, OUT, artifact, dest, save, write
 
 

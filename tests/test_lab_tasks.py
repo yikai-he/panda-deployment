@@ -10,7 +10,7 @@ from panda_deployment.lab_tasks import DYNAMIC_TASKS, ROOT, TASKS, load_task, ho
 
 from helpers.perception import pair, TEMPLATE
 from panda_deployment.control_protocol import LAB_REACH_TASK
-from panda_deployment.legacy.inference import PolicySession
+from legacy.inference import PolicySession
 
 
 def native(task):
@@ -541,3 +541,32 @@ def test_task_grip_rejects_bad_registers_and_cap_changes(tmp_path, task, setting
     path.write_text(task_path(task).read_text() + f"\ngripper: {settings}\n")
     with pytest.raises(ValueError):
         load_task(task, tmp_path)
+
+
+def test_reach_npz_directory_without_legacy_session(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    import sys
+    import numpy as np
+    from panda_deployment.lab_policy import LabPolicy
+    from panda_deployment.policy_artifacts import FORMAT, REACH_CONTROLLER, reach_environment, sha256_file
+
+    monkeypatch.setitem(sys.modules, "legacy.inference", None)
+    contract = native("reach")
+    weights = {}
+    for i, shape in enumerate(((256, 39), (256, 256), (4, 256))):
+        weights[f"weight{i}"] = np.zeros(shape, np.float32)
+        weights[f"bias{i}"] = np.zeros(shape[0], np.float32)
+    weights["bias2"][0] = .25
+    obs = np.zeros(39, np.float32)
+    expected = np.array([np.tanh(.25), 0., 0., 1.], np.float32)
+    np.savez(tmp_path / "model.npz", **weights)
+    np.savez(tmp_path / "parity.npz", observations=obs[None], native_actions=expected[None])
+    manifest = dict(format=FORMAT, controller=REACH_CONTROLLER, inference="tanh_mean", policy_hz=8,
+                    source_contract=contract, environment=reach_environment(contract),
+                    model_sha256=sha256_file(tmp_path / "model.npz"), parity_sha256=sha256_file(tmp_path / "parity.npz"),
+                    parity=dict(task_id=None, samples=1, mean_abs_error=0, max_abs_error=0))
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    np.testing.assert_allclose(LabPolicy("reach", checkpoint=tmp_path).act(obs), expected, atol=1e-6)
+    (tmp_path / "parity.npz").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="parity digest mismatch"):
+        LabPolicy("reach", checkpoint=tmp_path)

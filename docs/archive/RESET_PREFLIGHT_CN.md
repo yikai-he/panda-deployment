@@ -26,7 +26,7 @@ PYTHONPATH=src:scripts /usr/bin/python3 -B - <<'PY'
 from pathlib import Path
 from panda_hardware_controller import load_preview_adapter
 from panda_deployment.franky_motion import Limits
-from panda_deployment.episode_reset import ResetPlan
+from maintenance.episode_reset import ResetPlan
 site = Path("configs/local")
 adapter = load_preview_adapter(site / "policy_reach_cube.yaml")
 limits = Limits.load(site / "panda_cartesian_move.json", require_approved_dynamics=True)

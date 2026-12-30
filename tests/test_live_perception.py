@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import yaml
 
-from panda_deployment.legacy import inference
+from legacy import inference
 from panda_deployment.perception import runtime
 from panda_deployment.perception.interfaces import RGBDFrame
 from panda_deployment.perception.segmenter import Segmentation

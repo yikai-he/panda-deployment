@@ -9,15 +9,15 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from ..control_protocol import PUSH_TASK, LAB_REACH_TASK, REACH_TASKS
-from ..lab_tasks import CONTROL, LAB_REACH_RADIUS_M, GoalStreak, HorizonMetrics
-from ..perception.cube_symmetry import CUBE_ROTATIONS
-from ..perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
-from ..perception.transforms import compose, rotation_xyzw, validate_transform
-from ..lab_policy import LabPolicy
-from .artifacts import CubePolicy
-from ..policy import check_lab_reach_frames, checked_action, checked_observation, task_control
-from ..policy_state import RosPolicyState, _position, _positive_seconds
+from panda_deployment.control_protocol import PUSH_TASK, LAB_REACH_TASK, REACH_TASKS
+from panda_deployment.lab_tasks import CONTROL, LAB_REACH_RADIUS_M, GoalStreak, HorizonMetrics
+from panda_deployment.perception.cube_symmetry import CUBE_ROTATIONS
+from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
+from panda_deployment.perception.transforms import compose, rotation_xyzw, validate_transform
+from panda_deployment.lab_policy import LabPolicy
+from panda_deployment.policy_artifacts import CubePolicy
+from panda_deployment.policy import check_lab_reach_frames, checked_action, checked_observation, task_control
+from panda_deployment.policy_state import RosPolicyState, _position, _positive_seconds
 
 
 def canonical_reach_cube_quaternion(rotation: np.ndarray) -> np.ndarray:

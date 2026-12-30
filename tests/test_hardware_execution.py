@@ -63,8 +63,9 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
 ])
 @pytest.mark.parametrize("direct", [False, True])
 def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
-    # Lab execution must work without the offline route planner.
-    monkeypatch.setitem(sys.modules, "panda_deployment.episode_reset", None)
+    # Lab execution must work without the offline route planner and archived tools.
+    for module in ("maintenance.episode_reset", "legacy.inference", "legacy.dry_run_sac_control"):
+        monkeypatch.setitem(sys.modules, module, None)
     clock, ros, grants = Clock(), FakeRos(), deque()
     for module in (hc, hc.ipc, fm, franky_readonly, motion_controller, gripper):
         monkeypatch.setattr(module, "time", clock)

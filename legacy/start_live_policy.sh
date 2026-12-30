@@ -124,7 +124,7 @@ import time
 from pathlib import Path
 
 mode, live_file, expected_fp, policy_file, ipc, results, serial, fps, camera, d455_policy, ros_topic = sys.argv[1:]
-sys.path.insert(0, str(Path.cwd() / "src"))
+sys.path[:0] = [str(Path.cwd() / "src"), str(Path.cwd())]
 
 try:
     import yaml
@@ -159,7 +159,7 @@ try:
 
     policy = None
     if mode != "perception":
-        from panda_deployment.legacy.inference import PolicyInputs, RosPolicyState
+        from legacy.inference import PolicyInputs, RosPolicyState
         from panda_deployment.policy import TASK
 
         selected = Path(policy_file).resolve()

@@ -10,7 +10,7 @@
 2. Controller.submit 在最后一次提交前取时钟，截止时间取首步运动总期限与此刻加 2 s 的较早值。SDK 提交耗时占用该窗口。最后阶段仍检查连接、夹爪反馈、运动保护和超时，停止检查新动作心跳。
 3. 正常收尾要求 SDK 已结束或无待执行运动、随后读到 Idle，并且从末步接纳后已过 max(125, 125) + 20 = 145 ms。主循环轮询会引入额外等待。随后调用 stop(task_finished=True)，处理夹爪停止并报告末目标误差。此路径没有额外要求末目标误差收敛到零，也没有复用中断分支的关节静止检查。
 4. [ROS 客户端](../../scripts/ros_state_reader.py) 对 stopped + task_step_limit 返回 0，表示正常结束授权步数。当前控制器不根据成功信号提前结束。主动中断活动流可走 SDK 平滑停止。有限末目标被中断或故障时走原 StopMove 分支。中断后的停止确认单独检查更新的设备时间、Idle 和关节速度，不能用 SDK 返回值代替。详见 [stop_motion](../../src/panda_deployment/franky_motion.py)。
-5. [推理端](../../src/panda_deployment/legacy/inference.py) 的旧 Reach 使用 50 mm 距离判据，lab-v3 记录 35 mm 入圈。lab-v3 仿真 real_world.py 的 airborne Reach 还要求未 blocked。硬件端只有本地可选目标，不能核实远端目标一致性或完整接触条件。退圈、遮挡或中断时，仅凭一次入圈无法判定最终成功。
+5. [推理端](../../legacy/inference.py) 的旧 Reach 使用 50 mm 距离判据，lab-v3 记录 35 mm 入圈。lab-v3 仿真 real_world.py 的 airborne Reach 还要求未 blocked。硬件端只有本地可选目标，不能核实远端目标一致性或完整接触条件。退圈、遮挡或中断时，仅凭一次入圈无法判定最终成功。
 
 ## 新增日志
 

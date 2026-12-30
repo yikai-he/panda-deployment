@@ -23,9 +23,9 @@ import numpy as np
 import yaml
 
 PROJECT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT / "src"))
+sys.path[:0] = [str(PROJECT / "src"), str(PROJECT)]
 
-from panda_deployment.legacy.inference import PolicySession
+from legacy.inference import PolicySession
 from panda_deployment.perception.runtime import (
     build_pipeline,
     process_frame_timed,

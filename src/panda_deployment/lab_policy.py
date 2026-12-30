@@ -174,7 +174,7 @@ class LabPolicy:
         self.closed = cfg["gripper_mode"] == "fixed_closed"
         if not mock and task == "reach" and Path(checkpoint).is_dir():
             from .control_protocol import LAB_REACH_TASK
-            from .legacy.artifacts import CubePolicy
+            from .policy_artifacts import CubePolicy
             self.actor = CubePolicy(Path(checkpoint), expected_task=LAB_REACH_TASK)
             self.source = "native_sac"
         else:

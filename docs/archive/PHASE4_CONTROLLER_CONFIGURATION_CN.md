@@ -10,7 +10,7 @@
 
 1. [franky_motion.py](../../src/panda_deployment/franky_motion.py) 的 Limits.load 解析现场 JSON，保留工作空间、碰撞阈值、预览容差、超时及状态时效校验。ResolvedDynamics.parse 处理动力学来源、字段及历史上限。预览和时效校验后再检查因子范围，保持多项无效时的报错顺序。
 2. [控制器](../../scripts/panda_hardware_controller.py) 在任务开始前计算 Push 目标增量预算。ActionAdapter 继续处理动作参考、积分、裁剪和接纳。控制器负责授权、监督、异步提交、完成及停止。手动入口、单次执行、流式 Push/Reach、最终动作和 Reset 仍走 make_motion。
-3. [episode_reset.py](../../src/panda_deployment/episode_reset.py) 从同一份 Limits 派生分段预算。外部验证请求通过 validator_limits 明确列出原有 11 个字段，避免内部结构变更影响请求或摘要。静态和动态预览直接使用控制器持有的限制。
+3. [episode_reset.py](../../maintenance/episode_reset.py) 从同一份 Limits 派生分段预算。外部验证请求通过 validator_limits 明确列出原有 11 个字段，避免内部结构变更影响请求或摘要。静态和动态预览直接使用控制器持有的限制。
 4. [diagnostics.py](../../src/panda_deployment/diagnostics.py) 复用原有几何计算和结束摘要。保留配置、因子及实测速度字段，新增 theoretical_planner_axis_limits_si，依次记录全局因子为 1 时的单轴理论速度、加速度和 Jerk。无新增硬件读取或逐周期写入。
 
 ## 3. 共享参数的内部语义

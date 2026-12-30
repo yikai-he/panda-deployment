@@ -78,6 +78,8 @@ import mycpp
         }}
     """)
     (project / "legacy").mkdir()
+    for name in ("__init__.py", "inference.py"):
+        shutil.copyfile(ROOT / "legacy" / name, project / "legacy" / name)
     (project / "legacy/live_perception.py").write_text("""
 import argparse
 import json

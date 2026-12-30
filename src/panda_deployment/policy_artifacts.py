@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ..control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_TASK, REACH_TASKS
-from ..lab_tasks import validate_contract
-from ..policy import LAYERS, TASK, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M, evaluate_mean, task_control
+from .control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_TASK, REACH_TASKS
+from .lab_tasks import validate_contract
+from .policy import LAYERS, TASK, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M, evaluate_mean, task_control
 
 FORMAT = "panda-sac-npz-v1"
 CONTROLLER = "cartesian-dls-pd-v1"

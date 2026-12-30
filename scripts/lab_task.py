@@ -93,7 +93,7 @@ def start_controller(args, parser):
     from panda_deployment.robot_state import XYZ_SOCKET
     if XYZ_SOCKET.exists():
         parser.error("Existing controller socket. Check the previous controller before startup.")
-    print(f"LIVE {args.task}: startup error recovery, Home, then full gripper reset and activation. Empty jaws required. "
+    print(f"LIVE {args.task}: startup error recovery, Home, then prepare the task gripper endpoint. Empty jaws required. "
           "Motion may begin without prompts. Software stop is unavailable during preparation.", flush=True)
     if args.preview_ready:
         print("READY PREVIEW: initialization may move. No policy authorization will be sent.", flush=True)
@@ -105,7 +105,7 @@ def start_controller(args, parser):
         ["-B", *home, "--recover-startup", *reviewed],
         ["-I", "-B", "scripts/controller_state_test.py", args.task, "--read", os.environ["PANDA_ROBOT_ADDRESS"]],
         ["-B", *home, "--prepare-controller", *reviewed, "--auto-init"],
-        ["-B", "scripts/panda_gripper_init.py", "--prepare-task", args.task, "--after-home"],
+        ["-B", "scripts/panda_gripper_init.py", "--prepare-task", args.task, "--auto-init"],
     ):
         result = subprocess.call([sys.executable, *command], cwd=ROOT)
         if result:
@@ -238,7 +238,7 @@ def main(role, argv):
         startup.add_argument("--preview-ready", action="store_true", help="Check READY without granting policy motion. Initialization may move.")
         parser.add_argument("--auto-init", action="store_true", help="Compatibility flag. Reviewed startup always initializes automatically.")
         parser.add_argument("--reviewed-home", action="store_true")
-        modes.add_argument("--start", action="store_true", help="Automatically recover errors, return Home and cycle the gripper without prompts before ROS startup. May move immediately. The first new policy starts on READY unless --preview-ready is set.")
+        modes.add_argument("--start", action="store_true", help="Automatically recover errors, return Home and prepare the gripper without prompts before ROS startup. May move immediately. The first new policy starts on READY unless --preview-ready is set.")
         parser.add_argument("--confirm-fci-and-collision-settings", action="store_true")
     args = parser.parse_args(argv)
     if args.list and (args.action or args.contract):

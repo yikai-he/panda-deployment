@@ -65,7 +65,7 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 ### 夹爪端点与准备条件
 
 - Reach 和 Button 要求闭合，指令 rPR=255。Opti 的 `opti-2f85-228` 配置使用实测闭合反馈 gPO=228。Push Cuboid、Window Open、Window Close 和 Hammer 要求张开，指令 rPR=0，反馈 gPO≤3。两端都要求 gGTO=1、gOBJ=3 和无故障。
-- 启动前确认夹爪空载、回位路径和 Home 全行程净空、独占控制及夹爪参数。回位期间保持当前稳定开度，监视反馈。即使已经在 Home、夹爪已经张开，程序也会在 Home 准备完成后发送 11 次 rACT=0，每次间隔 50 ms，等待 0.5 s 并确认复位。随后以 rACT=1、rGTO=1、rPR=0、rSP=255、rFR=5 激活，等待 0.5 s 并确认张开回显。Reach 和 Button 再闭合到任务端点。
+- 启动前确认夹爪空载、回位路径和 Home 全行程净空、独占控制及夹爪参数。回位期间保持当前稳定开度，监视反馈。Home 完成后连续三帧确认夹爪状态。已在任务端点时不发指令，已激活且需要调整时只发目标端点指令。仅在确认无故障且已复位时发送一次激活指令，确认张开后按需准备任务端点。激活可能引起全行程开合。启动流程不主动发送复位指令。
 - 上轮策略停在中间位置时，夹爪准备允许从已到位的中间位置启动。例如 gPR=gPO=85，要求反馈新鲜、已激活、无故障、gGTO=1、gOBJ=3、gCU=0，且位置在端点容差区之外。准备前后各检查至少三帧，发令前再次核对。寄存器不能证明夹爪空载，启动前须现场核实。
 - 中间位置只可作为准备起点。控制器须确认任务要求的全开或全闭端点后才能启动策略。独立的 `gripper` 命令只检查目标端点，不会自动调整夹爪。
 - 反馈过期、接触、正在运动、未知中间位置、其他发布者占用或反馈变化都会中止启动。不要自动释放可能夹持的物体。每轮 run 再检查起始端点。若需重新准备，先确认停稳并退出旧控制器，再运行 controller 命令。
@@ -80,7 +80,7 @@ Reach 的 `episode.json` 保存 `minimum_tcp_distance_m` 和 `last_tcp_distance_
 
 六个实机任务都可以只用两个终端。以 Window Open 为例，切换任务时两机使用同一个任务名。先退出旧策略和旧控制器，核对空载夹爪、FCI、碰撞设置、整条回位及转腕路径、工装、线缆和物理急停，人员离开工作区。READY 无法核实这些现场条件。此前发生过受控停车失败，现场停车复核及自动启动验收前不要使用单轮预授权。
 
-1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。SDK 检查通过后，在无活动运动且模式为 Idle 或 Reflex 时调用一次错误恢复。再采集 10 帧确认 Idle、无当前错误及停稳，完成任务 Home，最后执行夹爪全行程初始化。失败即中止，运行时故障不会触发这次启动恢复。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
+1. Opti 前台终端运行 `./scripts/lab window_open controller --reviewed-home --confirm-fci-and-collision-settings`。这条命令同时允许初始化运动和下一轮策略运动。SDK 检查通过后，在无活动运动且模式为 Idle 或 Reflex 时调用一次错误恢复。再采集 10 帧确认 Idle、无当前错误及停稳，完成任务 Home，最后按需准备夹爪端点。失败即中止，运行时故障不会触发这次启动恢复。此时 ROS 控制器尚未启动，`lab TASK stop` 无法停止准备动作，Ctrl+C 请求中止，遇险使用物理急停。
 2. 等 Opti 显示 `Waiting for a new window_open policy` 后，在 4090 的 metaworld 环境启动 `PANDA_VIDEO=overlay ./scripts/lab window_open policy`。目标初始化完成且有效 READY 持续至少 100 ms 后自动开始一轮，最多 200 步。无需另开终端执行 run。等待期间不要启动其他策略或其他授权命令。
 
 初始化完成后，4090 在等待授权期间随新位姿到达重新检查 READY。六个实机任务在 READY 待命时，若缺少相机采集时刻之后的机器人状态，最多等待 25 ms。Reach 和 Button 仅在未授权待命时等待，四个动态夹爪任务在运动时也等待。帧龄从相机采集时刻计算，上限仍为 200 ms。策略动作保持 8 Hz。若出现 `automatic start cancelled`，查看括号内的帧龄或调度状态。Opti 按 READY 到达间隔检查连续性（最多 150 ms），单条消息排队不得超过 100 ms。4090 在等待期间若已向有订阅者的单轮话题发布可用 READY，撤销时会退出本次策略。即使同批记录中随后恢复跟踪，也不会复用已撤销的授权。排除原因后先退出旧策略，再按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)重新启动带 `--preview-ready` 的控制器复查握手。

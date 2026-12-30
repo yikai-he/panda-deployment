@@ -715,7 +715,7 @@ def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp
     if len(calls) > 2:
         assert calls[2][-6:] == ["--task", task, "--prepare-controller", *reviewed, "--auto-init"]
     if len(calls) > 3:
-        assert calls[3][-3:] == ["--prepare-task", task, "--after-home"]
+        assert calls[3][-3:] == ["--prepare-task", task, "--auto-init"]
     if failure:
         spawn.assert_not_called()
     else:

@@ -433,7 +433,7 @@ def test_reset_socket_checks_digest_age_and_duplicates(requests_for_reset):
     stamp = time.monotonic_ns()
     def poll(message):
         channel.recvfrom.side_effect = [(message, "client"), BlockingIOError()]
-        hardware.poll_xyz_access(channel, False, requests.stop, reset=requests)
+        hardware.ipc.poll_xyz_access(channel, False, requests.stop, reset=requests)
         return requests.take()
 
     assert poll(f"reset {stamp} wrong".encode()) is None

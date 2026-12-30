@@ -1,5 +1,6 @@
 """Golden traces from 1d31638. Fake ROS, device and clock. Only diagnostics may use a worker."""
 import json
+import logging
 import math
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -8,6 +9,7 @@ import numpy as np
 import pytest
 
 from panda_deployment import franky_motion as fm
+from panda_deployment.control_protocol import within_ttl
 from scripts import panda_hardware_controller as hc
 
 from helpers.hardware import Clock
@@ -243,7 +245,7 @@ def test_time_boundaries(monkeypatch):
 
 
 def test_diagnostic_failure_is_inert(tmp_path, monkeypatch):
-    logger = hc.logging.getLogger("rosout.panda_hardware")
+    logger = logging.getLogger("rosout.panda_hardware")
     original = logger.log
 
     def broken(level, fmt, *args, **kwargs):
@@ -264,10 +266,10 @@ def test_push_overwrite_matches_only_latest(tmp_path, monkeypatch):
 
 
 def test_protocol_ttl_edges():
-    assert not hc.within_ttl(99, 100, 10)
-    assert hc.within_ttl(100, 100, 10)
-    assert hc.within_ttl(109, 100, 10)
-    assert not hc.within_ttl(110, 100, 10)
+    assert not within_ttl(99, 100, 10)
+    assert within_ttl(100, 100, 10)
+    assert within_ttl(109, 100, 10)
+    assert not within_ttl(110, 100, 10)
 
 
 @pytest.mark.parametrize("flags,expected", [

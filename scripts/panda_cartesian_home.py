@@ -21,6 +21,7 @@ from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.home_trace import HomeTrace
 from panda_deployment.lab_tasks import DYNAMIC_TASKS, HOME_TASKS
+from panda_deployment.robot_state import XYZ_SOCKET
 from panda_deployment.reach_warnings import EventLog, ReachWarnings
 
 
@@ -151,7 +152,7 @@ def main(argv=None):
     address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
     if not address:
         raise ValueError("set PANDA_ROBOT_ADDRESS locally")
-    if (Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock").exists():
+    if XYZ_SOCKET.exists():
         raise RuntimeError("controller socket exists; verify exclusive ownership before connecting")
 
     def emit(event, **details):

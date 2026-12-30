@@ -62,7 +62,7 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.exam
 @pytest.mark.parametrize("direct", [False, True])
 def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     clock, ros, grants = Clock(), FakeRos(), deque()
-    for module in (hc, fm, franky_readonly, motion_controller, gripper):
+    for module in (hc, hc.ipc, fm, franky_readonly, motion_controller, gripper):
         monkeypatch.setattr(module, "time", clock)
 
     class Event(threading.Event):
@@ -70,9 +70,9 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             clock.sleep(timeout)
 
     monkeypatch.setattr(hc, "threading", NS(Event=Event, Lock=threading.Lock))
-    monkeypatch.setattr(hc, "XYZ_SOCKET", tmp_path / "fake.sock")
+    monkeypatch.setattr(hc.ipc, "XYZ_SOCKET", tmp_path / "fake.sock")
     sock = Mock()
-    monkeypatch.setattr(hc, "socket", sock)
+    monkeypatch.setattr(hc.ipc, "socket", sock)
     def receive(_):
         if not grants:
             raise BlockingIOError
@@ -603,10 +603,10 @@ def test_client_terminal_result(monkeypatch, tmp_path, reason, outcome):
 
 def test_grant_during_join_is_not_a_new_authorization(monkeypatch):
     clock = Clock()
-    monkeypatch.setattr(hc, "time", clock)
+    monkeypatch.setattr(hc.ipc, "time", clock)
     channel = Mock()
     channel.recvfrom.side_effect = [(f"{clock.ns-1} 200 20 5".encode(), None), BlockingIOError()]
-    assert hc.poll_xyz_access(channel, True, threading.Event(), grant_after_ns=clock.ns) is None
+    assert hc.ipc.poll_xyz_access(channel, True, threading.Event(), grant_after_ns=clock.ns) is None
 
 
 def test_start_joint_limit_does_not_change_pause_or_stop_limit():

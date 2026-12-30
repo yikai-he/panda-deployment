@@ -15,6 +15,7 @@ HARDWARE_STATE_TOPIC = "/panda_hardware/state"
 HARDWARE_RESULT_TOPIC = "/panda_hardware/result"
 ACTION_PREVIEW_TOPIC = "/panda_hardware/action_preview"
 ACTION_PREVIEW_RESULT_TOPIC = "/panda_hardware/action_preview_result"
+COMMAND_TTL_NS = 1_000_000_000
 ACTION_PREVIEW_TTL_NS = 1_000_000_000
 POLICY_HZ = 20
 PERIOD_NS = 1_000_000_000 // POLICY_HZ
@@ -26,6 +27,11 @@ CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed"
 
 XYZ = Tuple[float, float, float]
 Quaternion = Tuple[float, float, float, float]
+
+
+def within_ttl(now_ns, stamp_ns, ttl_ns):
+    """Caller supplies both stamps from the same clock. Upper endpoint is exclusive."""
+    return 0 <= now_ns - stamp_ns < ttl_ns
 
 
 def positive_int(value, name):

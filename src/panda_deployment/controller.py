@@ -12,7 +12,7 @@ from .cartesian_home import (
     LAB_REST_WAIT_NS, rest_confirmed,
 )
 from .control_protocol import (
-    ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
+    COMMAND_TTL_NS, within_ttl, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
     RECOVERY_NS, RobotCommand, RobotMeasurement, RobotState, decode, encode,
 )
 from .diagnostics import EpisodeDiagnostics, log_motion_event
@@ -29,7 +29,6 @@ from .lab_tasks import DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES, SITE_L
 from .perception.transforms import transform_point
 
 ARM_WINDOW_NS = 10_000_000_000
-COMMAND_TTL_NS = 1_000_000_000
 XYZ_HEARTBEAT_TIMEOUT_NS = 500_000_000
 MEASURED_POLICIES = (*REACH_TASKS, *STREAM_POLICIES)
 
@@ -66,11 +65,6 @@ def validate_lab_start(limits):
         raise ValueError("lab-v3 requires explicit measured_ee_speed_limit_m_s")
     if LAB_TASK_START.home_tolerance_m > limits.tracking_error_limit_m:
         raise ValueError("lab-v3 start tolerance exceeds tracking error limit")
-
-
-def within_ttl(now_ns, stamp_ns, ttl_ns):
-    """Caller supplies both stamps from the same clock. Upper endpoint is exclusive."""
-    return 0 <= now_ns - stamp_ns < ttl_ns
 
 
 class ExecutionMode(Enum):

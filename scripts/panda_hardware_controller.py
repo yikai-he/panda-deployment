@@ -2,19 +2,15 @@
 """Franky ROS1 endpoint for local one-shot motion, telemetry and action previews."""
 
 import argparse
-import errno
 import hashlib
 import json
-import logging
 import os
-import socket
 import sys
-import tempfile
 import threading
 import time
 import uuid
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +21,7 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC,
     PUSH_TASK, REACH_TASK, LAB_REACH_TASK,
     ActionPreview, RegistrationHold, MotionResult, RobotCommand, RobotMeasurement, RobotState, decode, encode,
-    finite_vector, unit_quaternion,
+    COMMAND_TTL_NS, finite_vector, unit_quaternion,
 )
 from panda_deployment.lab_site import check_ros_transport
 from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
@@ -39,8 +35,8 @@ from panda_deployment.franky_motion import (
     open_robot, stationary_issue,
 )
 from panda_deployment.controller import (
-    Controller, ExecutionMode, ARM_WINDOW_NS, COMMAND_TTL_NS, MEASURED_POLICIES, XYZ_HEARTBEAT_TIMEOUT_NS,
-    execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start, within_ttl,
+    Controller, ExecutionMode, ARM_WINDOW_NS, MEASURED_POLICIES, XYZ_HEARTBEAT_TIMEOUT_NS,
+    execution_mode, load_lab_controller, preview_action, submit_xyz_action, validate_lab_start,
 )
 from panda_deployment.gripper import (
     TaskGripper, GRIPPER_PERIOD_NS, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT, ROBOTIQ_MAX_AGE_NS,
@@ -52,7 +48,7 @@ from panda_deployment.episode_reset import (
     VALIDATOR_TIMEOUT_S, ResetPlan, ResetRequests, execute_episode_reset, read_reset_state,
 )
 from panda_deployment.perception.transforms import transform_point
-from panda_deployment.robot_state import XYZ_SOCKET, private_directory
+from panda_deployment import controller_ipc as ipc
 
 
 NAMESPACE = "/panda_hardware"
@@ -109,80 +105,19 @@ def load_preview_adapter(path, *, state_only=False):
                          policy_task=config.get("task", PUSH_TASK), diagnostic_goal_world_m=reference)
 
 
-def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0, reset=None, allow_preview=False):
-    grant = None
-    for _ in range(16):
-        try:
-            data, address = channel.recvfrom(128)
-        except BlockingIOError:
-            break
-        if data == b"stop":
-            stop.set()
-            return None
-        fields = data.split()
-        if reset is not None and allow_preview and address and len(fields) == 2 and fields[0] == b"preview-reset":
-            reset.queue_preview(address, fields[1])
-            continue
-        if reset is not None and len(fields) == 3 and fields[0] in (b"reset", b"confirm-reset"):
-            stamp = int(fields[1]) if fields[1].isdigit() else 0
-            if not stamp or not within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
-                continue
-            if fields[0] == b"confirm-reset":
-                if allow_preview and address:
-                    reset.confirm(address, stamp, fields[2])
-            elif reset.digest is not None:
-                if fields[2] == reset.digest:
-                    reset.request(stamp)
-                else:
-                    logging.getLogger("rosout.panda_hardware").warning("Episode reset refused: route digest mismatch")
-            continue
-        if arm and len(fields) in (1, 4) and all(field.isdigit() for field in fields):
-            stamp, *task = map(int, fields)
-            if stamp > grant_after_ns and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS):
-                if not task or (task[0] > 0 and all(0 <= value <= 255 for value in task[1:])):
-                    grant = task
-    return grant
-
-
-def send_reset_preview(channel, address, result):
-    try:
-        channel.sendto(json.dumps(result, allow_nan=False, separators=(",", ":")).encode("utf-8"), address)
-    except OSError as exc:
-        if exc.errno == errno.EMSGSIZE:
-            with suppress(OSError):
-                channel.sendto(b'{"error":"reset route exceeds the local preview message size"}', address)
-
-
-@contextmanager
-def reset_reply_channel():
-    private_directory(XYZ_SOCKET.parent)
-    with tempfile.TemporaryDirectory(prefix="pr-", dir=XYZ_SOCKET.parent) as directory:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
-            channel.bind(str(Path(directory) / "reply"))
-            channel.connect(str(XYZ_SOCKET))
-            yield channel
-
-
-def read_reset_reply(channel):
-    result = json.loads(channel.recv(1024 * 1024))
-    if "error" in result:
-        raise ValueError(result["error"])
-    return result
-
-
 def request_live_reset_preview(config):
     digest = hashlib.sha256(config.read_bytes()).hexdigest()
-    with reset_reply_channel() as channel:
+    with ipc.reset_reply_channel() as channel:
         channel.settimeout(VALIDATOR_TIMEOUT_S + 1)
         channel.send(f"preview-reset {digest}".encode("ascii"))
-        return read_reset_reply(channel)
+        return ipc.read_reset_reply(channel)
 
 
 def interactive_reset():
-    with reset_reply_channel() as channel:
+    with ipc.reset_reply_channel() as channel:
         channel.settimeout(VALIDATOR_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
         channel.send(b"preview-reset interactive")
-        preview = read_reset_reply(channel)
+        preview = ipc.read_reset_reply(channel)
         token = preview.pop("confirmation_token")
         print(json.dumps(preview, indent=2), flush=True)
         print("Dynamic route certified by the configured validator." if preview["route_validated"] else
@@ -198,7 +133,7 @@ def interactive_reset():
                            + ROBOTIQ_MOVE_TIMEOUT_S + 2 * STOP_WAIT_S + 3)
         channel.send(f"confirm-reset {time.monotonic_ns()} {token}".encode("ascii"))
         try:
-            print(json.dumps(read_reset_reply(channel), indent=2))
+            print(json.dumps(ipc.read_reset_reply(channel), indent=2))
         except (KeyboardInterrupt, OSError):
             with suppress(OSError):
                 channel.send(b"stop")
@@ -261,7 +196,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
 
     def xyz_interrupted():
-        poll_xyz_access(xyz_channel, None, stop, reset=reset)
+        ipc.poll_xyz_access(xyz_channel, None, stop, reset=reset)
         return interrupted() or preview_sub.get_num_connections() != 1
 
     def hold_registration(request, now):
@@ -392,7 +327,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
 
     def window_check(last_grip):
-        poll_xyz_access(xyz_channel, None, stop, reset=reset)
+        ipc.poll_xyz_access(xyz_channel, None, stop, reset=reset)
         sample = controller.gripper_sample
         now = time.monotonic_ns()
         issue = None
@@ -411,7 +346,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         return grip.stop() if grip is not None else (None, None)
 
     def reset_interrupted():
-        poll_xyz_access(xyz_channel, None, stop)
+        ipc.poll_xyz_access(xyz_channel, None, stop)
         return interrupted()
 
     def publish_reset_state(state):
@@ -437,12 +372,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         if execute_xyz:
             xyz_adapter = deepcopy(preview_adapter)
             xyz_adapter.reset()
-            private_directory(XYZ_SOCKET.parent)
-            xyz_channel = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-            resources.append(xyz_channel.close)
-            xyz_channel.bind(str(XYZ_SOCKET))
-            resources.append(lambda: XYZ_SOCKET.unlink(missing_ok=True))
-            xyz_channel.setblocking(False)
+            xyz_channel = ipc.bind_controller(resources)
         publishers = []
         topics = (STATE, RECEIPT, RESULT) if not state_only else (STATE,)
         if execute_xyz:
@@ -467,7 +397,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                                 stop_gripper=stop_gripper if execute_task else None)
 
         reset = ResetRequests(reset_plan, controller, stop, interrupted,
-                              lambda address, reply: send_reset_preview(xyz_channel, address, reply))
+                              lambda address, reply: ipc.send_reset_preview(xyz_channel, address, reply))
         if windowed and trace_dir is not None:
             try:
                 controller.contact_trace = ContactTrace(trace_dir, preview_adapter)
@@ -543,8 +473,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         while not shutdown.is_set() and not ros.is_shutdown():
             grant = None
             if xyz_channel is not None:
-                grant = poll_xyz_access(xyz_channel, controller.status == "disarmed" and grip is None, stop,
-                                        grant_after_ns=grant_after_ns, reset=reset, allow_preview=True)
+                grant = ipc.poll_xyz_access(xyz_channel, controller.status == "disarmed" and grip is None, stop,
+                                            grant_after_ns=grant_after_ns, reset=reset, allow_preview=True)
                 if windowed and grant and grant[0] > CONTROL["horizon"]:
                     ros.logwarn("Authorization exceeds Lab-v3 horizon")
                     grant = None
@@ -567,7 +497,7 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                 if controller.fault_reason is not None:
                     ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
                     if address:
-                        send_reset_preview(xyz_channel, address, {"error": controller.fault_reason})
+                        ipc.send_reset_preview(xyz_channel, address, {"error": controller.fault_reason})
                     continue
                 publish_reset_state(controller.state())
                 controller.stop()  # Finish the active policy under its original session.
@@ -593,13 +523,13 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                         reply = {"error": str(exc)}
                     finally:
                         pending.clear()
-                        poll_xyz_access(xyz_channel, None, stop)
+                        ipc.poll_xyz_access(xyz_channel, None, stop)
                         state_pub.publish(encode(controller.state()))
                 else:
                     ros.logwarn(f"Panda episode reset refused: {controller.fault_reason}")
                     reply = {"error": controller.fault_reason}
                 if address:
-                    send_reset_preview(xyz_channel, address, reply)
+                    ipc.send_reset_preview(xyz_channel, address, reply)
                 continue
             controller.read()
             if reset.preview is not None:
@@ -897,26 +827,22 @@ def main(argv=None):
                 if any(value is not None for value in (args.limits, args.start_ee_base_m, args.commanded_ee_base_m,
                                                         args.ee_quaternion_base_xyzw)):
                     parser.error("reset --authorize uses the live controller state and its loaded limits")
-                private_directory(XYZ_SOCKET.parent)
+                ipc.private_directory(ipc.XYZ_SOCKET.parent)
                 digest = hashlib.sha256(args.config.read_bytes()).hexdigest()
                 data = f"reset {time.monotonic_ns()} {digest}".encode("ascii")
-                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
-                    channel.settimeout(1.0)
-                    channel.sendto(data, str(XYZ_SOCKET))
+                ipc.send_command(data)
                 print("Local reset requested. Check the controller log and wait for disarmed state.")
             return 0
         if args.mode == "xyz-access":
-            private_directory(XYZ_SOCKET.parent)
+            ipc.private_directory(ipc.XYZ_SOCKET.parent)
             task = args.authorize_task or []
             if args.authorize_motion_test is not None:
                 task = [args.authorize_motion_test, MOTION_TEST_RSP, MOTION_TEST_RFR]
                 print(f"Authorized up to {task[0]} steps with Robotiq rSP={task[1]}, rFR={task[2]}", flush=True)
-            if task and (task[0] <= 0 or any(not 0 <= value <= 255 for value in task[1:])):
+            if not ipc.valid_task(task):
                 parser.error("task needs positive STEPS and SPEED/FORCE bytes in [0, 255]")
-            data = b"stop" if args.stop else " ".join(map(str, [time.monotonic_ns(), *task])).encode("ascii")
-            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
-                channel.settimeout(1.0)
-                channel.sendto(data, str(XYZ_SOCKET))
+            data = b"stop" if args.stop else ipc.grant_message(time.monotonic_ns(), task)
+            ipc.send_command(data)
             print("Local stop requested" if args.stop else "Local Policy authorization requested; wait for armed state")
             return 0
         manual_gripper = args.mode == "gripper"

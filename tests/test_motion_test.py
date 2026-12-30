@@ -15,7 +15,7 @@ from helpers.hardware import Clock, FakeRos
 
 def test_preview_and_local_stop(tmp_path, monkeypatch):
     path = tmp_path / "fake.sock"
-    monkeypatch.setattr(tool, "CHANNEL", path)
+    monkeypatch.setattr(tool.ipc, "XYZ_SOCKET", path)
     channel = Mock()
     factory = Mock(return_value=MagicMock())
     factory.return_value.__enter__.return_value = channel
@@ -116,13 +116,13 @@ def test_motion_test_authorization_fixed_registers(monkeypatch, steps):
     from scripts import panda_hardware_controller as hc
 
     channel = MagicMock()
-    monkeypatch.setattr(hc, "private_directory", Mock())
-    monkeypatch.setattr(hc, "socket", channel)
+    monkeypatch.setattr(hc.ipc, "private_directory", Mock())
+    monkeypatch.setattr(hc.ipc, "socket", channel)
     assert hc.main(["xyz-access", "--authorize-motion-test", str(steps)]) == 0
     send = channel.socket.return_value.__enter__.return_value.sendto
     send.assert_called_once()
     data, path = send.call_args[0]
-    assert path == str(hc.XYZ_SOCKET)
+    assert path == str(hc.ipc.XYZ_SOCKET)
     assert list(map(int, data.split()[1:])) == [steps, 255, 5]
     send.reset_mock()
     assert hc.main(["xyz-access", "--authorize-task", str(steps), "20", "7"]) == 0
@@ -134,7 +134,7 @@ def test_motion_test_authorization_rejects_invalid_args(monkeypatch, args):
     from scripts import panda_hardware_controller as hc
 
     channel = MagicMock()
-    monkeypatch.setattr(hc, "socket", channel)
+    monkeypatch.setattr(hc.ipc, "socket", channel)
     with pytest.raises(SystemExit) as exc:
         hc.main(["xyz-access", "--authorize-motion-test", *args])
     assert exc.value.code == 2

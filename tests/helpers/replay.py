@@ -1,6 +1,7 @@
 """Deterministic ROS controller replay with a per-test clock and log capture."""
 import hashlib
 import json
+import logging
 import threading
 from collections import deque
 from pathlib import Path
@@ -65,7 +66,7 @@ def replay(tmp_path, monkeypatch, task, bias, case):
         robot.move_error = RuntimeError("fake submit")
     if case == "confirmation":
         robot.stop_settle_speed = 0.01
-    for module in (hc, fm, franky_readonly, motion_controller, gripper):
+    for module in (hc, hc.ipc, fm, franky_readonly, motion_controller, gripper):
         monkeypatch.setattr(module, "time", clock)
 
     class Event(threading.Event):
@@ -74,9 +75,9 @@ def replay(tmp_path, monkeypatch, task, bias, case):
 
     monkeypatch.setattr(hc, "threading", NS(Event=Event, Lock=threading.Lock))
     monkeypatch.setattr(motion_controller, "uuid", NS(uuid4=lambda: NS(hex="a" * 32)))
-    monkeypatch.setattr(hc, "XYZ_SOCKET", tmp_path / "fake.sock")
+    monkeypatch.setattr(hc.ipc, "XYZ_SOCKET", tmp_path / "fake.sock")
     socket = Mock()
-    monkeypatch.setattr(hc, "socket", socket)
+    monkeypatch.setattr(hc.ipc, "socket", socket)
     grants = deque()
 
     def receive(_):
@@ -205,7 +206,7 @@ def replay(tmp_path, monkeypatch, task, bias, case):
 
 def summaries(monkeypatch):
     rows = []
-    logger = hc.logging.getLogger("rosout.panda_hardware")
+    logger = logging.getLogger("rosout.panda_hardware")
     original = logger.log
 
     def capture(level, fmt, *args, **kwargs):

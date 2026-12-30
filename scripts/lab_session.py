@@ -18,6 +18,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import ros_state_reader as reader
+from panda_deployment.controller_ipc import grant_message
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC
 from panda_deployment.experiment_log import log_execution, matching_report, print_summary
 from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, private_directory
@@ -217,7 +218,7 @@ def run_once(ros, string, task, *, preview, controller=None):
                     raise RuntimeError("Controller exited before grant")
                 if ros.is_shutdown() or os.tcgetpgrp(0) != os.getpgrp():
                     raise RuntimeError("Lost foreground terminal or ROS")
-                channel.send(f"{time.monotonic_ns()} {STEPS} {speed} {force}".encode("ascii"))
+                channel.send(grant_message(time.monotonic_ns(), (STEPS, speed, force)))
                 print(f"One {task} authorization sent. Software stop: ./scripts/lab {task} stop", flush=True)
 
             wait_ready(ros, string, task, grant=grant, controller=controller)

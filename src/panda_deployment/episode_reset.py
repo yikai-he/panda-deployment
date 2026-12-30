@@ -11,9 +11,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
-from .controller import COMMAND_TTL_NS
 from .gripper import gripper_fresh
-from .control_protocol import RobotCommand, encode, Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
+from .control_protocol import COMMAND_TTL_NS, RobotCommand, encode, Quaternion, XYZ, finite_number, finite_vector, unit_quaternion
 from .franky_motion import (
     STOP_WAIT_S, check_motion_safety, commanded_pose, landing_tolerance_m, planner_at_rest, planner_start, stationary_issue,
     MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_translation, orientation_error, translation_budget_m,

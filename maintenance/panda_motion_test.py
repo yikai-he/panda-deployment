@@ -4,11 +4,9 @@ import argparse
 from collections import deque
 import json
 import math
-import os
 from pathlib import Path
 import select
 import signal
-import socket
 import sys
 import time
 import uuid
@@ -20,15 +18,12 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     LAB_REACH_TASK, ActionPreview, MotionResult, RobotState, decode, encode,
 )
-
-CHANNEL = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "panda-action-xyz.sock"
+from panda_deployment import controller_ipc as ipc
 
 
 def request_stop():
     """Use the controller's local revoke channel, independent of ROS and Franky."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(.1)
-        sock.sendto(b"stop", str(CHANNEL))
+    ipc.send_command(b"stop", timeout=.1)
     print("已发送软件停止请求，尚未确认停稳。请核对控制端反馈。", file=sys.stderr, flush=True)
 
 
@@ -286,7 +281,7 @@ def stream(ros, string, actions, log, cancel):
 
 
 def execute(actions):
-    if not sys.stdin.isatty() or not CHANNEL.is_socket():
+    if not sys.stdin.isatty() or not ipc.XYZ_SOCKET.is_socket():
         raise RuntimeError("执行需要本机交互终端和已启动的 action-task 控制器")
     import rospy
     from std_msgs.msg import String

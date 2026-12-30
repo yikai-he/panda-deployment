@@ -125,7 +125,7 @@ def setup(tmp_path, monkeypatch, request):
         config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
         if execute_xyz:
-            monkeypatch.setattr(hardware, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
+            monkeypatch.setattr(hardware.ipc, "XYZ_SOCKET", tmp_path / "panda-action-xyz.sock")
             local_requests = deque()
             local_replies = deque()
             channel = Mock()
@@ -155,7 +155,7 @@ def setup(tmp_path, monkeypatch, request):
             connection = Mock()
             connection.__enter__ = Mock(return_value=client)
             connection.__exit__ = Mock(return_value=False)
-            monkeypatch.setattr(hardware, "socket", SimpleNamespace(
+            monkeypatch.setattr(hardware.ipc, "socket", SimpleNamespace(
                 AF_UNIX=object(), SOCK_DGRAM=object(), socket=Mock(side_effect=[channel] + [connection] * 6),
             ))
 

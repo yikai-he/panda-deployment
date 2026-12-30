@@ -2,6 +2,8 @@
 
 ## Lab-v3 deployment
 
+[Lab-v3 控制器依赖核查](LAB_CONTROLLER_PATHS_CN.md)
+
 All seven tasks support offline checks. Six tasks use the [Lab launcher](../DAILY_STARTUP.md) with their bundled SAC checkpoints. Independent policy checks also support multi-head BC. The selected task
 sets the observation targets, goal geometry, success rule and gripper mode.
 

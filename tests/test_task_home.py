@@ -666,6 +666,27 @@ def test_window_open_handoff_keeps_joint_endpoint_limit(rig, monkeypatch, deg, s
         assert rig.events[-1] == "completed"
 
 
+def assert_lab_launch(cmd, task):
+    assert cmd[:3] == ["roslaunch", "panda_deployment", "panda_hardware_controller.launch"]
+    options = dict(item.split(":=", 1) for item in cmd[3:])
+    assert options["ros_mode"] == "action-task"
+    assert options["reviewed_home"] == options.get("lab_task", "reach") == task
+    assert float(options["policy_hz"]) == 8
+    assert options["confirm_fci_and_collision_settings"] == "true"
+    assert not any(options.get(key) for key in ("limits", "reset_config", "action_preview_config"))
+
+
+def test_push_cube_has_no_reviewed_hardware_start(monkeypatch):
+    launch = Mock()
+    monkeypatch.setattr(lab_task.subprocess, "call", launch)
+    monkeypatch.setattr(lab_task.sys.stdin, "isatty", lambda: True)
+    with pytest.raises(SystemExit) as exc:
+        lab_task.main("controller", ["--task", "push_cube", "--start", "--reviewed-home",
+                                     "--confirm-fci-and-collision-settings"])
+    assert exc.value.code == 2
+    launch.assert_not_called()
+
+
 @pytest.mark.parametrize("task", ["reach", "button", *DYNAMIC_TASKS])
 @pytest.mark.parametrize("failure", [0, 1, 2, 3, 4])
 @pytest.mark.parametrize("extra", [[], ["--auto-init"]])
@@ -691,7 +712,7 @@ def test_auto_init_preflight_and_dispatch(monkeypatch, task, failure, extra, tmp
         assert calls[3][-6:] == ["--task", task, "--prepare-controller", "--reviewed-home",
                                  "--confirm-fci-and-collision-settings", "--auto-init"]
     if not failure:
-        assert calls[4][0] == "roslaunch" and "reviewed_home:=" + task in calls[4]
+        assert_lab_launch(calls[4], task)
 
 
 def test_reviewed_start_rejects_background_terminal(monkeypatch):
@@ -743,7 +764,8 @@ def test_controller_when_ready_only_after_home(monkeypatch, tmp_path, task, extr
     assert lab_task.main("controller", args) == 0
     spawn.assert_called_once()
     cmd, selected = spawn.call_args.args
-    assert selected == task and cmd[0] == "roslaunch" and "reviewed_home:=" + task in cmd
+    assert selected == task
+    assert_lab_launch(cmd, task)
     robot_state.XYZ_SOCKET.touch()
     with pytest.raises(SystemExit):
         lab_task.main("controller", args)

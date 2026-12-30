@@ -642,6 +642,7 @@ def test_dynamic_echo_deadline_and_timing_log(delay_ms):
     assert observe(50, 10, goto=0) is None
     assert observe(100, 0) is None
     assert echo.ack_ns is None
+    assert echo.hold_reason(sent) == "awaiting_echo"
     if delay_ms > 125:
         assert observe(125, 0) is None
         assert events[-1][0] == "robotiq_waiting_for_echo"
@@ -652,6 +653,8 @@ def test_dynamic_echo_deadline_and_timing_log(delay_ms):
         return
     assert result is None and events[-1][0] == "robotiq_ack"
     assert echo.delayed == (delay_ms > 125)
+    assert echo.hold_reason(echo.ack_ns - 1) == ("pre_echo_state" if echo.delayed else None)
+    assert echo.hold_reason(echo.ack_ns) is None
     assert events[-1][1]["ack_ms"] == delay_ms
     assert events[-1][1]["gPO"] == 3  # command echo does not imply arrival
     assert observe(delay_ms + 102, 10) is None
@@ -732,3 +735,25 @@ def test_task_sender_polls_empty_log_without_spending_publish_budget(tmp_path, m
     assert all(b[1] - a[1] >= client.PERIOD_NS for a, b in zip(published, published[1:]))
     assert [row["published_monotonic_ns"] for row in records] == [stamp for _, stamp in published]
     assert max(records[i]["ready_to_publish_ms"] for i in (0, 2)) <= 2
+
+
+def test_task_gripper_repeated_target_and_stop_across_grants(monkeypatch):
+    monkeypatch.setattr(gripper, "time", Clock())
+    publisher = Mock()
+    publisher.get_num_connections.return_value = 1
+    controller = Mock(gripper_sample={
+        "host_observed_monotonic_ns": gripper.time.monotonic_ns(),
+        "registers": {"gACT": 1, "gGTO": 1, "gPR": 0, "gPO": 3},
+    })
+
+    for _ in range(2):
+        grip = gripper.TaskGripper(controller, publisher, NS, (80, 90), NS(remaining=2),
+                                   dynamic=True, fixed=False, healthy=gripper.gripper_fresh, interrupted=lambda: False)
+        for expected in ("sent", "unchanged"):
+            reply = {"command_sequence": 1}
+            grip.dispatch(100, reply, 1, None)
+            assert reply["gripper_dispatch"] == expected
+        assert grip.stop() == ("stop_requested", 3)
+        assert grip.stop() == (None, None)
+
+    assert [call.args[0].rGTO for call in publisher.publish.call_args_list] == [1, 0, 1, 0]

@@ -1,4 +1,4 @@
-"""Robotiq feedback validation, ownership and supervised single moves."""
+"""Robotiq feedback validation, ownership, single moves and task execution."""
 from pathlib import Path
 import time
 
@@ -231,6 +231,8 @@ def send_gripper(ros, input_type, output_type, position, speed, force, *, precon
 
 
 ROBOTIQ_ACK_TIMEOUT_NS = 500_000_000
+FINAL_GRIP_WAIT_NS = 500_000_000
+GRIPPER_PERIOD_NS = 125_000_000
 
 
 class TargetEcho:
@@ -241,6 +243,13 @@ class TargetEcho:
         self.sent_ns = sent_ns
         self.ack_ns = None
         self.delayed = False
+
+    def hold_reason(self, stamp):
+        if self.ack_ns is None:
+            return "awaiting_echo"
+        if self.delayed and stamp < self.ack_ns:
+            return "pre_echo_state"
+        return None
 
     def observe(self, sample, now, next_tick, event):
         # Caller checks connection, fault byte and sample freshness every poll.
@@ -313,6 +322,186 @@ class RegistrationGrip:
             self.last = stamp
         # An opening obstruction must not trigger automatic motion.
         return self.count >= 3 and self.contact != 1
+
+
+class TaskGripper:
+    """One task grant. Only the controller thread advances this state."""
+
+    def __init__(self, controller, publisher, output_type, settings, progress, *,
+                 dynamic, fixed, healthy, interrupted):
+        self.controller = controller
+        self.publisher = publisher
+        self.output_type = output_type
+        self.settings = settings
+        self.progress = progress
+        self.fixed = fixed
+        self.dynamic = dynamic
+        self.healthy = healthy
+        self.interrupted = interrupted
+        self.sent = self.pending = self.echo = self.paused = None
+        self.sent_ns = 0
+        self.final_arrived = False
+
+    def _send(self, position, sequence=None):
+        if position == self.sent:
+            return True
+        try:
+            if self.dynamic and (self.interrupted() or
+                                 not self.healthy(self.controller.gripper_sample, time.monotonic_ns())):
+                raise RuntimeError("Dynamic gripper feedback or authorization lost")
+            output = self.output_type(rACT=1, rGTO=1, rATR=0, rPR=position,
+                                      rSP=self.settings[0], rFR=self.settings[1])
+            self.sent, self.sent_ns = position, time.monotonic_ns()
+            self.publisher.publish(output)
+            if self.dynamic:
+                self.echo = TargetEcho(position, self.sent_ns)
+                self.controller.diagnostics.event("INFO", "robotiq_sent", rPR=position, sent_ns=self.sent_ns,
+                                                  command_sequence=sequence)
+            return True
+        except Exception:
+            self.controller.log.exception("Robotiq task target submission failed")
+            self.controller.stop("robotiq_step_failed")
+            return False
+
+    def dispatch(self, requested, reply, submitted_ns, hold):
+        """Called only after XYZ acceptance. Never queue a skipped dynamic target."""
+        if self.fixed:
+            return  # Monitor the pre-positioned tool without commanding a squeeze.
+        if not self.dynamic:
+            self.pending = requested
+            return
+        if hold:
+            self.controller.diagnostics.action_events[hold] += 1
+        else:
+            unchanged = requested == self.sent
+            if not self._send(requested, reply["command_sequence"]):
+                reply.update(accepted=False, rejection_reason="robotiq_step_failed")
+                hold = "failed"
+            else:
+                hold = "unchanged" if unchanged else "sent"
+        reply.update(gripper_dispatch=hold, active_robotiq_rpr=self.sent,
+                     xyz_submit_return_ns=submitted_ns, active_gripper_sent_ns=self.sent_ns)
+        if not self.progress.remaining and hold != "failed":
+            self.record_final(self.controller.gripper_sample, time.monotonic_ns(), "submitted")
+
+    def send_pending(self, now):
+        """Only legacy non-windowed tasks use a rate-limited pending slot."""
+        if self.pending is not None and now - self.sent_ns >= GRIPPER_PERIOD_NS and not self.interrupted():
+            self._send(self.pending)
+            self.pending = None
+
+    def _observe_echo(self, sample, now):
+        return self.echo.observe(sample, now, self.sent_ns + self.progress.period_ns,
+                                 self.controller.diagnostics.event)
+
+    def poll_echo(self, sample, now):
+        if not self.dynamic or self.sent is None or self.paused is not None:
+            return False
+        if not self.progress.remaining:
+            self.record_final(sample, now, "braking_pending")
+        if not gripper_fresh(sample, now):
+            self.controller.stop("robotiq_feedback_unavailable")
+            return False
+        fault = self._observe_echo(sample, now)
+        if fault:
+            self.controller.stop(fault)
+        return self.echo.ack_ns is None
+
+    def begin_pause(self):
+        self.controller.pause_grip_ready = False
+        self.paused = None
+        if self.echo is not None and self.echo.ack_ns is None:
+            self.controller.diagnostics.event("INFO", "pause_waiting_for_echo", rPR=self.sent,
+                                              sent_ns=self.sent_ns)
+
+    def _pause_ready(self, now):
+        # The arm is already braking. Keep the original rPR deadline and
+        # never treat the previous target's feedback as a stop confirmation.
+        if self.paused is None:
+            if self.echo is None:
+                raise RuntimeError("Missing gripper command at pause")
+            if self.echo.ack_ns is None:
+                return False
+            grip = RegistrationGrip(self.controller.gripper_sample, self.sent, self.sent_ns, now)
+            if grip.moving:
+                stop_robotiq(self.publisher, self.output_type, self.sent, *self.settings)
+            self.paused = grip
+        return self.paused.observe(self.controller.gripper_sample, now)
+
+    def resume(self):
+        if self.paused is not None and self.paused.moving:
+            self.sent = None  # force a new command even for an unchanged rPR
+        self.paused = None
+
+    def supervise(self, now):
+        controller = self.controller
+        if not self.healthy(controller.gripper_sample, now):
+            controller.stop("robotiq_feedback_unavailable")
+        elif self.fixed and not lab_closed(controller.gripper_sample, now):
+            controller.stop("lab_reach_gripper_not_closed")
+        elif self.dynamic and controller.pause_started is not None:
+            try:
+                controller.pause_grip_ready = self._pause_ready(now)
+            except Exception as exc:
+                controller.log.error("Registration pause: %s", exc)
+                controller.stop("perception_pause_gripper_unsafe")
+        elif (self.sent is not None and
+              grip_outcome(controller.gripper_sample, self.sent, self.sent_ns)[0] == "opening_contact"):
+            controller.stop("robotiq_opening_contact")
+
+    def record_final(self, sample, now, phase, issue=None):
+        self.controller.diagnostics.record_final_grip(
+            sample, now, phase, issue, self.sent, self.sent_ns, self.settings, self.progress.last_message_ns,
+        )
+
+    def final_check(self, sample, now, last_grip, issue):
+        if not issue and not self.healthy(sample, now):
+            issue = "robotiq_stop_unconfirmed"
+        elif not issue and self.dynamic:
+            issue = self._observe_echo(sample, now)
+            outcome, _ = grip_outcome(sample, last_grip, self.sent_ns)
+            final_deadline = self.progress.last_message_ns + FINAL_GRIP_WAIT_NS
+            if not issue:
+                if outcome == "opening_contact":
+                    issue = "robotiq_opening_contact"
+                elif now >= self.controller.deadline_ns:
+                    issue = "motion_completion_timeout"
+                else:
+                    # Braking may outlast the grip deadline. Require timely arrival
+                    # and continued fresh endpoint feedback throughout the stop.
+                    at_endpoint = self.echo.ack_ns is not None and outcome in ("at_target", "closing_contact")
+                    self.final_arrived = at_endpoint and (
+                        self.final_arrived or sample["host_observed_monotonic_ns"] <= final_deadline)
+                    if not self.final_arrived:
+                        issue = "gripper_pending" if now < final_deadline else "robotiq_stop_unconfirmed"
+        elif not issue and not lab_closed(sample, now):
+            issue = "lab_reach_gripper_not_closed"
+        if self.dynamic:
+            phase = "after_arm_stop" if self.controller.joined else "braking"
+            self.record_final(sample, now, phase, issue)
+        return issue
+
+    def stop(self):
+        self.pending = None
+        if self.sent is None:
+            return None, None
+        position, sample = self.sent, self.controller.gripper_sample
+        status, actual = grip_outcome(sample, self.sent, self.sent_ns)
+        self.sent = None
+        if status in ("at_target", "closing_contact"):
+            return status, actual
+        if (self.paused is not None and self.paused.moving and gripper_fresh(sample, time.monotonic_ns())
+                and sample["registers"]["gPR"] == position and sample["registers"]["gGTO"] == 0
+                and sample["host_observed_monotonic_ns"] > self.paused.start):
+            return "stop_requested", actual
+        if (self.publisher.get_num_connections() == 1 and isinstance(sample, dict)
+                and sample["registers"]["gACT"] == 1):
+            try:
+                stop_robotiq(self.publisher, self.output_type, position, *self.settings)
+                return "stop_requested", actual
+            except Exception:
+                self.controller.log.exception("Robotiq task stop submission failed")
+        return "stop_unconfirmed", actual
 
 
 def restore_reset_gripper(ros, sub, pub, controller, output_type, target, interrupted, monitor):

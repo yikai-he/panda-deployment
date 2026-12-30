@@ -4,6 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from helpers.hardware import Clock, FakeRos
@@ -12,7 +13,7 @@ from panda_deployment.control_protocol import (ActionPreview, RegistrationHold, 
                                                LAB_REACH_TASK, decode, encode)
 from panda_deployment.lab_async import StateHistory, Packet
 from panda_deployment.lab_tasks import TASKS
-from panda_deployment.registration_recovery import RegistrationRecovery
+from panda_deployment.registration_recovery import RegistrationRecovery, check_continuity
 from scripts import ros_state_reader as reader
 
 
@@ -182,3 +183,16 @@ def test_invalid_stop_step(limit):
         replace(request, stop_step=limit)
     with pytest.raises(ValueError, match="stop step"):
         replace(request, stop_step=10, task=False, execute_xyz=False)
+
+
+@pytest.mark.parametrize("task,key", [("reach", "cube"), ("push_cuboid", "cuboid"), ("button", "button_cap")])
+def test_only_cube_recovery_accepts_equivalent_half_turn(task, key):
+    before = NS(frame=frame(), poses=poses(task))
+    after = NS(frame=frame(1), poses=poses(task, 1))
+    first = before.poses[key].T_frame_object
+    after.poses[key].T_frame_object[:] = first @ np.diag([-1., -1., 1., 1.])
+    if key == "cube":
+        check_continuity(before, after)
+    else:
+        with pytest.raises(RuntimeError, match="pose discontinuity"):
+            check_continuity(before, after)

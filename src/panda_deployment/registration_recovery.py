@@ -5,7 +5,7 @@ import numpy as np
 
 from .control_protocol import RECOVERY_NS
 from .lab_tasks import LAB_POLICY_IDS
-from .perception.cube_symmetry import CUBE_ROTATIONS
+from .perception.symmetry import BOX_ROTATIONS
 
 
 def check_continuity(reference, packet):
@@ -16,7 +16,7 @@ def check_continuity(reference, packet):
         before = reference.poses[key].T_frame_object
         after = pose.T_frame_object
         delta = before[:3, :3].T @ after[:3, :3]
-        rotations = delta @ CUBE_ROTATIONS if key == "cube" else delta[None]
+        rotations = delta @ BOX_ROTATIONS["cube"] if key == "cube" else delta[None]
         score = np.trace(rotations, axis1=1, axis2=2).max()
         if not (np.linalg.norm(before[:3, 3] - after[:3, 3]) <= .010
                 and score >= 1 + 2 * math.cos(math.radians(10))):

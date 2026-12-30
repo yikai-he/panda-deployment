@@ -6,7 +6,7 @@ from panda_deployment.controller import load_lab_controller
 from panda_deployment.control_protocol import RobotMeasurement
 from panda_deployment.lab_initialization import push_placement
 from panda_deployment.lab_tasks import DYNAMIC_TASKS
-from panda_deployment.perception.cube_symmetry import CUBOID_ROTATIONS
+from panda_deployment.perception.symmetry import BOX_ROTATIONS
 from panda_deployment.perception.task_observation import TaskObservationBuilder
 from panda_deployment.perception.transforms import rotation_matrix_xyzw, transform_point
 
@@ -14,8 +14,8 @@ from panda_deployment.perception.transforms import rotation_matrix_xyzw, transfo
 def test_push_observation_preserves_tilt_and_long_axis_across_relabels():
     builder = TaskObservationBuilder("push_cuboid", CAL, GOAL)
     tilt = rotation_matrix_xyzw([0, np.sin(.03), 0, np.cos(.03)])
-    assert len(CUBOID_ROTATIONS) == 8
-    for i, sym in enumerate(CUBOID_ROTATIONS):
+    assert len(BOX_ROTATIONS["cuboid"]) == 8
+    for i, sym in enumerate(BOX_ROTATIONS["cuboid"]):
         objects = poses("push_cuboid", i)
         raw = objects["cuboid"].T_frame_object
         raw[:3, :3] = tilt @ sym

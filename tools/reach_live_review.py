@@ -14,7 +14,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "src"))
 from panda_deployment.lab_episode import Episode
 from panda_deployment.lab_tasks import bundled_checkpoint, CLOSED_OFFSET
-from panda_deployment.perception.cube_symmetry import upright_reach_rotation
+from panda_deployment.perception.symmetry import BOX_ROTATIONS, upright_rotation
 from panda_deployment.lab_site import site_environment
 from panda_deployment.lab_policy import LabPolicy
 from panda_deployment.policy import LAB_WORLD_FROM_BASE
@@ -53,7 +53,7 @@ def compare(model, episode, pose, row, prev):
     other = pose.copy()
     axes = W[:3, :3]
     reference = axes if prev is None else prev[2]
-    selected = upright_reach_rotation(axes @ pose[:3, :3], reference)
+    selected = upright_rotation(axes @ pose[:3, :3], reference, BOX_ROTATIONS["cube"])
     other[:3, :3] = axes.T @ selected
     raw, result = review(model, episode, pose, row, None if prev is None else prev[0])
     alt, second = review(model, episode, other, row, None if prev is None else prev[1])

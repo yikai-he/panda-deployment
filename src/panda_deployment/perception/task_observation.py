@@ -5,17 +5,16 @@ import numpy as np
 
 from ..lab_tasks import resolve_task
 from ..policy import LAB_WORLD_FROM_BASE
-from .cube_symmetry import upright_button_rotation, upright_cuboid_rotation, upright_reach_rotation
+from .symmetry import BOX_ROTATIONS, YAW_ORDER, nearest_yaw, upright_rotation
 from .interfaces import TrackingStatus
 from .transforms import rotation_xyzw, transform_point, validate_transform
 
 
 _UPRIGHT = {
-    ("reach", "cube"): (upright_reach_rotation, "reach_orientation"),
-    ("push_cuboid", "cuboid"): (upright_cuboid_rotation, "cuboid_orientation"),
-    ("button", "button_cap"): (upright_button_rotation, "button_orientation"),
+    ("reach", "cube"): "reach_orientation",
+    ("push_cuboid", "cuboid"): "cuboid_orientation",
+    ("button", "button_cap"): "button_orientation",
 }
-_YAW_ORDER = {"cube": 4, "cuboid": 2, "button_cap": 4}
 
 
 def vector3(value):
@@ -23,16 +22,6 @@ def vector3(value):
     if v.shape != (3,) or not np.isfinite(v).all():
         raise ValueError("Expected finite xyz in metres")
     return v
-
-
-def nearest_yaw(rotation, previous, order):
-    """Choose equivalent upright box yaw nearest to the last decision."""
-    options = []
-    for i in range(order):
-        a = i * 2 * np.pi / order
-        c, s = np.cos(a), np.sin(a)
-        options.append(rotation @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]))
-    return max(options, key=lambda r: np.trace(previous.T @ r))
 
 
 class TaskObservationBuilder:
@@ -76,7 +65,7 @@ class TaskObservationBuilder:
     def reset_history(self):
         self.previous = None
         self.rotations = {}
-        for _, field in _UPRIGHT.values():
+        for field in _UPRIGHT.values():
             setattr(self, field, None)
 
     def observe(self, frame, poses, tcp_base_m, width_m):
@@ -122,19 +111,18 @@ class TaskObservationBuilder:
             R = world[:3, :3]
             if key == "nail_disk" and self.nail_rotation is not None:
                 R = self.nail_rotation
-            upright = _UPRIGHT.get((self.task, key))
-            if upright:
-                resolve, field = upright
+            field = _UPRIGHT.get((self.task, key))
+            if field:
                 reference = self.rotations.get(key, self.world_base[:3, :3])
                 raw = R
-                R = resolve(raw, reference)
+                R = upright_rotation(raw, reference, BOX_ROTATIONS[key])
                 quat = rotation_xyzw(R)
                 setattr(self, field, dict(
                     raw_world_xyzw=rotation_xyzw(raw).tolist(), policy_world_xyzw=quat.tolist(),
                     raw_z_dot_up=float(raw[2, 2]), policy_z_dot_up=float(R[2, 2])))
             else:
-                if self.stabilize_yaw and key in _YAW_ORDER and key in self.rotations:
-                    R = nearest_yaw(R, self.rotations[key], _YAW_ORDER[key])
+                if self.stabilize_yaw and key in YAW_ORDER and key in self.rotations:
+                    R = nearest_yaw(R, self.rotations[key], YAW_ORDER[key])
                 quat = rotation_xyzw(R)
             self.rotations[key] = R.copy()
             current[j+3:j+7] = quat

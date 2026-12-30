@@ -14,6 +14,12 @@
 - [公共契约](../src/panda_deployment/lab_tasks.py) 管理控制参数、硬件任务范围和配置加载，并调用任务专属几何校验。注册任务不会自动开放实机入口。
 - [回合管理](../src/panda_deployment/lab_episode.py) 冻结目标、累计连续成功次数并生成回合结果。任务规则在两台主机上都会导入，模块顶层保持标准库依赖。
 
+### 盒状物体的旋转对称性
+
+[通用对称性模块](../src/panda_deployment/perception/symmetry.py) 按 CAD 局部 X、Y、Z 三条标称边长生成等价旋转，只允许等长轴互换，排除镜像。Reach 方块有 24 种旋转，Push 长方体和按钮帽各有 8 种。保持局部 +Z 的偏航候选数依次为 4、2、4。
+
+新增无方向标记的盒状物体时，在 `BOX_ROTATIONS` 中用 `box_rotations((x, y, z))` 声明标称尺寸。仅在训练观测需要朝上校正时才在 [观测构造](../src/panda_deployment/perception/task_observation.py) 的 `_UPRIGHT` 中登记任务和目标。外部调用使用 `upright_rotation(rotation, reference, BOX_ROTATIONS[key])`。重注册连续性检查仍只对 `cube` 接受等价旋转。
+
 ### 任务专属视觉和诊断
 
 | 功能 | Python 模块 |

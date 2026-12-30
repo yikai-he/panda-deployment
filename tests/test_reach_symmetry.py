@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from helpers.perception import CAL, GOAL, frame, poses
-from panda_deployment.perception.cube_symmetry import CUBE_ROTATIONS, upright_reach_rotation
+from panda_deployment.lab_tasks import ROOT
+from panda_deployment.perception.symmetry import BOX_ROTATIONS, YAW_ORDER, box_rotations, upright_rotation
 from panda_deployment.perception.task_observation import TaskObservationBuilder
 from panda_deployment.perception.transforms import rotation_xyzw
 
@@ -18,12 +19,12 @@ def yaw(deg):
 @pytest.mark.parametrize("heading", [0, 23, 45, -45, 93, 179])
 def test_all_cube_symmetries_choose_same_heading(heading):
     raw = yaw(heading)
-    expected = upright_reach_rotation(raw, np.eye(3))
-    assert len(CUBE_ROTATIONS) == 24
+    expected = upright_rotation(raw, np.eye(3), BOX_ROTATIONS["cube"])
+    assert len(BOX_ROTATIONS["cube"]) == 24
     assert expected[2, 2] == 1
     assert expected[0, 0] >= np.sqrt(.5) - 1e-12
-    for sym in CUBE_ROTATIONS:
-        np.testing.assert_allclose(upright_reach_rotation(raw @ sym, np.eye(3)), expected, atol=1e-12)
+    for sym in BOX_ROTATIONS["cube"]:
+        np.testing.assert_allclose(upright_rotation(raw @ sym, np.eye(3), BOX_ROTATIONS["cube"]), expected, atol=1e-12)
 
 
 def observe(builder, n, rotation, epoch=0):
@@ -51,8 +52,8 @@ def test_reach_tilted_inverted_face_and_nonreach():
     np.testing.assert_allclose(builder.reach_orientation["raw_world_xyzw"], original[7:11])
     np.testing.assert_allclose(builder.reach_orientation["policy_world_xyzw"], obs[7:11])
     assert other.reach_orientation is None
-    for sym in CUBE_ROTATIONS:
-        np.testing.assert_allclose(upright_reach_rotation(raw @ sym, np.eye(3)), corrected)
+    for sym in BOX_ROTATIONS["cube"]:
+        np.testing.assert_allclose(upright_rotation(raw @ sym, np.eye(3), BOX_ROTATIONS["cube"]), corrected)
 
 
 def test_reach_tracks_through_yaw_boundary_and_resets():
@@ -82,7 +83,7 @@ def test_reach_live_diagnostic_matches_builder_at_five_positions():
         pose = np.eye(4)
         pose[:3, 3] = [x, y, .02]
         prev = None
-        for n, symmetry in enumerate(CUBE_ROTATIONS):
+        for n, symmetry in enumerate(BOX_ROTATIONS["cube"]):
             pose[:3, :3] = yaw(-3) @ symmetry
             objects = poses("reach", n)
             objects["cube"].T_frame_object[:] = np.linalg.inv(CAL["T_base_camera"]) @ pose
@@ -97,14 +98,13 @@ def test_reach_live_diagnostic_matches_builder_at_five_positions():
 
 
 def test_button_c15ac05e_preserves_thin_axis_and_history():
-    from panda_deployment.perception.cube_symmetry import BUTTON_ROTATIONS, upright_button_rotation
     raw = np.array([[.03172304,.99949663,.00036269],
                     [.99899722,-.03169579,-.03159135],
                     [-.03156390,.00136440,-.99950088]])
     expected = raw @ np.array([[0,1,0],[1,0,0],[0,0,-1]])
-    assert len(BUTTON_ROTATIONS) == 8
+    assert len(BOX_ROTATIONS["button_cap"]) == 8
     builder = TaskObservationBuilder("button", CAL, GOAL)
-    for i, sym in enumerate(BUTTON_ROTATIONS):
+    for i, sym in enumerate(BOX_ROTATIONS["button_cap"]):
         obj = poses("button", i)
         obj["button_cap"].T_frame_object[:3,:3] = raw @ sym
         obs = builder.observe(frame(i), obj, [.4,0,.1], .08)
@@ -113,6 +113,36 @@ def test_button_c15ac05e_preserves_thin_axis_and_history():
         assert builder.button_orientation["policy_z_dot_up"] == pytest.approx(.99950088)
     # A sideways thin axis must not be reclassified as a different face.
     side = np.array([[0,0,1],[0,1,0],[-1,0,0]])
-    assert upright_button_rotation(side, np.eye(3))[2,2] == 0
+    assert upright_rotation(side, np.eye(3), BOX_ROTATIONS["button_cap"])[2,2] == 0
     builder.reset_history()
     assert builder.button_orientation is None
+
+
+@pytest.mark.parametrize("key,count,order", [
+    ("cube", 24, 4), ("cuboid", 8, 2), ("button_cap", 8, 4),
+])
+def test_box_symmetries_match_cad(key, count, order):
+    mesh = ROOT / "configs/lab_cad" / (key + ".obj")
+    vertices = np.array([line.split()[1:4] for line in mesh.read_text().splitlines()
+                         if line.startswith("v ")], dtype=float)
+    group = BOX_ROTATIONS[key]
+    np.testing.assert_array_equal(group, box_rotations(np.ptp(vertices, axis=0)))
+    assert len(np.unique(group, axis=0)) == count
+    assert YAW_ORDER[key] == order
+    np.testing.assert_array_equal(np.linalg.det(group), np.ones(count))
+    for rotation in group:
+        assert set(map(tuple, vertices @ rotation)) == set(map(tuple, vertices))
+
+
+@pytest.mark.parametrize("size", [(1, 1, 2), (2, 1, 1), (1, 2, 1), (1, 2, 3), (1, 1.000001, 2)])
+def test_only_equal_edges_can_swap(size):
+    group = box_rotations(size)
+    assert len(group) == (4 if len(set(size)) == 3 else 8)
+    for rotation in group:
+        np.testing.assert_array_equal(abs(rotation) @ size, size)
+
+
+@pytest.mark.parametrize("size", [(), (1, 2), (0, 1, 1), (-1, 2, 3), (1, np.inf, 1), (1, 1, np.nan)])
+def test_invalid_box_dimensions(size):
+    with pytest.raises(ValueError):
+        box_rotations(size)

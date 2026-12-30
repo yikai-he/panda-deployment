@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.perception.cube_symmetry import CUBE_ROTATIONS
+from panda_deployment.perception.symmetry import BOX_ROTATIONS
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ class RunData:
     warnings: tuple[str, ...]
 
 
-CUBE_SYMMETRIES = tuple(CUBE_ROTATIONS)
+CUBE_SYMMETRIES = tuple(BOX_ROTATIONS["cube"])
 
 
 def rotation_geodesic_deg(left: np.ndarray, right: np.ndarray) -> float:

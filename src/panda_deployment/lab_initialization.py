@@ -8,7 +8,7 @@ import numpy as np
 
 from .experiment_log import write_json
 from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M, xy_placement
-from .perception.cube_symmetry import upright_button_rotation, upright_cuboid_rotation
+from .perception.symmetry import BOX_ROTATIONS, upright_rotation
 from .tasks.hammer.pose import MAX_INITIAL_ANGLE_DEG, draw_hammer, initial_angle
 from .perception.task_observation import vector3
 from .perception.transforms import invert, transform_point
@@ -71,7 +71,7 @@ def load_reference(path, builder, nail=None):
 def push_placement(primary):
     """Advisory only. Use the Push expert's initial distribution in Base."""
     x, y = np.asarray(primary["position_base_m"])[:2] * 1000
-    rotation = upright_cuboid_rotation(np.asarray(primary["rotation_base"]), np.eye(3))
+    rotation = upright_rotation(np.asarray(primary["rotation_base"]), np.eye(3), BOX_ROTATIONS["cuboid"])
     yaw = float(np.degrees(np.arctan2(-rotation[0, 1], rotation[1, 1])))
     dx, dy = 530 - x, -38 - y
     inside = bool(abs(dx) <= 5 and abs(dy) <= 20 and abs(yaw) <= 5)
@@ -89,7 +89,7 @@ def button_placement(primary, goal, layout=None):
     """Report the Lab training distribution separately from TCP target limits."""
     point = vector3(primary["position_base_m"])
     x, y = point[:2] * 1000
-    rotation = upright_button_rotation(np.asarray(primary["rotation_base"]), np.eye(3))
+    rotation = upright_rotation(np.asarray(primary["rotation_base"]), np.eye(3), BOX_ROTATIONS["button_cap"])
     yaw = float(np.degrees(np.arctan2(rotation[1, 0], rotation[0, 0])))
     # Without a checkpoint (setup-only), use the deployed front-v3 reference.
     layout = layout or {}

@@ -24,7 +24,7 @@ def test_history_and_reflex_tail(tmp_path):
     trace.finish(ctrl, 514*20_000_000+1, "moving", "supervision", True, False)
     diag.open = False
     ctrl.raw = frame(515, current_errors=["cartesian_reflex"], O_F_ext_hat_K=[0, 1, -28, 0, 0, math.nan],
-                     K_F_ext_hat_K=[1]*6, tau_ext_hat_filtered=[-2]*7, cartesian_collision=[0,0,1,0,0,0])
+                     K_F_ext_hat_K=[1,1,-31,1,1,1], tau_ext_hat_filtered=[-2]*7, cartesian_collision=[0,0,1,0,0,0])
     c, s = math.cos(.1), math.sin(.1)
     ctrl.raw.O_T_EE[:12] = [c,0,-s,0, 0,1,0,0, s,0,c,0]
     trace.capture(ctrl, 515*20_000_000, 515)
@@ -34,6 +34,7 @@ def test_history_and_reflex_tail(tmp_path):
     report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
     assert "hammer_shadow" not in report
     rows = report["samples"]
+    assert "(post-summary)" in report["threshold_report"]
     assert report["summary_index"] == 512 and len(rows) == 514
     assert rows[0]["robot_ms"] == 60 and report["max_host_gap_ms"] == 20
     assert rows[0]["tilt_deg"] == 0 and rows[0]["command_sequence"] == 91
@@ -102,3 +103,54 @@ def test_hammer_shadow_warns_once_and_never_issues_commands(tmp_path):
     later = json.loads((tmp_path / "contact_test_2.json").read_text())["hammer_shadow"]
     assert later["first_warning"] is None and not later["reflex_observed"]
     assert later["device_lead_ms"] is None
+
+
+def test_fault_report_relay(tmp_path, capsys):
+    from collections import deque
+    from panda_deployment.experiment_log import matching_report, print_summary
+
+    adapter, limits = load_lab_controller("hammer", None)
+    diag = NS(session="test", policy=adapter.policy_task, start=10, open=True, accepted=37,
+              failure=("motion_supervision_failed", "controller error"),
+              gripper_events=[dict(event="robotiq_ack_timeout", elapsed_ms=501, rPR=133, gPR=10)])
+    ctrl = NS(diagnostics=diag, gripper_sample=None, limits=limits, status="fault",
+              start=NS(ee_quaternion_base_xyzw=(0, 0, 0, 1)), command=NS(sequence=91),
+              submitted_target_ee_base_m=None)
+    motion = dict(session_id="test", timestamp_ns=987, command_sequence=91, status="failed")
+    messages = deque()
+    trace = ContactTrace(tmp_path, adapter)
+    trace.publish_report = messages.append
+    trace.failed_result = NS(**motion)
+    for i in range(2):
+        ctrl.raw = frame(i, angle=.1, dx=.4*i, O_T_EE_c=frame(0).O_T_EE,
+                         K_F_ext_hat_K=[0, 0, -30.12, 0, 0, 0],
+                         tau_ext_hat_filtered=[0]*6+[-21], current_errors=["cartesian_reflex"])
+        trace.capture(ctrl, i*20_000_000, i)
+    trace.finish(ctrl, 20_000_001, "moving", "motion_supervision_failed", True, False)
+    trace.close()
+    report = matching_report(messages, motion, timeout=0)
+    assert report in capsys.readouterr().out
+    assert "cartesian_reflex" in report and "EXCEEDED by 0.12 N" in report
+    assert "Force O Z           unavailable" in report
+    assert "robotiq_ack_timeout" in report and "501 ms" in report
+    for label in ("Joint J7", "EE speed", "EE tracking", "EE rotation"):
+        assert any(line.startswith(label) and "EXCEEDED" in line for line in report.splitlines())
+    assert "EE workspace  X" in report and "TCP workspace  unavailable" in report
+    assert "Stop confirmed  False" in report
+    saved = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
+    assert saved["threshold_report"] in report
+    print_summary(tmp_path, {"motion_result": motion}, report)
+    assert report in (tmp_path / "summary.txt").read_text()
+
+
+def test_no_stale_or_unmatched_report():
+    from collections import deque
+    from panda_deployment.experiment_log import matching_report
+
+    motion = dict(session_id="A", timestamp_ns=987, command_sequence=91, status="failed")
+    messages = deque(["invalid", "{}"] + [
+        json.dumps(dict(motion, report="old", **{k: v}))
+        for k, v in (("session_id", "B"), ("timestamp_ns", 986), ("command_sequence", 90))])
+    assert matching_report(messages, motion, timeout=0) is None
+    assert matching_report(deque([json.dumps(dict(motion, report="old"))]),
+                           dict(motion, status="stopped"), timeout=0) is None

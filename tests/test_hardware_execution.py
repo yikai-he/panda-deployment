@@ -201,6 +201,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         commands.append(m.data)
         command_times.append(clock.ns)
     ros.Subscriber(hc.ROBOTIQ_OUTPUT, NS, on_output, 1)
+    reports = []
+    ros.Subscriber(hc.THRESHOLD_TOPIC, str, lambda m: reports.append(json.loads(m.data)), 1)
     ros.Subscriber(hc.RESULT, str, lambda m: results.append(hc.decode(m.data)), 1)
     def receipt(m):
         r = json.loads(m.data)
@@ -368,6 +370,15 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                       trace_dir=tmp_path if hammer else None)
     if hammer:
         report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
+        if report["status"] == "fault" and results:
+            assert len(reports) == 1
+            for key in ("session_id", "timestamp_ns", "command_sequence"):
+                assert reports[0][key] == getattr(results[-1], key)
+            assert report["threshold_report"] in reports[0]["report"]
+            if case == "hammer_no_ack":
+                assert "robotiq_ack_timeout" in reports[0]["report"]
+        else:
+            assert not reports
         events = report["gripper_events"]
         sent = [e for e in events if e["event"] == "robotiq_sent"]
         acks = [e for e in events if e["event"] == "robotiq_ack"]

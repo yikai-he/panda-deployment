@@ -32,6 +32,7 @@ from panda_deployment.lab_tasks import CONTROL, FIXED_POLICIES, DYNAMIC_POLICIES
 from panda_deployment.cartesian_home import HOME
 from panda_deployment.reach_warnings import EventLog
 from panda_deployment.contact_trace import ContactTrace
+from panda_deployment.control_protocol import THRESHOLD_TOPIC
 from panda_deployment.task_progress import TaskProgress
 from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
@@ -635,6 +636,8 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
                     xyz_adapter.accept(xyz_candidate)
                 xyz_candidate = None
             publishers[-1].publish(encode(result))
+            if result.status == "failed" and controller.contact_trace is not None:
+                controller.contact_trace.failed_result = result
 
         controller = Controller(sdk, robot, limits, publish_result, mode=mode,
                                 stop_gripper=stop_gripper if execute_task else None)
@@ -642,7 +645,12 @@ def run_controller(ros, string_type, trigger_type, trigger_response, sdk, robot,
         if windowed and trace_dir is not None:
             try:
                 controller.contact_trace = ContactTrace(trace_dir, preview_adapter)
-                resources.append(controller.contact_trace.close)
+                try:
+                    reports = ros.Publisher(THRESHOLD_TOPIC, string_type, queue_size=2)
+                    resources.append(reports.unregister)
+                    controller.contact_trace.publish_report = reports.publish
+                finally:
+                    resources.append(controller.contact_trace.close)
             except Exception:
                 controller.log.exception("Contact trace unavailable")
 

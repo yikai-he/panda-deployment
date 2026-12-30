@@ -146,7 +146,26 @@ def log_execution(frames, send):
                     print(f"Cannot read {path}: {exc}", file=sys.stderr)
 
 
-def print_summary(output, result=None):
+def matching_report(messages, motion, timeout=1.0):
+    """Only wait after a failed motion, never on a live action path."""
+    if motion.get("status") != "failed":
+        return None
+    deadline = time.monotonic() + timeout
+    while True:
+        for _ in range(len(messages)):
+            try:
+                payload = json.loads(messages.popleft())
+                if (all(payload[key] == motion[key] for key in ("session_id", "command_sequence", "timestamp_ns"))
+                        and isinstance(payload["report"], str)):
+                    return payload["report"]
+            except (KeyError, TypeError, ValueError):
+                continue
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(.02)
+
+
+def print_summary(output, result=None, report=None):
     """Report evaluation and execution separately, even on a partial run."""
     result = result or {}
     motion = result.get("motion_result") or {}
@@ -206,6 +225,7 @@ def print_summary(output, result=None):
         lines.append(f"Controller detail  {motion['detail']}")
     if motion.get("status") == "failed":
         lines.append(f"Controller session  {motion.get('session_id', '-')}")
+        lines.append(report or "Threshold report unavailable. Check the matching Opti contact log.")
     for name in ("raw.mp4", "overlay.mp4"):
         path = output / name
         if path.is_file() and path.stat().st_size > 0:

@@ -1,5 +1,6 @@
 """One Lab-v3 session with manual or single-use local authorization."""
 from collections import deque
+from contextlib import suppress
 import fcntl
 from itertools import chain
 import json
@@ -17,8 +18,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import ros_state_reader as reader
-from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC
-from panda_deployment.experiment_log import log_execution, print_summary
+from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC
+from panda_deployment.experiment_log import log_execution, matching_report, print_summary
 from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, private_directory
 from panda_deployment.lab_tasks import (
     CONTROL, DYNAMIC_TASKS, HOME_TASKS, LAB_POLICY_IDS, WINDOW_TASKS, bundled_checkpoint, session_grip,
@@ -293,11 +294,14 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
     output = policy_output(task, trial)
     if review:
         output = ROOT / "outputs" / ("window_review_" + uuid.uuid4().hex)
-    owned = model = once = None
+    owned = model = once = reports = None
+    messages = deque(maxlen=4)
     result = {}
     try:
         if not review:
             once = ros.Publisher(ready_topic(task) + "_once", string, queue_size=1)
+        with suppress(Exception):
+            reports = ros.Subscriber(THRESHOLD_TOPIC, string, lambda msg: messages.append(msg.data), queue_size=4)
         # A running external Reader owns its own lifetime and IPC lock.
         if not (directory / STATE_FILE).exists() or reader.read_snapshot(directory)["reader_status"] in ("stopped", "exited"):
             owned = subprocess.Popen(["bash", "scripts/start_ros_reader.sh"])
@@ -467,8 +471,14 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
             stop_child(model)
         finally:
             stop_child(owned)
+            report = None
+            if reports is not None:
+                with suppress(Exception):
+                    report = matching_report(messages, result.get("motion_result") or {})
+                with suppress(Exception):
+                    reports.unregister()
             if model is not None:
-                print_summary(output, result)
+                print_summary(output, result, report)
 
 
 if __name__ == "__main__":

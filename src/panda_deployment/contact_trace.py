@@ -10,6 +10,8 @@ from threading import Event, Thread
 import numpy as np
 
 from .franky_readonly import _error_names
+from .franky_motion import commanded_pose
+from .threshold_report import threshold_report
 from .gripper import gripper_width
 from .hammer_shadow import DescentScreen, summarize
 from .lab_tasks import HAMMER_POLICY
@@ -55,6 +57,10 @@ def _row(sample, end, adapter):
             row["tcp_base_m"] = tcp
             if target is not None and tcp is not None:
                 row["tcp_z_error_mm"] = 1000 * (tcp[2] - target[2])
+    with suppress(Exception):
+        commanded, _ = commanded_pose(raw)
+        row["commanded_base_m"] = commanded
+        row["tracking_mm"] = 1000 * math.dist(row["ee_base_m"], commanded)
     return row
 
 
@@ -76,6 +82,7 @@ class ContactTrace:
 
     def __init__(self, directory, adapter):
         self.directory, self.adapter = directory, adapter
+        self.publish_report = self.failed_result = None
         self.history = deque(maxlen=512)
         self.target = self.tail = None
         self.screen = DescentScreen()
@@ -140,12 +147,24 @@ class ContactTrace:
         warning, self.warning = self.warning, None
         self.screen = DescentScreen()
         feedback = list(getattr(diag, "gripper_feedback", ()))
-        if not self.history and not feedback:
+        result, self.failed_result = self.failed_result, None
+        if not self.history and not feedback and controller.status != "fault":
             return
         meta = dict(session=diag.session, policy=diag.policy, start_ns=diag.start, end_ns=end,
                     stage=stage, status=controller.status, reason=reason,
                     stop_requested=requested, stop_confirmed=confirmed, summary_index=len(self.history),
                     force_threshold=controller.limits.force_threshold, torque_threshold=controller.limits.torque_threshold)
+        if controller.status == "fault":
+            limits = controller.limits
+            failure = getattr(diag, "failure", None)
+            meta.update(failure_detail=str(failure[1]) if failure else None,
+                        sdk_exception=getattr(diag, "sdk_exception", None),
+                        start_xyzw=getattr(getattr(controller, "start", None), "ee_quaternion_base_xyzw", None),
+                        motion_limits=dict(speed_m_s=limits.max_speed, tracking_mm=1000*limits.tracking_error_limit_m,
+                                           angle_deg=math.degrees(limits.stream_orientation_limit_rad),
+                                           ee=(limits.workspace_min, limits.workspace_max), tcp=limits.tcp_workspace))
+            if result is not None:
+                meta.update(result_timestamp_ns=result.timestamp_ns, command_sequence=result.command_sequence)
         self.tail = ([], Event()) if controller.status == "fault" else None
         try:
             if diag.policy == HAMMER_POLICY:
@@ -185,11 +204,32 @@ class ContactTrace:
                     key: [max((abs(r[key][i]) for r in rows if r[key] and r[key][i] is not None), default=None)
                           for i in range(size)] for key, size in VECTORS.items()
                 }
-                self.directory.mkdir(parents=True, exist_ok=True)
                 path = self.directory / f"contact_{meta['session']}_{meta['start_ns']}.json"
-                tmp = path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(dict(meta, samples=rows), allow_nan=False))
-                tmp.replace(path)
-                LOG.info("Saved contact trace %s", path)
+                if meta["status"] == "fault":
+                    try:
+                        meta["threshold_report"] = threshold_report(meta, rows)
+                    except Exception:
+                        LOG.exception("Threshold report unavailable")
+                try:
+                    self.directory.mkdir(parents=True, exist_ok=True)
+                    tmp = path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(dict(meta, samples=rows), allow_nan=False))
+                    tmp.replace(path)
+                    LOG.info("Saved contact trace %s", path)
+                    location = str(path)
+                except (OSError, ValueError, TypeError):
+                    LOG.exception("Contact trace processing failed")
+                    location = "not saved"
+                if "threshold_report" in meta:
+                    text = meta["threshold_report"] + f"\nOpti contact log  {location}"
+                    with suppress(OSError):
+                        print(text, flush=True)
+                    if self.publish_report and "result_timestamp_ns" in meta:
+                        try:
+                            self.publish_report(json.dumps(dict(session_id=meta["session"],
+                                timestamp_ns=meta["result_timestamp_ns"], command_sequence=meta["command_sequence"],
+                                report=text)))
+                        except Exception:
+                            LOG.exception("Cannot relay threshold report")
             except Exception:
-                LOG.exception("Could not save contact trace")
+                LOG.exception("Contact trace processing failed")

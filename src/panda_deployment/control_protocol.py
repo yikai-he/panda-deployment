@@ -10,6 +10,7 @@ from .lab_tasks import CONTROL, LAB_POLICY_IDS, DYNAMIC_POLICIES, STREAM_POLICIE
 SCHEMA_VERSION = 1
 RECOVERY_NS = 15_000_000_000
 ROBOT_BASE = "robot_base"
+THRESHOLD_TOPIC = "/panda_hardware/threshold_report"
 HARDWARE_STATE_TOPIC = "/panda_hardware/state"
 HARDWARE_RESULT_TOPIC = "/panda_hardware/result"
 ACTION_PREVIEW_TOPIC = "/panda_hardware/action_preview"

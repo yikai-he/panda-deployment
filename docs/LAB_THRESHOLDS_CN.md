@@ -103,3 +103,14 @@
 默认除 Button 外均连续 3 次达标才确认。确认后最多再接纳 10 步，总计不超过 200 步。`PANDA_FIXED_HORIZON=1` 关闭成功后提前结束，保留所有保护停止。零动作获接纳也计步。
 
 源码：[感知配置](../configs/lab_perception.yaml) · [相机模板](../configs/realsense_l515.yaml) · [感知管线](../src/panda_deployment/perception/lab_pipeline.py) · [锤体](../src/panda_deployment/perception/hammer_pose.py) · [钉盘](../src/panda_deployment/perception/nail_axis.py) · [初始采样](../src/panda_deployment/lab_initialization.py) · [窗口](../src/panda_deployment/window_fixture.py) · [任务参数](../configs/tasks/) · [评分](../src/panda_deployment/lab_episode.py) · [确认次数](../src/panda_deployment/lab_site.py)
+
+## 运行中断诊断
+
+六个实机任务共用英文 `THRESHOLD DIAGNOSTICS`。Opti 在执行回合进入 `fault` 后由后台线程打印摘要，并将 `threshold_report` 和原始采样保存到 `outputs/contact_<session>_<start_ns>.json`。控制器报告的原因、SDK 错误、停车确认和采样超限分别列出。`Stop confirmed  False` 表示本次记录未确认停车。
+
+- 绝对峰值覆盖最近最多 512 次读取和故障汇总后最多 10 次追加读取。力和关节力矩超限时显示窗口内首次观测的相对时间，零点为控制器汇总时间。`post-summary` 表示在追加读取中才观测到超限。
+- O 和 K 分别对应 `O_F_ext_hat_K` 和 `K_F_ext_hat_K` 的前三项，J1–J7 对应 `tau_ext_hat_filtered`。各分量独立对照配置值。任何一项超过配置值都不能单独证明 SDK 触发原因。
+- 末端速度按设备时间与相邻有效位置估算。跟踪误差对比 `O_T_EE` 和 `O_T_EE_c` 的平移，姿态偏差以本次运动起点为参考。工作空间报告采样中的实测末端、指令末端和可计算的实测 TCP。夹爪回显异常列出请求、回显和等待时间。缺失读数标为 `unavailable`。
+- 4090 在收到失败运动结果后，通过独立话题 `/panda_hardware/threshold_report` 匹配会话、指令序号和结果时间戳，最多额外等 1 秒。匹配的摘要显示在 Policy 终端，并写入该实验的 `summary.txt`。未匹配时查看 Opti 原始记录。无失败运动结果的启动拒绝或通信中断可能仅保留本地错误。
+
+诊断不向机器人发令，不参与停车判定。正常结束或手动停止且无故障时不附加超限表。

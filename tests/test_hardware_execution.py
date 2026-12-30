@@ -25,6 +25,22 @@ from scripts import panda_hardware_controller as hc
 CONFIG = Path(__file__).resolve().parents[1] / "configs/policy_reach_lab_v3.example.yaml"
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_sender_deadline_uses_active_heartbeat(monkeypatch, paused):
+    controller, sub = Mock(), Mock()
+    sub.get_num_connections.return_value = 1
+    controller.pause_started = 0 if paused else None
+    controller.pause_heartbeat = 100 if paused else 0
+    progress = NS(last_message_ns=0 if paused else 100)
+    deadline = 100 + hc.XYZ_HEARTBEAT_TIMEOUT_NS
+    monkeypatch.setattr(hc, "time", NS(monotonic_ns=Mock(side_effect=[deadline - 1, deadline])))
+    hc._check_sender(controller, sub, progress)
+    controller.stop.assert_not_called()
+    hc._check_sender(controller, sub, progress)
+    controller.diagnostics.fail.assert_called_once_with("xyz_action_sender_disconnected", "accepted action timeout")
+    controller.stop.assert_called_once_with("xyz_action_sender_disconnected")
+
+
 @pytest.mark.parametrize("case,reason", [
     ("peak", "task_step_limit"), ("above_peak", "task_step_limit"),
     ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "lab_reach_not_stationary"),

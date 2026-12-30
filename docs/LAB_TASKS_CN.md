@@ -6,6 +6,14 @@
 
 全部 Lab 任务的策略流运行及末步制动期间，实测末端相对本轮起始实测姿态的三维总偏差上限为 3°。目标姿态仍固定。非策略流的运动包络仍限 1°。Home 到位与停稳检查保持不变。
 
+## 任务代码位置
+
+[任务注册表](../src/panda_deployment/tasks/__init__.py) 将七个任务名分别绑定到规则模块和 ROS 策略 ID。两种 Push 共用 `push.py`，开窗和关窗共用 `window.py`。Reach、Button、Hammer 分别使用同名模块。
+
+- [任务规则](../src/panda_deployment/tasks/) 中的 `training_goal` 从训练元数据提取目标，`SCORED_XYZ` 选择观测中参与评分的位置，`reached` 判断当前帧是否达标。Hammer 缺少钉轴时返回 `None`，本帧不计分。
+- [公共契约](../src/panda_deployment/lab_tasks.py) 管理控制参数、硬件任务范围和配置加载，并调用任务专属几何校验。注册任务不会自动开放实机入口。
+- [回合管理](../src/panda_deployment/lab_episode.py) 冻结目标、累计连续成功次数并生成回合结果。任务规则在两台主机上都会导入，模块顶层保持标准库依赖。
+
 ## 每个任务 20 轮正式实验
 
 每个任务的正式组计划执行 20 轮。预演和调试单独分组。4090 上使用相同的组名，例如在原有 policy 命令后加 `--trial expert_01`。各任务分别保存到 `outputs/trials/<任务>/expert_01/`。

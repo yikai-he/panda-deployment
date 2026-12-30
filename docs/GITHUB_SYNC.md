@@ -19,7 +19,7 @@ git remote -v
 
 ## Lab 名称迁移
 
-- [任务注册表](../src/panda_deployment/lab_tasks.py) 中七个 ROS 策略标识的 `-lab-v3` 段改为 `-lab`。其余后缀标识具体权重和姿态，仍需匹配。旧 ID 没有兼容别名。复查历史原始日志时请使用记录该回合时的代码，避免改写日志。
+- [任务注册表](../src/panda_deployment/tasks/__init__.py) 中七个 ROS 策略标识的 `-lab-v3` 段改为 `-lab`。其余后缀标识具体权重和姿态，仍需匹配。旧 ID 没有兼容别名。复查历史原始日志时请使用记录该回合时的代码，避免改写日志。
 - 日常命令 `./scripts/lab TASK ...` 保持不变。任务手册移至 [LAB_TASKS_CN.md](LAB_TASKS_CN.md)。使用独立 Reach 模板的脚本请更新为 [policy_reach_lab.example.yaml](../configs/policy_reach_lab.example.yaml)。目录式离线模型路径改为 `artifacts/panda-reach-lab` 和 `artifacts/panda-push-cube-lab`，旧版导出需使用新版工具重新生成。随仓六个 Expert 路径不变。
 - 保留权重原始 schema、物理契约、训练包导入路径和 CAD 文件摘要。无需改写模型或修改现场实测标定。
 

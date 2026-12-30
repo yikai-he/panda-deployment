@@ -147,3 +147,19 @@ def test_success_only_after_action_200(task):
     assert stats["first_success_step"] == 200 and stats["success_steps"] == 1
     assert not stats["success_confirmed"] and stats["evaluation_complete"]
     assert "preview" not in final
+
+
+@pytest.mark.parametrize("task,component", [
+    ("reach", 0), ("push_cube", 4), ("push_cuboid", 4), ("button", 6),
+    ("window_open", 4), ("window_close", 4), ("hammer", 11),
+])
+def test_task_scores_only_its_observed_position(task, component):
+    manager = Episode(task, {"goal_world_m": [0., 0., 0.]}, np.eye(4),
+                      SimpleNamespace(zero=np.eye(4)) if task == "hammer" else None)
+    obs = np.zeros(39, dtype=np.float32)
+    obs[[0, 4, 6, 11]] = 1.
+    assert manager.evaluate(obs)["geometry_reached"] is False
+    if component == 4:
+        obs[6] = 0.
+    obs[component] = 0.
+    assert manager.evaluate(obs)["geometry_reached"] is True

@@ -14,9 +14,7 @@ from .perception.interfaces import TrackingStatus
 from .lab_tasks import CONTROL, DYNAMIC_TASKS, WINDOW_TASKS, GoalStreak, HorizonMetrics, resolve_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
 from .policy import LAB_WORLD_FROM_BASE, checked_observation
-
-
-PUSH_HEIGHT_M = .005
+from .tasks import REGISTRY
 
 
 class Episode:
@@ -149,25 +147,13 @@ class Episode:
         checked_observation(obs)
         self.initialize(obs)
         fault = self.fault(evidence)
-        t = self.task
-        p = obs[:3] if t == "reach" else obs[11:14] if t == "hammer" else obs[4:7]
+        rules, _ = REGISTRY[self.task]
+        p = obs[rules.SCORED_XYZ]
         diff = p - self.goal
         distance = float(np.linalg.norm(diff))
         # Float32 observations can round a point exactly on a boundary.
         eps = 1e-7
-        if t == "reach":
-            inside = distance <= self.radius + eps
-        elif t.startswith("push_"):
-            inside = distance <= self.radius + eps and abs(diff[2]) < PUSH_HEIGHT_M
-        elif t == "button":
-            inside = diff[2] <= eps
-        elif t == "window_open" and self.axis is not None:
-            opening = self.spec["endpoint_m"] + float(diff @ self.axis)
-            inside = opening + eps >= self.spec["success_opening_m"]
-        elif t.startswith("window_"):
-            inside = distance <= self.radius + eps
-        else:
-            inside = None if self.axis is None else diff @ self.axis >= -eps
+        inside = rules.reached(self, diff, distance, eps)
         confirmed = self.streak.update(not fault and inside)
         if fault:
             self.terminal = fault

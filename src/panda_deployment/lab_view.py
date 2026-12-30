@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from .lab_episode import PUSH_HEIGHT_M
+from .tasks.push import PUSH_HEIGHT_M
 from .lab_initialization import SAMPLES
 from .lab_tasks import CONTROL, ROOT
 from .perception.transforms import invert, transform_point

@@ -4,7 +4,7 @@
 
 ## 哪些任务共用一个控制器
 
-[任务注册表](../../src/panda_deployment/lab_tasks.py) 中的 `TASKS` 包含七项，`HOME_TASKS` 包含六项。六个实机入口都使用 `action-task` 和 8 Hz 策略频率。
+[公共任务契约](../../src/panda_deployment/lab_tasks.py) 中的 `TASKS` 包含七项，`HOME_TASKS` 包含六项。六个实机入口都使用 `action-task` 和 8 Hz 策略频率。
 
 | 任务 | Lab 实机入口 | 夹爪 | 启动任务选择 |
 |---|---|---|---|

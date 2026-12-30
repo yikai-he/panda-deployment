@@ -1,17 +1,11 @@
 """Lab deployment contracts. No ROS, SDK or training imports."""
 from pathlib import Path
 
+from .tasks import REGISTRY, button, hammer, reach, window
+
 # These IDs are the wire contract between the sender and controller.
 # Change them explicitly when incompatible revisions must reject each other.
-LAB_POLICY_IDS = {
-    "reach": "panda-reach-lab",
-    "push_cube": "panda-push-cube-lab",
-    "push_cuboid": "panda-push-cuboid-lab-sim",
-    "button": "panda-button-lab-r8-closed-x",
-    "window_open": "panda-window-open-lab-sim-push-v3-jaw90",
-    "window_close": "panda-window-close-lab-sim-push-v3-jaw90",
-    "hammer": "panda-hammer-lab-real-v2-fix2-open-x",
-}
+LAB_POLICY_IDS = {task: policy for task, (_, policy) in REGISTRY.items()}
 TASKS = tuple(LAB_POLICY_IDS)
 WINDOW_TASKS = ("window_open", "window_close")
 HOME_TASKS = ("reach", "push_cuboid", "button", *WINDOW_TASKS, "hammer")
@@ -50,7 +44,7 @@ DYNAMIC_TOOL = dict(
 )
 LAB_EE_SPEED_WARNING_M_S = .040
 LAB_EE_SPEED_LIMIT_M_S = .080
-LAB_REACH_RADIUS_M = .05
+LAB_REACH_RADIUS_M = reach.RADIUS_M
 # Nominal closed pad midpoint at MA Home. Verify on site before use.
 CLOSED_Z = .07486837
 CLOSED_OFFSET = (0, 0, CLOSED_Z - .149)
@@ -59,17 +53,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Lab fixture: at identity EE the physical finger line is parallel to Base X.
 # The simulated mount already contributes 45 degrees at identity.
-WINDOW_START_XYZW = (0., 0., 2**-.5, 2**-.5)
-WINDOW_SIM_XYZW = (0., 0., .3826834323650898, .9238795325112867)
+WINDOW_START_XYZW = window.START_XYZW
+WINDOW_SIM_XYZW = window.SIM_XYZW
 
 
 def xy_placement(task, position):
     # Lab initial cube, hammer grasp point and window handle ranges in Base mm.
     xmin, xmax, ymin, ymax = {
-        "reach": (485, 615, -88, 12),
-        "hammer": (435, 595, -148, 72),
-        "window_open": (505, 545, 81, 101),
-        "window_close": (498, 552, -181, -153),
+        "reach": reach.XY_MM,
+        "hammer": hammer.XY_MM,
+        **window.XY_MM,
     }[task]
     x, y = (float(v) * 1000 for v in position[:2])
     inside = bool(xmin - 1e-8 <= x <= xmax + 1e-8 and ymin - 1e-8 <= y <= ymax + 1e-8)
@@ -219,23 +212,8 @@ def load_task(task, root=ROOT, *, checkpoint=None):
 
 def training_goal(task, layout):
     """Report simulation geometry in metres, never as hardware movement commands."""
-    if task.startswith("window_"):
-        stroke = layout["estimated"]["window_stroke"]
-        spec = layout["layouts"][task]
-        if task == "window_close":
-            return dict(stroke_m=stroke, endpoint_m=0, initial_open_m=spec["initial_open_m"],
-                        success_opening_m=spec["success_opening_m"])
-        return dict(stroke_m=stroke, endpoint_m=spec["target_travel_m"],
-                    success_opening_m=spec["success_opening_m"])
-    if task == "hammer":
-        return dict(nail_target_m=layout["unconfirmed"]["nail"]["target"])
-    spec = layout["layouts"][task]
-    if task == "button":
-        return dict(activation_depth_m=spec["activation_depth"])
-    if task == "reach":
-        return dict(radius_m=spec["radius"])
-    x, y = spec["direction"]
-    return dict(delta_base_m=[x * spec["distance"], y * spec["distance"], 0], radius_m=spec["radius"])
+    rules, _ = REGISTRY[task]
+    return rules.training_goal(task, layout)
 
 
 def validate_contract(task, contract):
@@ -288,44 +266,16 @@ def validate_contract(task, contract):
             or not isinstance(layout.get("gripper_mode"), dict) or layout["gripper_mode"].get(task) != grip):
         raise ValueError(f"Invalid Lab {task} Home or gripper")
     layouts = layout.get("layouts")
-    key = task
-    if not isinstance(layouts, dict) or not isinstance(layouts.get(key), dict):
+    if not isinstance(layouts, dict) or not isinstance(layouts.get(task), dict):
         raise ValueError(f"Missing layout for {task}")
     if task == "hammer":
-        spec = layouts[key]
-        tool = layout.get("unconfirmed", {}).get("hammer", {})
-        if (spec.get("placement_version") != "real-v2"
-                or spec.get("nail_xy") != [.3575, .115] or spec.get("nail_half_range_m") != [.0225, .020]
-                or tool.get("head_y") != .075 or tool.get("grasp_shift") != 0 or tool.get("grip_y") != 0):
-            raise ValueError("Expected Hammer Real V2 with a centered grip and 75 mm head offset")
-    if task in WINDOW_TASKS:
-        spec = layouts[key]
-        if (home.get("jaw_axis_base") != [0, 1, 0] or spec.get("opening_sign") != 1
-                or spec.get("yaw_half_range_deg") != 5 or spec.get("handle_center_z") != .180
-                or spec.get("red_offset_z") != .040 or layout.get("estimated", {}).get("window_stroke") != .205):
-            raise ValueError("Expected Window Push V3 Jaw90 geometry")
-        if task == "window_open":
-            if (contract.get("reward") != "window-open-push-v3" or spec.get("yaw") != 0
-                    or spec.get("xy") != [.565, .162] or spec.get("target_travel_m") != .130
-                    or spec.get("success_opening_m") != .100):
-                raise ValueError("Expected Window Open Push V3 and 130 mm outward travel")
-        elif (contract.get("reward") != "window-close-push-v3" or spec.get("yaw") != 3.141592653589793
-              or spec.get("xy") != [.565, -.238] or spec.get("initial_open_m") != .080
-              or spec.get("success_opening_m") != .025):
-            raise ValueError("Expected Window Close Push V3 Jaw90 and 80 mm initial opening")
-    if task == "button":
-        spec, measured = layouts[key], layout.get("measured")
-        if (home.get("jaw_axis_base") != [1, 0, 0]
-                or spec.get("geometry_version") != "button-real-geometry-v2"
-                or spec.get("placement_version") != "button-front-v3"
-                or spec.get("xy") != [.61, -.038] or spec.get("spread") != [.02, .12]
-                or spec.get("yaw_half_range_deg") != 8 or spec.get("activation_depth") != .015
-                or not isinstance(measured, dict) or measured.get("button_base") != [.16] * 3
-                or measured.get("button_gap") != .05 or measured.get("button") != [.065, .065, .02]
-                or measured.get("button_stroke") != .04):
-            raise ValueError("Expected Button fixed closed +X, real-v2 geometry and front-v3 placement")
-    if task == "reach" and layouts[key].get("radius") != LAB_REACH_RADIUS_M:
-        raise ValueError("Invalid Reach success radius")
+        hammer.validate_layout(task, layout)
+    elif task in WINDOW_TASKS:
+        window.validate_layout(task, layout, contract)
+    elif task == "button":
+        button.validate_layout(task, layout)
+    elif task == "reach":
+        reach.validate_layout(task, layout)
     return layout["control"]
 
 

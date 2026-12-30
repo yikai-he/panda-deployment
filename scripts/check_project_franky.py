@@ -7,8 +7,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from panda_deployment.project_franky import prepare
-from panda_deployment.franky_sdk import check_sdk
+from panda_deployment.franky_sdk import check_sdk, prepare
 
 
 def main():

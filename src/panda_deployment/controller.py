@@ -22,7 +22,7 @@ from .franky_motion import (
     commanded_pose, ee_distances, planner_at_rest, stationary_issue,
     stop_motion, validate_cartesian_target,
 )
-from .final_brake import make_brake
+from .franky_sdk import make_brake
 from .franky_readonly import FrankyReadOnlyBackend
 from .gripper import ROBOTIQ_MAX_WIDTH_M, gripper_feedback, gripper_width, lab_open, lab_closed
 from .lab_tasks import DYNAMIC_POLICIES, HARDWARE_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES, SITE_LIMIT_TASKS, TASK_BY_POLICY, start_xyzw

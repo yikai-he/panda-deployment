@@ -693,8 +693,8 @@ def open_robot(limits, address, *, reviewed_task=None, home_only=False):
         raise RuntimeError("Reviewed project SDK mismatch")
     import franky
     if not home_only:
-        from .final_brake import install
-        install(franky, limits)
+        from .franky_sdk import install_brake
+        install_brake(franky, limits)
     return franky, franky.Robot(
         address, default_torque_threshold=limits.torque_threshold,
         default_force_threshold=limits.force_threshold,

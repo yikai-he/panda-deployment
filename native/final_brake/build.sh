@@ -17,7 +17,7 @@ clang++ "${flags[@]}" test.cpp -Wl,--no-as-needed "$R/lib/x86_64-linux-gnu/libpt
   "$B/libs:$R/lib/x86_64-linux-gnu:$R/usr/lib/x86_64-linux-gnu" "$stage/test"
 clang++ "${flags[@]}" -shared binding.cpp "${libs[@]}" -o "$stage/_final_brake.so"
 sha256sum "$stage/_final_brake.so"
-expected=$(sed -n 's/^SHA256 = "\([0-9a-f]*\)"$/\1/p' ../../src/panda_deployment/final_brake.py)
+expected=$(sed -n 's/^BRAKE_SHA256 = "\([0-9a-f]*\)"$/\1/p' ../../src/panda_deployment/franky_sdk.py)
 echo "$expected  $stage/_final_brake.so" | sha256sum --check
 mv "$stage/_final_brake.so" ../../.runtime/_final_brake.so
 unlink "$stage/test"

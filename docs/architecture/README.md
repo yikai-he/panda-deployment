@@ -34,6 +34,9 @@ flowchart TD
 | lab_episode.py | Initialize the goal, build observations and score the fixed horizon |
 | lab_policy.py | Validate the actor contract, select a BC head or SAC actor and mask actions |
 | action_adapter.py | Apply measured TCP geometry and convert actions to targets |
+| franky_sdk.py | Stage and verify the private Franky runtime, inspect the ABI and load the brake extension on request |
+| franky_readonly.py | Decode read-only measurements and estimate velocity |
+| franky_motion.py | Validate limits and supervise Cartesian motion primitives |
 | controller.py | Admit, supervise and stop motion |
 | gripper.py | Check Robotiq feedback, ownership and gripper commands |
 | policy_artifacts.py | Check NPZ manifests and load directory-based Reach models |
@@ -55,3 +58,9 @@ The Lab launcher and the offline CLI commands keep their existing paths. For Pyt
 | `panda_deployment.episode_reset` | `maintenance.episode_reset` |
 
 Only the NPZ loader ships in the Python package among these four modules. Run the other tools from a checkout. For direct imports, include the repository root and its `src` directory on the Python path. The read-only `state_review` module stays in the package because Lab startup uses it to capture and validate the robot state.
+
+## P6 Franky imports
+
+Use `panda_deployment.franky_sdk` for the previous `project_franky` functions. The old `final_brake.install` and `final_brake.make_brake` functions are now `franky_sdk.install_brake` and `franky_sdk.make_brake`. The loader checks the pinned SDK before loading the native brake extension. Importing the module alone loads neither native component.
+
+The standalone state reader packages a JSON manifest of runtime library hashes. It can replay recorded samples without the Python package. The SDK and state inspection commands keep their previous paths.

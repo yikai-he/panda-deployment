@@ -136,8 +136,8 @@ def main(argv=None):
         home_motion(franky, limits)
         franky.CartesianPoseStopMotion()
         if not args.wrist_zero:
-            from panda_deployment.final_brake import install
-            install(franky, limits)
+            from panda_deployment.franky_sdk import install_brake
+            install_brake(franky, limits)
             preview["final_brake_checked"] = True
             preview["stream_orientation_limit_deg"] = round(math.degrees(limits.stream_orientation_limit_rad), 6)
         from panda_deployment.task_wrist import WristTransfer

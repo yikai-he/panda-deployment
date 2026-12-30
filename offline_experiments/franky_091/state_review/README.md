@@ -4,7 +4,7 @@
 
 在已配置项目私有运行库的 Opti 仓库根目录，使用 Python 3.8 和 -I -B 运行 `scripts/panda-state-review.pyz`。--read 后接现场 FCI 的 IPv4 地址，--replay 后接已经保存的原始 JSONL。两者互斥。真实采集只在 outputs 写入新的原始记录。静态采样结果不能证明运动和制动安全。
 
-read.cpp 是采集程序，synthetic.cpp 仅输出模拟帧。使用 Franky 离线复核的 Ubuntu 20.04 用户空间、旧 libstdc++ ABI 和隔离 libfranka 构建。build.py 在打包前检查已审核的二进制指纹和 Robot 符号。模拟数据最后一帧注入 Reflex、Z 碰撞标志及损坏的指令矩阵。测试包括完整 10 帧回放和拒绝截断数据。
+read.cpp 是采集程序，synthetic.cpp 仅输出模拟帧。使用 Franky 离线复核的 Ubuntu 20.04 用户空间、旧 libstdc++ ABI 和隔离 libfranka 构建。build.py 在打包前检查已审核的二进制指纹和 Robot 符号。归档中的 runtime.json 仅记录私有运行库目录名和所需动态库的 SHA-256。构建脚本从 franky_sdk.py 提取清单。模拟数据最后一帧注入 Reflex、Z 碰撞标志及损坏的指令矩阵。测试包括完整 10 帧回放和拒绝截断数据。
 
 采集回调只将 10 个完整的 RobotState 逐帧复制到预分配的缓冲区。结束读取并释放连接后再格式化输出。保留原始时间戳，不补帧、不重试。这样减少了回调内的工作量，但不能保证不发生设备时间缺口。仅凭缺口无法判断网络是否丢包。
 

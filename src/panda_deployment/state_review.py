@@ -12,9 +12,13 @@ import time
 import zipfile
 
 if __package__:
-    from panda_deployment.project_franky import FILES, RUNTIME
+    from .franky_sdk import FILES, RUNTIME
 else:
-    from project_franky import FILES, RUNTIME
+    # The standalone reader carries only the pinned library manifest.
+    with zipfile.ZipFile(sys.argv[0]) as bundle:
+        manifest = json.loads(bundle.read("runtime.json"))
+    FILES = manifest["files"]
+    RUNTIME = Path(manifest["runtime"])
 
 HASH = "9b986c5835c95944293eab557d2547affe3a1fccb4e458474af09e7f308fa397"
 

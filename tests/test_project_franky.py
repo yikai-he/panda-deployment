@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from panda_deployment import project_franky as sdk
+from panda_deployment import franky_sdk as sdk
 
 
 @pytest.fixture
@@ -62,19 +62,15 @@ def test_preloaded_franky_rejected(monkeypatch):
 
 
 def test_final_brake_rejects_missing_or_replaced_extension(tmp_path, monkeypatch):
-    from panda_deployment import final_brake
-
     path = tmp_path / "_final_brake.so"
-    monkeypatch.setattr(final_brake, "EXTENSION", path)
+    monkeypatch.setattr(sdk, "BRAKE_EXTENSION", path)
     for payload in (None, b"wrong version"):
         if payload is not None:
             path.write_bytes(payload)
         with pytest.raises(RuntimeError, match="mismatched"):
-            final_brake.install(None, None)
+            sdk.install_brake(None, None)
 
 
 def test_opti_brake_package_matches_controller():
-    from panda_deployment.final_brake import SHA256
-
     with zipfile.ZipFile(sdk.ROOT / "native/final_brake/opti.zip") as package:
-        assert hashlib.sha256(package.read("_final_brake.so")).hexdigest() == SHA256
+        assert hashlib.sha256(package.read("_final_brake.so")).hexdigest() == sdk.BRAKE_SHA256

@@ -137,6 +137,7 @@ def test_packaged_reader_matches_pinned_binary_and_source():
     import hashlib
     import zipfile
     from panda_deployment.state_review import HASH
+    from panda_deployment.franky_sdk import FILES, RUNTIME
 
     source = ROOT / "offline_experiments/franky_091/state_review"
     package = ROOT / "src/panda_deployment"
@@ -145,7 +146,9 @@ def test_packaged_reader_matches_pinned_binary_and_source():
         for name in ("read.cpp", "buffer.hpp"):
             assert archive.read(name) == (source / name).read_bytes()
         assert archive.read("__main__.py") == (package / "state_review.py").read_bytes()
-        assert archive.read("project_franky.py") == (package / "project_franky.py").read_bytes()
+        assert set(archive.namelist()) == {"state_read", "read.cpp", "buffer.hpp", "__main__.py", "runtime.json"}
+        libs = {key: value for key, value in FILES.items() if key.startswith("libs/")}
+        assert json.loads(archive.read("runtime.json")) == dict(runtime=RUNTIME.name, files=libs)
 
 
 def test_capture_uses_repository_reader(monkeypatch, tmp_path, capsys):
@@ -219,3 +222,20 @@ def test_ten_sample_gap_and_last_pose():
     rows[5]["dq"][3] = -.10001
     with pytest.raises(ValueError, match="sample 5: joint motion"):
         inspect()
+
+
+@pytest.mark.parametrize("count", [9, 10, 101])
+def test_isolated_reader_archive_replay(tmp_path, count):
+    recording = tmp_path / "synthetic.jsonl"
+    recording.write_bytes(data(count=count))
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", ROOT / "scripts/panda-state-review.pyz", "--replay", recording],
+        cwd=tmp_path, capture_output=True, text=True, timeout=10,
+    )
+    if count == 9:
+        assert result.returncode != 0 and "expected 10 or 101 samples" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        summary = json.loads(result.stdout)
+        assert summary["samples"] == count
+        assert summary["execution_disabled"] and not summary["motion_authorized"]

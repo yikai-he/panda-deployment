@@ -24,7 +24,7 @@
 
 ## 3. Franky 0.9.1 连续性
 
-[版本门禁](../../src/panda_deployment/franky_sdk.py#L20-L49)及[连接入口](../../src/panda_deployment/franky_motion.py#L488-L499)要求 Python 3.8、franky-panda 0.9.1、libfranka 0.9.2。此前 OptiPlex 的 ldd 确认了 0.9.2，曾通过该门禁进入实机预览。本次核对 v0.9.1 源码，未重新读取现场安装包或验证二进制与上游逐字一致。
+[版本门禁](../../src/panda_deployment/franky_sdk.py#L129)及[连接入口](../../src/panda_deployment/franky_motion.py#L686)要求 Python 3.8、franky-panda 0.9.1、libfranka 0.9.2。此前 OptiPlex 的 ldd 确认了 0.9.2，曾通过该门禁进入实机预览。本次核对 v0.9.1 源码，未重新读取现场安装包或验证二进制与上游逐字一致。
 
 |时间点|位置|速度和加速度|
 |---|---|---|

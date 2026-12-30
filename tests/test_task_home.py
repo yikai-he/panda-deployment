@@ -354,7 +354,7 @@ def test_reviewed_connection_requires_pinned_sdk_and_matching_limits(monkeypatch
     import sys
     sdk = Mock()
     install = Mock()
-    monkeypatch.setattr("panda_deployment.final_brake.install", install)
+    monkeypatch.setattr("panda_deployment.franky_sdk.install_brake", install)
     monkeypatch.setitem(sys.modules, "franky", sdk)
     check = Mock(return_value={"matches_target_python_abi_and_versions": False})
     monkeypatch.setattr(motion, "check_sdk", check)

@@ -11,7 +11,7 @@ from panda_deployment.lab_async import DecisionClock, StateHistory
 from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_initialization import Initialization
 from panda_deployment.lab_tasks import task_path
-from panda_deployment.perception.nail_axis import NailTracker
+from panda_deployment.tasks.hammer.nail import NailTracker
 
 XFORM = np.array([[.055615277,.406497801,-.911957518,1.098295542],
                   [.998324381,-.008019807,.057307552,-.062387695],
@@ -143,7 +143,7 @@ def test_policy_build_shares_auto_axis_without_local_file(tmp_path, decisions, m
 ])
 def test_nail_fit_report(decisions, tmp_path, deg, narrow, expected):
     import cv2
-    from panda_deployment.perception.nail_diagnostics import NailDiagnostics, summarize
+    from panda_deployment.tasks.hammer.diagnostics import NailDiagnostics, summarize
 
     f, mask = synthetic(tilt=np.tan(np.deg2rad(deg)))
     if narrow:
@@ -171,7 +171,7 @@ def test_nail_fit_report(decisions, tmp_path, deg, narrow, expected):
 
 
 def test_no_stale_fit_after_detection_loss_or_freeze(decisions, tmp_path):
-    from panda_deployment.perception.nail_diagnostics import NailDiagnostics
+    from panda_deployment.tasks.hammer.diagnostics import NailDiagnostics
 
     f, mask = synthetic()
     detection = SimpleNamespace(confidence=.95, mask=mask)

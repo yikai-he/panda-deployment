@@ -15,6 +15,13 @@ from panda_deployment.lab_tasks import CLOSED_OFFSET
 for task in ("reach", "button"):
     assert Limits.lab_task(task).tcp_offset_ee_m == CLOSED_OFFSET""",
      ("numpy", "panda_deployment.policy")),
+    ("""sys.path.insert(0, "src")
+from panda_deployment.tasks import REGISTRY, registration_resolver
+from panda_deployment.tasks.window import placement, first_prediction
+assert REGISTRY["hammer"][0].SCORED_XYZ == slice(11, 14)
+assert registration_resolver("cube.obj") is None""",
+     ("numpy", "panda_deployment.tasks.hammer.pose", "panda_deployment.tasks.hammer.nail",
+      "panda_deployment.tasks.hammer.diagnostics")),
     ("""from scripts import lab_setup, panda_hardware_controller, panda_gripper_init
 from scripts import controller_state_test, panda_cartesian_home, lab_session
 assert set(lab_setup.inspect(role="controller").values()) == {"OK"}""",

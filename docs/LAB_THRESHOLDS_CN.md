@@ -102,7 +102,7 @@
 
 默认除 Button 外均连续 3 次达标才确认。确认后最多再接纳 10 步，总计不超过 200 步。`PANDA_FIXED_HORIZON=1` 关闭成功后提前结束，保留所有保护停止。零动作获接纳也计步。
 
-源码：[感知配置](../configs/lab_perception.yaml) · [相机模板](../configs/realsense_l515.yaml) · [感知管线](../src/panda_deployment/perception/lab_pipeline.py) · [锤体](../src/panda_deployment/perception/hammer_pose.py) · [钉盘](../src/panda_deployment/perception/nail_axis.py) · [初始采样](../src/panda_deployment/lab_initialization.py) · [窗口](../src/panda_deployment/window_fixture.py) · [任务参数](../configs/tasks/) · [评分](../src/panda_deployment/lab_episode.py) · [确认次数](../src/panda_deployment/lab_site.py)
+源码：[感知配置](../configs/lab_perception.yaml) · [相机模板](../configs/realsense_l515.yaml) · [感知管线](../src/panda_deployment/perception/lab_pipeline.py) · [锤体](../src/panda_deployment/tasks/hammer/pose.py) · [钉盘](../src/panda_deployment/tasks/hammer/nail.py) · [初始采样](../src/panda_deployment/lab_initialization.py) · [窗口](../src/panda_deployment/tasks/window.py) · [任务参数](../configs/tasks/) · [评分](../src/panda_deployment/lab_episode.py) · [确认次数](../src/panda_deployment/lab_site.py)
 
 ## 运行中断诊断
 

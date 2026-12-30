@@ -143,7 +143,7 @@ def test_configured_weights_must_match_files_seen_by_pinned_backend(tmp_path):
 
 def test_hammer_registration_persists_visual_direction_in_tracking(adapter):
     from dataclasses import replace
-    from panda_deployment.perception import hammer_pose as hp
+    from panda_deployment.tasks.hammer import pose as hp
 
     adapter.config = replace(adapter.config, mesh=hp.ROOT / "configs/lab_cad/hammer_body.obj")
     camera = RGBDFrame(np.zeros((480, 640, 3), np.uint8), np.ones((480, 640), np.float32),

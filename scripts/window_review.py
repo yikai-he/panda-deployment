@@ -9,7 +9,7 @@ from scripts.lab_perception import run_perception
 from panda_deployment.experiment_log import write_json
 from panda_deployment.lab_policy import LabPolicy
 from panda_deployment.lab_tasks import bundled_checkpoint, WINDOW_TASKS, ROOT, task_path
-from panda_deployment.window_fixture import first_prediction
+from panda_deployment.tasks.window import first_prediction
 
 
 def review(output, task="window_close"):

@@ -187,7 +187,7 @@ def test_training_deviation_warns_and_allows_auto(tmp_path, task, x, y, travel):
     from scripts.lab_session import auto_eligible
     from panda_deployment.lab_initialization import button_placement, push_placement
     from panda_deployment.lab_tasks import WINDOW_TASKS, xy_placement
-    from panda_deployment.window_fixture import placement
+    from panda_deployment.tasks.window import placement
 
     start = [x, y, .180]
     goal = [x + travel, y, .180]

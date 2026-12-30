@@ -3,8 +3,8 @@ from functools import lru_cache
 
 import numpy as np
 
-from ..lab_tasks import ROOT
-from .visualization import project_object_points
+from ...lab_tasks import ROOT
+from ...perception.visualization import project_object_points
 
 # Visual consistency checks, independent of robot motion limits.
 MIN_OVERLAP = .45

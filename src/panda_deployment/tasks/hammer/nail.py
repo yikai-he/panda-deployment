@@ -4,8 +4,8 @@ import logging
 import numpy as np
 import yaml
 
-from .interfaces import ObjectPoseEstimate, TrackingStatus
-from .transforms import validate_transform
+from ...perception.interfaces import ObjectPoseEstimate, TrackingStatus
+from ...perception.transforms import validate_transform
 
 
 ANGLE_LIMIT_DEG = 5.0
@@ -102,7 +102,7 @@ class AutoNailAxis:
     """One unloaded disk per live setup. Installation fixes the outward normal to Base +X."""
 
     def __init__(self, builder):
-        from .transforms import invert
+        from ...perception.transforms import invert
         self.camera = builder.camera
         self.base_camera = invert(builder.world_base) @ builder.world_camera
         self.camera_base = invert(self.base_camera)

@@ -184,7 +184,7 @@ class Decisions:
             window_handle_offset_z_m=data.get("window_handle_offset_z_m", 0.),
             stabilize_yaw=data.get("stabilize_yaw", False))
         if task == "hammer" and task_stream and episode == task_path(task) and nail is None:
-            from .perception.nail_axis import AutoNailAxis
+            from .tasks.hammer.nail import AutoNailAxis
             nail = AutoNailAxis(self.builder)
         if nail is not None and nail.camera != self.builder.camera:
             raise ValueError("Nail and episode camera mismatch")

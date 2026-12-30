@@ -12,7 +12,7 @@ from panda_deployment.lab_episode import Decisions
 from panda_deployment.lab_initialization import Initialization
 from panda_deployment.lab_policy import LabPolicy
 from panda_deployment.lab_tasks import ROOT, task_path
-from panda_deployment.window_fixture import first_prediction, placement
+from panda_deployment.tasks.window import first_prediction, placement
 
 TASK = "window_close"
 KEY = "window_handle_marker"

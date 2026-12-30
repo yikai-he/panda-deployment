@@ -38,7 +38,7 @@ def test_contract_and_cad(task):
 
 
 def test_measured_hammer_grip_is_the_expert_origin():
-    from panda_deployment.perception.hammer_pose import parts
+    from panda_deployment.tasks.hammer.pose import parts
 
     model = parts()
     np.testing.assert_allclose(np.ptp(np.concatenate(list(model.values()))[:, 1]), .190)
@@ -302,7 +302,7 @@ def test_foundationpose_site_config(tmp_path, monkeypatch):
 
 
 def test_nail_axis_depth_and_history():
-    from panda_deployment.perception.nail_axis import NailAxis, NailTracker
+    from panda_deployment.tasks.hammer.nail import NailAxis, NailTracker
     zero = np.array([[0, -1, 0, 0], [0, 0, 1, 0], [-1, 0, 0, 1], [0, 0, 0, 1]], float)
     axis = NailAxis("camera", zero)
     mask = np.ones((10, 10), bool)
@@ -334,7 +334,7 @@ def test_nail_axis_depth_and_history():
 
 
 def test_oblique_nail_face():
-    from panda_deployment.perception.nail_axis import NailAxis
+    from panda_deployment.tasks.hammer.nail import NailAxis
     zero = np.array([[.6, -.8, 0, 0], [0, 0, 1, 0], [-.8, -.6, 0, 1], [0, 0, 0, 1]])
     axis = NailAxis("camera", zero)
     f = replace(frame(), K=np.array([[500., 0, 5], [0, 500, 5], [0, 0, 1]]))

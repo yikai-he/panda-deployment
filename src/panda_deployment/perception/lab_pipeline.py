@@ -12,8 +12,8 @@ import yaml
 from ..lab_tasks import ROOT, resolve_task
 from .assets import resources
 from .foundationpose import FoundationPoseConfig, FoundationPoseEstimator, foundationpose_model_files
-from .nail_axis import AutoNailAxis, NailAxis, NailTracker
-from .nail_diagnostics import NailDiagnostics
+from ..tasks.hammer.nail import AutoNailAxis, NailAxis, NailTracker
+from ..tasks.hammer.diagnostics import NailDiagnostics
 from .segmenter import MaskValidationConfig, Segmentation, keep_largest_component, validate_mask
 from .tracker import PerceptionPipeline, PipelineConfig, PoseValidationConfig, RecoveryConfig
 

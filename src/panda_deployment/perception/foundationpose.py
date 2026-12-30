@@ -12,6 +12,7 @@ from typing import Protocol
 
 import numpy as np
 
+from ..tasks import registration_resolver
 from .interfaces import RGBDFrame
 from .transforms import validate_transform
 
@@ -182,10 +183,10 @@ class FoundationPoseEstimator:
             if state is None or tuple(state.shape) != (4, 4):
                 raise ValueError("registration did not initialize FoundationPose tracking state")
             result = self._pose_result(pose)
-            if self.config.mesh.name == "hammer_body.obj":
-                from .hammer_pose import resolve_registration
+            resolve = registration_resolver(self.config.mesh.name)
+            if resolve is not None:
                 centered = state.detach().cpu().numpy() if hasattr(state, "detach") else state
-                result, flipped = resolve_registration(result, centered, frame.K, mask)
+                result, flipped = resolve(result, centered, frame.K, mask)
                 if flipped:
                     # track_one consumes pose_last in centered mesh coordinates.
                     updated = state.clone() if hasattr(state, "clone") else state.copy()

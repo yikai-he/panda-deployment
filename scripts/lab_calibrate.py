@@ -9,7 +9,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.action_adapter import PadCalibration
-from panda_deployment.perception.nail_axis import NailAxis
+from panda_deployment.tasks.hammer.nail import NailAxis
 from panda_deployment.perception.transforms import validate_transform
 
 CAMERA = "l515_color_optical_frame"

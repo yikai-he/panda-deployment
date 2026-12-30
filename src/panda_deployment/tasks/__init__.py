@@ -11,3 +11,11 @@ REGISTRY = {
     "window_close": (window, "panda-window-close-lab-sim-push-v3-jaw90"),
     "hammer": (hammer, "panda-hammer-lab-real-v2-fix2-open-x"),
 }
+
+
+def registration_resolver(mesh_name):
+    """Select a visual orientation check without importing vision on Opti."""
+    if mesh_name == "hammer_body.obj":
+        from .hammer.pose import resolve_registration
+        return resolve_registration
+    return None

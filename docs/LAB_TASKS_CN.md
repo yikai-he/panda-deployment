@@ -8,11 +8,22 @@
 
 ## 任务代码位置
 
-[任务注册表](../src/panda_deployment/tasks/__init__.py) 将七个任务名分别绑定到规则模块和 ROS 策略 ID。两种 Push 共用 `push.py`，开窗和关窗共用 `window.py`。Reach、Button、Hammer 分别使用同名模块。
+[任务注册表](../src/panda_deployment/tasks/__init__.py) 将七个任务名分别绑定到规则模块和 ROS 策略 ID。两种 Push 共用 `push.py`，开窗和关窗共用 `window.py`。Reach 和 Button 使用同名模块。Hammer 的评分规则位于 [hammer/__init__.py](../src/panda_deployment/tasks/hammer/__init__.py)。
 
 - [任务规则](../src/panda_deployment/tasks/) 中的 `training_goal` 从训练元数据提取目标，`SCORED_XYZ` 选择观测中参与评分的位置，`reached` 判断当前帧是否达标。Hammer 缺少钉轴时返回 `None`，本帧不计分。
 - [公共契约](../src/panda_deployment/lab_tasks.py) 管理控制参数、硬件任务范围和配置加载，并调用任务专属几何校验。注册任务不会自动开放实机入口。
 - [回合管理](../src/panda_deployment/lab_episode.py) 冻结目标、累计连续成功次数并生成回合结果。任务规则在两台主机上都会导入，模块顶层保持标准库依赖。
+
+### 任务专属视觉和诊断
+
+| 功能 | Python 模块 |
+|---|---|
+| 开窗与关窗的摆位检查、首次动作预览 | [tasks.window](../src/panda_deployment/tasks/window.py) |
+| 锤头朝向校正和轮廓绘制 | [tasks.hammer.pose](../src/panda_deployment/tasks/hammer/pose.py) |
+| 固定轴和自动钉盘定位、跟踪 | [tasks.hammer.nail](../src/panda_deployment/tasks/hammer/nail.py) |
+| 钉盘分割和拟合图、角度与点云统计 | [tasks.hammer.diagnostics](../src/panda_deployment/tasks/hammer/diagnostics.py) |
+
+外部 Python 脚本请在表中模块名前加 `panda_deployment.`。原有命令行、`nail_axis.yaml` 和输出目录 `nail_diagnostics/` 保持不变。
 
 ## 每个任务 20 轮正式实验
 

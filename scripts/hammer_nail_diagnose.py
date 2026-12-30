@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.lab_site import validate_camera
 from panda_deployment.lab_tasks import ROOT
 from panda_deployment.perception.lab_pipeline import InstanceMask, LAB_MASK, resources
-from panda_deployment.perception.nail_axis import AutoNailAxis, NailTracker
-from panda_deployment.perception.nail_diagnostics import NailDiagnostics, summarize
+from panda_deployment.tasks.hammer.nail import AutoNailAxis, NailTracker
+from panda_deployment.tasks.hammer.diagnostics import NailDiagnostics, summarize
 from panda_deployment.perception.sources import LiveFrameSource
 from panda_deployment.perception.task_observation import TaskObservationBuilder
 

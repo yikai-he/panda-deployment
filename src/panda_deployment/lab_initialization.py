@@ -9,7 +9,7 @@ import numpy as np
 from .experiment_log import write_json
 from .lab_tasks import DYNAMIC_TCP_BOUNDS, DYNAMIC_TCP_TARGET_MARGIN_M, xy_placement
 from .perception.cube_symmetry import upright_button_rotation, upright_cuboid_rotation
-from .perception.hammer_pose import MAX_INITIAL_ANGLE_DEG, draw_hammer, initial_angle
+from .tasks.hammer.pose import MAX_INITIAL_ANGLE_DEG, draw_hammer, initial_angle
 from .perception.task_observation import vector3
 from .perception.transforms import invert, transform_point
 
@@ -293,7 +293,7 @@ class Initialization:
         goal = transform_point(self.base_world, self.episode.goal)
         window_report = None
         if self.geometry.get("window_handle_offset_z_m") and self.episode.mode == "auto":
-            from .window_fixture import placement
+            from .tasks.window import placement
             window_report = placement(self.episode.task, primary["position_base_m"], goal,
                                       self.builder.window_handle_offset_z_m)
         if self.episode.task == "reach" and self.episode.mode == "auto":

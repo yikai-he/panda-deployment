@@ -186,9 +186,8 @@ def check_reach_session(path, source, head):
 
     ros = Mock()
     ros.is_shutdown.return_value = False
-    with patch.object(sender, "live_policy_rows", return_value=iter([row])), \
-            patch.object(sender, "fresh_controller_snapshot", return_value=initial):
-        response = sender.send_task_actions(ros, Mock(publish=publish), [], deque(), results, None, None, initial)
+    with patch.object(sender, "fresh_controller_snapshot", return_value=initial):
+        response = sender.send_task_actions(ros, Mock(publish=publish), [], deque(), results, None, initial, rows=iter([row]))
     assert response["episode_outcome"] == "horizon"
     with pytest.raises(ValueError, match="preview only"):
         LabPolicy("reach", mock=True).act(None)

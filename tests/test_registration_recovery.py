@@ -113,7 +113,7 @@ def test_sender_heartbeat_beyond_ten_seconds(monkeypatch):
             results.append(encode(MotionResult("session", 225, clock.time_ns(), "stopped", "task_step_limit")))
 
     result = reader.send_task_actions(FakeRos(), NS(publish=publish), [], deque(), results,
-                                      None, None, initial, rows=rows())
+                                      None, initial, rows=rows())
     assert result["episode_outcome"] == "horizon"
     assert len(messages) == 221 and all(isinstance(m, RegistrationHold) for m in messages[:-1])
 

@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -71,8 +72,7 @@ def test_refuses_nonprivate_directory_and_nonregular_snapshot(tmp_path):
         read_snapshot(tmp_path)
 
 
-@pytest.mark.parametrize("require_armed", [False, True])
-def test_preview_log_sends_only_one_new_valid_live_action(tmp_path, monkeypatch, require_armed):
+def test_preview_log_sends_only_one_new_valid_live_action(tmp_path, monkeypatch):
     path = tmp_path / "live_results.jsonl"
     now = time.monotonic_ns()
     policy = {"execution_mode": "inference_only", "action_valid": True, "action_ready_monotonic_ns": now,
@@ -82,9 +82,8 @@ def test_preview_log_sends_only_one_new_valid_live_action(tmp_path, monkeypatch,
         return json.dumps({"policy": dict(policy, **changes)}) + "\n"
 
     path.write_text(row() + '{"policy":', encoding="utf-8")
-    old = row(robot_state={"controller_status": "disarmed"}) if require_armed else ""
     fragments = iter(("null}\n" + row(action_ready_monotonic_ns=now - ACTION_PREVIEW_TTL_NS - 1),
-                      row(action_valid=False) + old + row(action=[0.1, 0, 0, 1]) + row(action=[0.2, 0, 0, 0])))
+                      row(action_valid=False) + row(action=[0.1, 0, 0, 1]) + row(action=[0.2, 0, 0, 0])))
 
     def append_next(_):
         with path.open("a", encoding="utf-8") as file:
@@ -93,9 +92,45 @@ def test_preview_log_sends_only_one_new_valid_live_action(tmp_path, monkeypatch,
     monkeypatch.setattr(ros_state_reader, "time", SimpleNamespace(
         monotonic=lambda: 0, monotonic_ns=lambda: now, sleep=append_next,
     ))
-    result = ros_state_reader.wait_for_policy_action(path, SimpleNamespace(is_shutdown=lambda: False),
-                                                     require_armed=require_armed)
+    result = ros_state_reader.wait_for_policy_action(path, SimpleNamespace(is_shutdown=lambda: False))
     assert result["action"] == [0.1, 0, 0, 1]
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"action": [0] * 4, "live_log": Path("preview")},
+    {"execute_task_log": Path("task"), "live_log": Path("preview")},
+    {"execute_task_log": Path("task"), "action": [0] * 4},
+    {"execute_task_log": False}, {"live_log": Path("preview"), "wait_task": object()},
+])
+def test_mixed_reader_modes_fail_before_ros(options):
+    ros = Mock()
+    with pytest.raises(ValueError):
+        ros_state_reader.send_action_preview(ros, str, None, **options)
+    assert not ros.mock_calls
+
+
+def test_task_log_opens_before_authorization_and_keeps_cursor(tmp_path, monkeypatch):
+    log = tmp_path / "frames.jsonl"
+    log.write_text('{"policy":{"old":true}}\n')
+    ros = Mock()
+    ros.Publisher.return_value.get_num_connections.return_value = 1
+    ros.Subscriber.return_value.get_num_connections.return_value = 1
+
+    def authorize(directory, status):
+        assert status == "armed"
+        with log.open("a") as stream:
+            stream.write('{"policy":{"fresh":true}}\n')
+        return {"session_id": "test"}
+
+    def send(*args, rows, record):
+        assert next(rows) == {"fresh": True}
+        rows.close()
+        return "done"
+
+    monkeypatch.setattr(ros_state_reader, "fresh_controller_snapshot", authorize)
+    monkeypatch.setattr(ros_state_reader, "send_task_actions", send)
+    assert ros_state_reader.send_action_preview(ros, str, tmp_path, execute_task_log=log) == "done"
+    ros.Publisher.return_value.publish.assert_not_called()
 
 
 def test_latest_reach_log_ignores_only_benign_between_decision_rows(tmp_path):
@@ -132,6 +167,7 @@ def test_reader_cli_across_processes_with_mock_rospy(tmp_path):
 import signal
 import os
 from types import SimpleNamespace
+from unittest.mock import Mock
 from pathlib import Path
 
 def init_node(name, *, anonymous, disable_rosout, disable_rostime):

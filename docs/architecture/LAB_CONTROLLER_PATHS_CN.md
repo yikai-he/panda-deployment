@@ -19,9 +19,21 @@
 ## 从启动到停止
 
 1. Opti 的 [start_controller](../../scripts/lab_task.py) 依次运行状态采样、SDK 检查、夹爪准备和任务 Home，成功后才启动 [ROS 节点](../../launch/panda_hardware_controller.launch)。初始化可能运动，常驻控制器的本地停止通道此时尚未建立。
-2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_xyz=True, task=True)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
+2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_task_log=log)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
 3. Opti 有两条授权路径。手动运行经 `xyz-access --authorize-task`，预授权经 `run_once` 等待 READY 后发送一次。二者和 `lab TASK stop` 都依赖[本地套接字](../../src/panda_deployment/controller_ipc.py)。
 4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显、暂停恢复、制动及停止确认。
+
+## P12 Reader 调用迁移
+
+[ROS Reader](../../scripts/ros_state_reader.py) 保留原命令行参数。直接使用 Python 接口时，`send_action_preview` 只接受一种输入。
+
+| 用途 | 关键字参数 |
+|---|---|
+| 单次动作预览 | `action=values` |
+| 日志预览 | `live_log=path` |
+| 已获本地授权的任务流 | `execute_task_log=path`，其中 `path` 为 `pathlib.Path` |
+
+原有执行调用需将 `live_log=path, execute_xyz=True, task=True` 一起替换为 `execute_task_log=path`。ROS 消息保留原字段。预览函数 `wait_for_policy_action` 移除了 `require_armed` 参数。内部发送循环 `send_task_actions` 移除了日志路径参数，要求调用方通过 `rows` 传入授权前打开的日志迭代器。
 
 ## P3 计步和末步等待
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read ROS state or send one SAC action for preview or controller-authorized XYZ motion."""
+"""Read ROS state, preview one action or stream a locally authorized Lab task."""
 
 import argparse
 import json
@@ -109,21 +109,20 @@ def valid_policy(policy, max_age_ns=ACTION_PREVIEW_TTL_NS):
             and type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= max_age_ns)
 
 
-def wait_for_policy_action(path, ros, *, require_armed=False):
+def wait_for_policy_action(path, ros):
     deadline = time.monotonic() + 10
-    with_policy = live_policy_rows(path, preview_only=not require_armed)
+    with_policy = live_policy_rows(path, preview_only=True)
     try:
         while time.monotonic() < deadline and not ros.is_shutdown():
             policy = next(with_policy)
             if policy is None:
                 time.sleep(0.01)
-            elif not require_armed and policy.get("execution_disabled") is True:
+            elif policy.get("execution_disabled") is True:
                 stamp = policy.get("sample_ns")
                 if (type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= 200_000_000
                         and (policy.get("robot_state") or {}).get("controller_status") == "disarmed"):
                     return policy
-            elif valid_policy(policy) and (not require_armed or
-                                          (policy.get("robot_state") or {}).get("controller_status") == "armed"):
+            elif valid_policy(policy):
                 return policy
     finally:
         with_policy.close()
@@ -195,7 +194,7 @@ def fresh_task_decision(policy, now):
             and now - sample <= 200_000_000 and policy.get("action_valid") is True)
 
 
-def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, initial, *, rows=None, record=None):
+def send_task_actions(ros, pub, endpoints, replies, results, directory, initial, *, rows, record=None):
     """Stream distinct live decisions and return the single terminal task result."""
     snapshot = initial["controller_state"]
     session = snapshot["session_id"]
@@ -206,8 +205,6 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
     draining = False
     deadline = time.monotonic() + 10
     next_read_ns = 0
-    if rows is None:
-        rows = live_policy_rows(live_log, latest=True)
     while time.monotonic() < deadline and not ros.is_shutdown():
         while replies:
             try:
@@ -299,19 +296,22 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, live_log
     raise RuntimeError("no fresh SAC actions or terminal task result received within 10 s")
 
 
-def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_xyz=False, task=False, record=None,
-                        wait_task=None):
-    if execute_xyz != task:
-        raise ValueError("Only Lab task execution is supported")
-    if task and live_log is None:
-        raise ValueError("Lab task execution requires a fresh live Policy action")
+def send_action_preview(ros, string_type, directory, *, action=None, live_log=None, execute_task_log=None,
+                        record=None, wait_task=None):
+    """Only an explicit task log selects execution. Preview inputs never arm the controller."""
+    if sum(value is not None for value in (action, live_log, execute_task_log)) != 1:
+        raise ValueError("Select exactly one preview action, preview log or task log")
+    if execute_task_log is not None and not isinstance(execute_task_log, Path):
+        raise ValueError("Expected a task log path")
+    if execute_task_log is None and (wait_task is not None or record is not None):
+        raise ValueError("Execution callbacks require a task log")
     replies, results = deque(maxlen=8), deque(maxlen=8)
     sub = ros.Subscriber(ACTION_PREVIEW_RESULT_TOPIC, string_type, lambda msg: replies.append(msg.data), queue_size=1)
     pub = result_sub = None
     try:
         pub = ros.Publisher(ACTION_PREVIEW_TOPIC, string_type, queue_size=1)
         endpoints = [pub, sub]
-        if execute_xyz:
+        if execute_task_log is not None:
             result_sub = ros.Subscriber(HARDWARE_RESULT_TOPIC, string_type,
                                         lambda msg: results.append(msg.data), queue_size=1)
             endpoints.append(result_sub)
@@ -323,27 +323,26 @@ def send_action_preview(ros, string_type, directory, *, action=None, live_log=No
             if time.monotonic() >= deadline or ros.is_shutdown():
                 raise RuntimeError(f"{issue} during controller connection")
             time.sleep(0.01)
-        status = "armed" if execute_xyz else "disarmed"
-        if execute_xyz:
+        if execute_task_log is not None:
             if wait_task is not None:
                 ready, rows = wait_task(endpoints)
             else:
-                rows = live_policy_rows(live_log, latest=True)
+                rows = live_policy_rows(execute_task_log, latest=True)
                 next(rows)  # Seek to EOF before authorization, including a possible first-frame success.
                 print("Waiting for one local Policy authorization on the control computer", file=sys.stderr, flush=True)
                 deadline = time.monotonic() + 10
                 while True:
-                    ready = fresh_controller_snapshot(directory, status)
+                    ready = fresh_controller_snapshot(directory, "armed")
                     if ready is not None:
                         break
                     if time.monotonic() >= deadline or ros.is_shutdown():
                         raise RuntimeError("no fresh armed state received within 10 s")
                     time.sleep(0.01)
-            return send_task_actions(ros, pub, endpoints, replies, results, directory, live_log, ready, rows=rows, record=record)
-        policy = wait_for_policy_action(live_log, ros, require_armed=False) if live_log is not None else None
-        snapshot = fresh_controller_snapshot(directory, status)
+            return send_task_actions(ros, pub, endpoints, replies, results, directory, ready, rows=rows, record=record)
+        policy = wait_for_policy_action(live_log, ros) if live_log is not None else None
+        snapshot = fresh_controller_snapshot(directory, "disarmed")
         if snapshot is None:
-            raise RuntimeError(f"a fresh, {status} hardware state from the existing ROS Reader is required")
+            raise RuntimeError("a fresh, disarmed hardware state from the existing ROS Reader is required")
         state = snapshot["controller_state"]
         sequence = state["sequence"]
         if policy is not None:
@@ -396,22 +395,21 @@ def main(argv=None):
 
             rospy.init_node("panda_action_preview", argv=[sys.argv[0]], anonymous=True,
                             disable_rosout=True, disable_rostime=True)
-            execute_xyz = args.execute_task_log is not None
-
-            def send(record=None):
-                return send_action_preview(rospy, String, args.state_dir, action=args.preview_action,
-                                           live_log=args.preview_log or args.execute_task_log,
-                                           execute_xyz=execute_xyz, task=args.execute_task_log is not None, record=record)
-
-            if args.execute_task_log:
+            if args.execute_task_log is not None:
                 from panda_deployment.experiment_log import log_execution
+
+                def send(record):
+                    return send_action_preview(rospy, String, args.state_dir,
+                                               execute_task_log=args.execute_task_log, record=record)
+
                 result = log_execution(args.execute_task_log, send)
+                ok = result.get("episode_outcome") in ("horizon", "success")
             else:
-                result = send()
+                result = send_action_preview(rospy, String, args.state_dir, action=args.preview_action,
+                                             live_log=args.preview_log)
+                ok = result["preview_accepted"]
             print(json.dumps(result, indent=2))
-            if execute_xyz:
-                return int(result.get("episode_outcome") not in ("horizon", "success"))
-            return int(not result["preview_accepted"])
+            return int(not ok)
         else:
             run_reader(args.state_dir, args.topic)
     except KeyboardInterrupt:

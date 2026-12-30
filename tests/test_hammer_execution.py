@@ -89,5 +89,5 @@ def test_hammer_live_decision_to_ros(source, tmp_path):
         results.append(encode(MotionResult(SID,2,10,"stopped","task_step_limit")))
     with patch.object(reader, "fresh_controller_snapshot", return_value=initial):
         outcome = reader.send_task_actions(NS(is_shutdown=lambda: False), NS(publish=publish), [], deque(),
-                                           results, None, None, initial, rows=iter([policy]))
+                                           results, None, initial, rows=iter([policy]))
     assert outcome["episode_outcome"] == "horizon"

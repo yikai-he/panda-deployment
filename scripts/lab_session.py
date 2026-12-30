@@ -459,8 +459,8 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                     ready = None
 
         def send(record):
-            return reader.send_action_preview(ros, string, directory, live_log=log, execute_xyz=True,
-                                              task=True, record=record, wait_task=wait_task)
+            return reader.send_action_preview(ros, string, directory, execute_task_log=log,
+                                              record=record, wait_task=wait_task)
         result = log_execution(log, send)
         print(json.dumps(result, indent=2), flush=True)
         exit_code = model.wait(timeout=15)

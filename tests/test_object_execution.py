@@ -114,11 +114,11 @@ def test_decision_to_task_transport(task, source, tmp_path, monkeypatch, fixed):
         if task == "push_cube":
             with pytest.raises(RuntimeError, match="no fresh SAC actions"):
                 reader.send_task_actions(NS(is_shutdown=lambda: not rows), NS(publish=publish), [], deque(),
-                                         results, None, None, initial, rows=iter(rows.popleft, None))
+                                         results, None, initial, rows=iter(rows.popleft, None))
             assert not sent and not rows
             return
         result = reader.send_task_actions(NS(is_shutdown=lambda: False), NS(publish=publish), [], deque(),
-                                          results, None, None, initial, rows=iter(rows))
+                                          results, None, initial, rows=iter(rows))
     assert len(sent) == 2 and sent[0].action == (.1,.2,0,-.5 if dynamic else 1) and sent[1].finish is None
     assert sent[0].stop_step is None and sent[1].stop_step == cap
     assert result["task_success"] is None and result["episode_outcome"] == "horizon"

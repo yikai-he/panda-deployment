@@ -579,7 +579,6 @@ def test_client_terminal_result(monkeypatch, tmp_path, reason, outcome):
                   action_valid=True, observation_valid=True, task=hc.LAB_REACH_TASK, action=[0,0,0,1],
                   robot_state=dict(status="ok", controller_status="armed", controller_sequence=5,
                                    reader_session_id="reader", controller_session_id=session))
-    monkeypatch.setattr(client, "live_policy_rows", lambda *a, **k: iter([policy]))
     monkeypatch.setattr(client, "fresh_controller_snapshot", lambda *a: initial)
     replies, results = deque(), deque()
     def publish(wire):
@@ -596,7 +595,7 @@ def test_client_terminal_result(monkeypatch, tmp_path, reason, outcome):
     frames = tmp_path / "frames.jsonl"
     frames.touch()
     response = log_execution(frames, lambda record: client.send_task_actions(
-        FakeRos(), NS(publish=publish), [], replies, results, None, frames, initial, record=record))
+        FakeRos(), NS(publish=publish), [], replies, results, None, initial, rows=iter([policy]), record=record))
     sent, receipt, terminal = map(json.loads, (tmp_path / "execution.jsonl").read_text().splitlines())
     assert sent["event"] == "sent" and receipt["event"] == "receipt" and terminal["event"] == "result"
     assert receipt["data"]["request_id"] == sent["data"]["request_id"]
@@ -734,7 +733,7 @@ def test_task_sender_polls_empty_log_without_spending_publish_budget(tmp_path, m
 
     clock.sleep = sleep
     first = dict(session_id="reader", controller_state=dict(session_id="session", sequence=1))
-    client.send_task_actions(FakeRos(), NS(publish=publish), [], deque(), results, None, path, first,
+    client.send_task_actions(FakeRos(), NS(publish=publish), [], deque(), results, None, first,
                              rows=rows, record=lambda event, data: records.append(data))
     assert [seq for seq, _ in published] == [1, 3, 5]
     assert all(b[1] - a[1] >= client.PERIOD_NS for a, b in zip(published, published[1:]))

@@ -13,8 +13,7 @@ from typing import Protocol
 
 import numpy as np
 
-from .interfaces import RGBDFrame
-from .rgbd import bgr_to_rgb, depth_to_metres
+from .interfaces import RGBDFrame, bgr_to_rgb, depth_to_metres
 
 
 class CameraBackend(Protocol):

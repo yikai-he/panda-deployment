@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from panda_deployment.perception.rgbd import bgr_to_rgb, depth_to_metres
+from panda_deployment.perception.interfaces import bgr_to_rgb, depth_to_metres
 
 
 def test_depth_is_explicitly_scaled_and_invalidated():

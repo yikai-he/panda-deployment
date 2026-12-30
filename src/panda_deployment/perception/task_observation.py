@@ -10,6 +10,14 @@ from .interfaces import TrackingStatus
 from .transforms import rotation_xyzw, transform_point, validate_transform
 
 
+_UPRIGHT = {
+    ("reach", "cube"): (upright_reach_rotation, "reach_orientation"),
+    ("push_cuboid", "cuboid"): (upright_cuboid_rotation, "cuboid_orientation"),
+    ("button", "button_cap"): (upright_button_rotation, "button_orientation"),
+}
+_YAW_ORDER = {"cube": 4, "cuboid": 2, "button_cap": 4}
+
+
 def vector3(value):
     v = np.asarray(value, dtype=float)
     if v.shape != (3,) or not np.isfinite(v).all():
@@ -68,9 +76,8 @@ class TaskObservationBuilder:
     def reset_history(self):
         self.previous = None
         self.rotations = {}
-        self.reach_orientation = None
-        self.cuboid_orientation = None
-        self.button_orientation = None
+        for _, field in _UPRIGHT.values():
+            setattr(self, field, None)
 
     def observe(self, frame, poses, tcp_base_m, width_m):
         try:
@@ -115,30 +122,22 @@ class TaskObservationBuilder:
             R = world[:3, :3]
             if key == "nail_disk" and self.nail_rotation is not None:
                 R = self.nail_rotation
-            order = {"cube": 4, "cuboid": 2, "button_cap": 4}.get(key)
-            cuboid = self.task == "push_cuboid" and key == "cuboid"
-            button = self.task == "button" and key == "button_cap"
-            if button or cuboid or (self.task == "reach" and key == "cube"):
-                # First reference is Base axes expressed in Policy World.
+            upright = _UPRIGHT.get((self.task, key))
+            if upright:
+                resolve, field = upright
                 reference = self.rotations.get(key, self.world_base[:3, :3])
-                resolve = {"button": upright_button_rotation, "push_cuboid": upright_cuboid_rotation,
-                           "reach": upright_reach_rotation}[self.task]
-                corrected = resolve(R, reference)
-                orientation = dict(
-                    raw_world_xyzw=rotation_xyzw(R).tolist(),
-                    policy_world_xyzw=rotation_xyzw(corrected).tolist(),
-                    raw_z_dot_up=float(R[2, 2]), policy_z_dot_up=float(corrected[2, 2]))
-                if button:
-                    self.button_orientation = orientation
-                elif cuboid:
-                    self.cuboid_orientation = orientation
-                else:
-                    self.reach_orientation = orientation
-                R = corrected
-            elif self.stabilize_yaw and order and key in self.rotations:
-                R = nearest_yaw(R, self.rotations[key], order)
+                raw = R
+                R = resolve(raw, reference)
+                quat = rotation_xyzw(R)
+                setattr(self, field, dict(
+                    raw_world_xyzw=rotation_xyzw(raw).tolist(), policy_world_xyzw=quat.tolist(),
+                    raw_z_dot_up=float(raw[2, 2]), policy_z_dot_up=float(R[2, 2])))
+            else:
+                if self.stabilize_yaw and key in _YAW_ORDER and key in self.rotations:
+                    R = nearest_yaw(R, self.rotations[key], _YAW_ORDER[key])
+                quat = rotation_xyzw(R)
             self.rotations[key] = R.copy()
-            current[j+3:j+7] = rotation_xyzw(R)
+            current[j+3:j+7] = quat
         prev = current if self.previous is None else self.previous
         observation = np.concatenate((current, prev, self.goal)).astype(np.float32)
         if not np.isfinite(observation).all():

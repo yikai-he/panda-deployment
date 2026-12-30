@@ -15,9 +15,8 @@ from typing import Any
 
 import numpy as np
 
-from .interfaces import RGBDFrame
+from .interfaces import RGBDFrame, bgr_to_rgb, depth_to_metres
 from .realsense_sdk import load_realsense_sdk
-from .rgbd import bgr_to_rgb, depth_to_metres
 
 log = logging.getLogger(__name__)
 

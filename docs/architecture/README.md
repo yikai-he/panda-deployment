@@ -45,12 +45,13 @@ reports accepted steps. A completed evaluation includes the fresh post-stop
 observation at the effective step limit. By default, the episode ends at step 200 or ten steps after the first confirmed success, whichever comes first. See [evaluation modes](../LAB_V3_TASKS_CN.md#实机步数上限与固定时域评估). Calibration and physical acceptance remain site
 responsibilities. See [site checks](../LAB_SETUP_CN.md).
 
-## P5 and P8 module migration
+## P5, P8 and P9 module migration
 
 The Lab launcher and the offline CLI commands keep their existing paths. For Python callers, the following imports have moved.
 
 | Previous module | Current module |
 |---|---|
+| `panda_deployment.perception.rgbd` | `panda_deployment.perception.interfaces` |
 | `panda_deployment.legacy.artifacts`, `panda_deployment.policy_artifacts` | `panda_deployment.lab_policy` |
 | `panda_deployment.legacy.inference` | `legacy.inference` |
 | `panda_deployment.legacy.scheduler` | `legacy.dry_run_sac_control` |

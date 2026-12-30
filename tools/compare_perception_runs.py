@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import argparse
 import csv
-import itertools
 import json
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from panda_deployment.perception.cube_symmetry import CUBE_ROTATIONS
 
 
 @dataclass(frozen=True)
@@ -37,20 +40,7 @@ class RunData:
     warnings: tuple[str, ...]
 
 
-def cube_rotation_symmetries() -> tuple[np.ndarray, ...]:
-    """The 24 proper signed-permutation rotations of an axis-aligned cube."""
-    rotations = []
-    for permutation in itertools.permutations(range(3)):
-        base = np.eye(3)[:, permutation]
-        for signs in itertools.product((-1.0, 1.0), repeat=3):
-            candidate = base @ np.diag(signs)
-            if np.linalg.det(candidate) > 0.5:
-                rotations.append(candidate)
-    assert len(rotations) == 24
-    return tuple(rotations)
-
-
-CUBE_SYMMETRIES = cube_rotation_symmetries()
+CUBE_SYMMETRIES = tuple(CUBE_ROTATIONS)
 
 
 def rotation_geodesic_deg(left: np.ndarray, right: np.ndarray) -> float:

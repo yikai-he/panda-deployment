@@ -244,6 +244,20 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ages_ms = (102, 75, 34, 56, 73, 76, 59, 65, 82, 98, 60, 76)
     positions = (134, 133, 134, 122, 106, 110, 114, 134, 152, 169, 181, 59)
     state_times = deque(maxlen=32)
+    sent_requests, decoded_requests = [], []
+    decode = hc.decode
+
+    def counted_decode(wire):
+        message = decode(wire)
+        if isinstance(message, (hc.ActionPreview, hc.RegistrationHold)):
+            decoded_requests.append(wire)
+        return message
+
+    def send_request(wire):
+        sent_requests.append(wire)
+        ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=wire))
+
+    monkeypatch.setattr(hc, "decode", counted_decode)
     old = None
     retried = False
     def publish(m):
@@ -320,7 +334,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if s.controller_status not in ("armed", "moving"):
             return
         if retried and s.controller_status == "armed" and old:
-            ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=old))
+            send_request(old)
             old = None
             return
         sign = 0 if case == "zero" else -1 if case == "reverse" and receipts else 1
@@ -384,11 +398,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         wire = hc.encode(action)
         if not old:
             old = wire
-        ros.subscribers[hc.ACTION_PREVIEW_TOPIC](NS(data=wire))
+        send_request(wire)
     ros.Subscriber(hc.STATE, str, publish, 1)
     hc.run_controller(ros, str, rig.sdk, robot, limits, robotiq_message_type=NS,
                       preview_adapter=adapter, robotiq_output_type=NS,
                       trace_dir=tmp_path if hammer else None)
+    assert decoded_requests == sent_requests
     if hammer:
         report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
         if report["status"] == "fault" and results:

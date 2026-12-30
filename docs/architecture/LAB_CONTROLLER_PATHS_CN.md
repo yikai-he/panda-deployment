@@ -23,6 +23,13 @@
 3. Opti 默认经 `run_once` 等待新策略 READY 后发送一次授权。控制器显式指定 `--preview-ready` 时只验证 READY，不发送授权。兼容的独立手动入口经 `xyz-access --authorize-task`，不能和等待流程混用。二者和 `lab TASK stop` 都依赖[本地套接字](../../src/panda_deployment/controller_ipc.py)。
 4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显、暂停恢复、制动及停止确认。
 
+## Opti 控制循环
+
+- ROS 回调 `receive_preview` 每条消息解码一次，保留最新一条请求或解析错误。回调不调用运动接口。控制线程在处理请求时报告错误。
+- 每轮读取机械臂状态后，`supervise_inputs` 依次处理夹爪回显、发送端心跳、感知暂停和夹爪监督。暂停请求可以先于下一次动作周期处理。
+- `arm_task` 和 `finish_task` 分别处理启动和正常末步停车。成功启动和末步停车后，下一次读取新测量值再发布状态。
+- 预演、暂停恢复和执行通过 `measurement_for` 查找状态序号，各自保留原来的时效判定。内部构造的 `RobotCommand` 直接提交，外部序列化输入仍通过协议解码。提交前仍检查会话、顺序、时效、运动范围和中断信号。
+
 ## P12 Reader 调用迁移
 
 [ROS Reader](../../scripts/ros_state_reader.py) 保留原命令行参数。直接使用 Python 接口时，`send_action_preview` 只接受一种输入。

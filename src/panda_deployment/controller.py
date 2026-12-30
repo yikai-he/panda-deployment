@@ -13,7 +13,7 @@ from .cartesian_home import (
 )
 from .control_protocol import (
     COMMAND_TTL_NS, within_ttl, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
-    RECOVERY_NS, RobotCommand, RobotMeasurement, RobotState, decode, encode,
+    RECOVERY_NS, RobotCommand, RobotMeasurement, RobotState, decode,
 )
 from .diagnostics import EpisodeDiagnostics, log_motion_event
 from .franky_motion import (
@@ -314,7 +314,9 @@ class Controller:
 
     def submit(self, wire, interrupted, *, expires_ns=None, advance=True, policy_task=None):
         try:
-            command = decode(wire)
+            # Internally constructed RobotCommand already validates its fields.
+            # Preserve strict decoding for callers passing serialized commands.
+            command = wire if type(wire) is RobotCommand else decode(wire)
             if not isinstance(command, RobotCommand):
                 raise ValueError("expected robot_command")
         except (ValueError, RecursionError, OverflowError):
@@ -731,6 +733,12 @@ class Controller:
             self.measurement = None
 
 
+def measurement_for(measurements, sequence):
+    """Find the newest matching sample. Callers apply their own freshness limits."""
+    return next(((stamp, sample) for seq, stamp, sample in reversed(measurements)
+                 if seq == sequence), None)
+
+
 def preview_action(controller, adapter, request, measurements, last_sequence):
     result = {"request_id": request.request_id, "session_id": request.session_id,
               "state_sequence": request.state_sequence, "controller_session_id": controller.session_id,
@@ -746,41 +754,39 @@ def preview_action(controller, adapter, request, measurements, last_sequence):
         result["rejection_reason"] = "valid_idle_state_required"
     else:
         result["rejection_reason"] = "expired_or_unknown_preview_state"
-        for sequence, stamp, measurement in reversed(measurements):
-            if sequence != request.state_sequence:
-                continue
-            if 0 <= time.monotonic_ns() - stamp <= ACTION_PREVIEW_TTL_NS:
-                last_sequence = sequence
-                try:
-                    lab = adapter.policy_task in LAB_POLICY_IDS.values()
-                    reach = lab or adapter.policy_task in MEASURED_POLICIES
-                    if lab and controller.mode == ExecutionMode.PREVIEW:
-                        width = controller.measurement.gripper_width_m
-                        if adapter.pads is None and width != 0:
-                            raise ValueError("Lab preview requires closed gripper feedback")
-                    candidate = adapter.preview(request.action,
-                                                measurement=controller.measurement if reach else measurement,
-                                                dynamic_tcp_workspace=getattr(controller.limits, "dynamic_tcp_workspace", None),
-                                                commanded_orientation=(controller.measurement.commanded_ee_quaternion_base_xyzw
-                                                                       if reach else None))
-                    result.update(candidate.preview_fields())
-                    if reach:
-                        result.update(policy_task=adapter.policy_task, policy_hz=adapter.control.policy_hz)
-                    if candidate.candidate_ee_target_base_m is None:
-                        raise ValueError("EE-to-TCP offset is required for action preview")
-                    commanded, _ = commanded_pose(controller.raw)
-                    actual = controller.measurement.ee_position_base_m
-                    target = candidate.candidate_ee_target_base_m
-                    if reach:
-                        check_reach_target(actual, commanded, target, controller.limits)
-                    else:
-                        check_translation(actual, commanded, target, controller.limits, allow_zero=True)
-                except ValueError as exc:
-                    result["rejection_reason"] = str(exc)
-                else:
-                    adapter.accept(candidate)
-                    result.update(preview_accepted=True, rejection_reason=None)
-            break
+        anchor = measurement_for(measurements, request.state_sequence)
+        if anchor is None or not 0 <= time.monotonic_ns() - anchor[0] <= ACTION_PREVIEW_TTL_NS:
+            return result, last_sequence
+        last_sequence, measurement = request.state_sequence, anchor[1]
+        try:
+            lab = adapter.policy_task in LAB_POLICY_IDS.values()
+            reach = lab or adapter.policy_task in MEASURED_POLICIES
+            if lab and controller.mode == ExecutionMode.PREVIEW:
+                width = controller.measurement.gripper_width_m
+                if adapter.pads is None and width != 0:
+                    raise ValueError("Lab preview requires closed gripper feedback")
+            candidate = adapter.preview(request.action,
+                                        measurement=controller.measurement if reach else measurement,
+                                        dynamic_tcp_workspace=getattr(controller.limits, "dynamic_tcp_workspace", None),
+                                        commanded_orientation=(controller.measurement.commanded_ee_quaternion_base_xyzw
+                                                               if reach else None))
+            result.update(candidate.preview_fields())
+            if reach:
+                result.update(policy_task=adapter.policy_task, policy_hz=adapter.control.policy_hz)
+            if candidate.candidate_ee_target_base_m is None:
+                raise ValueError("EE-to-TCP offset is required for action preview")
+            commanded, _ = commanded_pose(controller.raw)
+            actual = controller.measurement.ee_position_base_m
+            target = candidate.candidate_ee_target_base_m
+            if reach:
+                check_reach_target(actual, commanded, target, controller.limits)
+            else:
+                check_translation(actual, commanded, target, controller.limits, allow_zero=True)
+        except ValueError as exc:
+            result["rejection_reason"] = str(exc)
+        else:
+            adapter.accept(candidate)
+            result.update(preview_accepted=True, rejection_reason=None)
     return result, last_sequence
 
 
@@ -809,8 +815,7 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
     elif request.state_sequence <= arm_sequence:
         reply["rejection_reason"] = "xyz_action_must_follow_local_authorization"
     else:
-        anchor = next(((stamp, measurement) for sequence, stamp, measurement in reversed(measurements)
-                       if sequence == request.state_sequence), None)
+        anchor = measurement_for(measurements, request.state_sequence)
         now = time.monotonic_ns()
         if diag is not None and anchor is not None:
             diag.anchor = anchor[0]
@@ -869,7 +874,7 @@ def submit_xyz_action(controller, adapter, request, measurements, arm_sequence, 
         except ValueError as exc:
             reply["rejection_reason"] = str(exc)
         else:
-            receipt = controller.submit(encode(command), interrupted, expires_ns=anchor[0] + ttl, advance=advance,
+            receipt = controller.submit(command, interrupted, expires_ns=anchor[0] + ttl, advance=advance,
                                         policy_task=adapter.policy_task)
             actual = measurement.ee_position_base_m
             velocity = measurement.cartesian_velocity_base

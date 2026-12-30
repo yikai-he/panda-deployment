@@ -28,7 +28,7 @@ from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import Limits, POLL_S, open_robot
 from panda_deployment.controller import (
     Controller, ExecutionMode, MEASURED_POLICIES, XYZ_HEARTBEAT_TIMEOUT_NS,
-    load_lab_controller, preview_action, submit_xyz_action,
+    load_lab_controller, measurement_for, preview_action, submit_xyz_action,
 )
 from panda_deployment.gripper import (
     TaskGripper, ROBOTIQ_INPUT, ROBOTIQ_OUTPUT,
@@ -209,8 +209,8 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         return grant
 
     def fresh_stamp(sequence, now):
-        stamp = next((t for seq, t, _ in reversed(recent) if seq == sequence), None)
-        return stamp if stamp is not None and 0 <= now - stamp <= 200_000_000 else None
+        anchor = measurement_for(recent, sequence)
+        return anchor[0] if anchor is not None and 0 <= now - anchor[0] <= 200_000_000 else None
 
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()
@@ -235,21 +235,33 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             controller.log.exception("Perception pause arm stop submission failed")
             controller.stop("controlled_stop_failed")
 
-    def handle_action(now):
-        nonlocal last_preview_sequence
+    def receive_preview(msg):
+        # Decode once, including while the latest request waits for the next tick.
+        # Only the control thread acts on requests or reports invalid input.
+        count = dynamic_gripper and diag.open
         try:
-            request = decode(pending.popleft())
-            if isinstance(request, RegistrationHold):
-                if grip is not None:
-                    hold_registration(request, now)
-                return None
-            if not isinstance(request, ActionPreview):
+            request = decode(msg.data)
+            if not isinstance(request, (ActionPreview, RegistrationHold)):
                 raise ValueError("expected an action_preview message")
         except (ValueError, RecursionError, OverflowError) as exc:
+            pending.append(str(exc))
+            return
+        if (count and isinstance(request, ActionPreview) and request.execute_xyz and request.task
+                and request.session_id == controller.session_id and request.policy_task == policy_task):
+            diag.received_actions += 1
+        pending.append(request)
+
+    def handle_action(request, now):
+        nonlocal last_preview_sequence
+        if isinstance(request, str):
             if execute_task and diag.open:
                 diag.action_events["invalid_action"] += 1
                 diag.event("ERROR", "invalid_action")
-            ros.logwarn(f"Panda preview: {exc}")
+            ros.logwarn(f"Panda preview: {request}")
+            return None
+        if isinstance(request, RegistrationHold):
+            if grip is not None:
+                hold_registration(request, now)
             return None
         grip_hold = None
         resuming = controller.pause_started is not None
@@ -331,7 +343,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             return state
         if controller.status == "armed" and controller.waiting_for_rest(time.monotonic_ns()):
             return state
-        reply = handle_action(now)
+        reply = handle_action(pending.popleft(), now)
         if reply is not None:
             if reply.get("rejected_before_motion"):
                 state = replace(state, controller_status=controller.status, fault_reason=controller.fault_reason)
@@ -341,6 +353,25 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
     def grip_health(sample, now):
         return (gripper_fresh(sample, now)
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
+
+    def supervise_inputs(feedback, now):
+        waiting_for_echo = False
+        # Observe the command before a concurrent registration hold can
+        # replace its echo with the stop response. No blocking ROS waits.
+        if grip is not None and controller.status == "moving":
+            waiting_for_echo = grip.poll_echo(feedback, now)
+        if execute_task and controller.status == "moving":
+            _check_sender(controller, preview_sub, progress)
+        # Handle registration ahead of normal action cadence and contact
+        # classification. It can only request a controlled stop, never a move.
+        if (grip is not None and controller.status == "moving" and pending
+                and not interrupted() and grip_health(controller.gripper_sample, now)):
+            candidate = pending[-1]
+            if isinstance(candidate, RegistrationHold):
+                hold_registration(candidate, now)
+        if grip is not None and controller.status in ("armed", "moving"):
+            grip.supervise(now)
+        return waiting_for_echo
 
     def ready_to_arm():
         try:
@@ -353,6 +384,36 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             ros.logwarn(f"Panda task refused: {exc}")
             return False
         return not xyz_interrupted()
+
+    def arm_task(grant):
+        nonlocal arm_sequence, progress, grip
+        steps, *settings = grant
+        pending.clear()
+        arm_sequence = None
+        progress = TaskProgress(task_period_ns, steps)
+        grip = TaskGripper(controller, gripper_pub, robotiq_output_type, settings, progress,
+                           dynamic=dynamic_gripper, fixed=fixed, healthy=grip_health,
+                           interrupted=xyz_interrupted)
+        xyz_adapter.reset()
+        issue = controller.arm(policy=policy_task, steps=progress.remaining)
+        if issue is not None:
+            ros.logwarn(f"Panda arm refused: {issue}")
+            grip = None
+            return False
+        arm_sequence = controller.sequence
+        return True
+
+    def finish_task(now):
+        nonlocal grip, grant_after_ns
+        last_grip = grip.sent
+        if dynamic_gripper:
+            grip.record_final(controller.gripper_sample, now, "arm_stop_due")
+        controller.stop(window_check=lambda: window_check(last_grip))
+        grant_after_ns = time.monotonic_ns()
+        pending.clear()
+        recent.clear()
+        xyz_adapter.reset()
+        grip = None
 
     def window_check(last_grip):
         ipc.poll_xyz_access(xyz_channel, None, stop)
@@ -408,19 +469,6 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             last_preview_sequence = 0
             preview_pub = publisher(ACTION_PREVIEW_RESULT_TOPIC, string_type)
 
-            def receive_preview(msg):
-                # Count before latest-only replacement. Registration hold messages
-                # and read-only previews are not action requests.
-                if dynamic_gripper and diag.open:
-                    try:
-                        request = decode(msg.data)
-                    except (ValueError, RecursionError, OverflowError):
-                        request = None
-                    if (isinstance(request, ActionPreview) and request.execute_xyz and request.task
-                            and request.session_id == controller.session_id and request.policy_task == policy_task):
-                        diag.received_actions += 1
-                pending.append(msg.data)
-
             preview_sub = ros.Subscriber(
                 ACTION_PREVIEW_TOPIC, string_type, receive_preview, queue_size=1,
             )
@@ -433,59 +481,20 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                 grip = None
                 stop.clear()
             controller.read()
-            waiting_for_echo = False
             feedback = controller.gripper_sample
             now = time.monotonic_ns()
-            # Observe the command before a concurrent registration hold can
-            # replace its echo with the stop response. No blocking ROS waits.
-            if grip is not None and controller.status == "moving":
-                waiting_for_echo = grip.poll_echo(feedback, now)
-            if execute_task and controller.status == "moving":
-                _check_sender(controller, preview_sub, progress)
-            # Handle registration ahead of normal action cadence and contact
-            # classification. It can only request a controlled stop, never a move.
-            if (grip is not None and controller.status == "moving" and pending
-                    and not interrupted() and grip_health(controller.gripper_sample, now)):
-                try:
-                    candidate = decode(pending[-1])
-                except (ValueError, RecursionError, OverflowError):
-                    candidate = None
-                if isinstance(candidate, RegistrationHold):
-                    hold_registration(candidate, now)
-            if grip is not None and controller.status in ("armed", "moving"):
-                grip.supervise(now)
+            waiting_for_echo = supervise_inputs(feedback, now)
             if execute_task and not interrupted():
                 controller.supervise(policy_task=policy_task)
                 if grant:
                     if not ready_to_arm():
                         continue
-                    steps, *settings = grant
-                    pending.clear()
-                    arm_sequence = None
-                    progress = TaskProgress(task_period_ns, steps)
-                    grip = TaskGripper(controller, gripper_pub, robotiq_output_type, settings, progress,
-                                       dynamic=dynamic_gripper, fixed=fixed, healthy=grip_health,
-                                       interrupted=xyz_interrupted)
-                    xyz_adapter.reset()
-                    issue = controller.arm(policy=policy_task, steps=progress.remaining)
-                    if issue is not None:
-                        ros.logwarn(f"Panda arm refused: {issue}")
-                        grip = None
-                    else:
-                        arm_sequence = controller.sequence
-                        # The sample read on this tick predates the grant. Publish armed with the next sample.
+                    if arm_task(grant):
+                        # This sample predates the grant.
                         shutdown.wait(POLL_S)
                         continue
                 elif grip is not None and controller.status == "moving" and progress.completion_due(now):
-                    last_grip = grip.sent
-                    if dynamic_gripper:
-                        grip.record_final(controller.gripper_sample, now, "arm_stop_due")
-                    controller.stop(window_check=lambda: window_check(last_grip))
-                    grant_after_ns = time.monotonic_ns()
-                    pending.clear()
-                    recent.clear()
-                    xyz_adapter.reset()
-                    grip = None
+                    finish_task(now)
                     # Publish a new measurement on the next tick, never the pre-stop Move sample.
                     shutdown.wait(POLL_S)
                     continue

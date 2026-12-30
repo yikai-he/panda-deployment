@@ -216,6 +216,22 @@ def test_action_preview_rejects_wrong_session_old_state_invalid_action_and_step_
     assert not robot.moves and robot.stops == 0
 
 
+@pytest.mark.parametrize("setup", ["preview"], indirect=True)
+def test_invalid_preview_is_reported_without_disrupting_next_request(setup):
+    ros, robot, initial = setup
+    receive = ros.subscribers[ACTION_PREVIEW_TOPIC]
+    for payload in ('{"kind":', encode(initial)):
+        previous = len(ros.warnings)
+        receive(SimpleNamespace(data=payload))
+        wait(lambda: len(ros.warnings) > previous or None)
+        assert ros.warnings[-1].startswith("Panda preview:")
+    assert not any(topic == ACTION_PREVIEW_RESULT_TOPIC for topic, _ in ros.messages)
+    state = matching(ros, STATE, lambda s: s.valid)
+    request = ActionPreview(state.session_id, state.sequence, "c"*32, [.1, 0, 0, 0])
+    assert publish_action_request(ros, request)["preview_accepted"]
+    assert not robot.moves and robot.stops == 0
+
+
 def publish_action_request(ros, request):
     ros.subscribers[ACTION_PREVIEW_TOPIC](SimpleNamespace(data=encode(request)))
     return wait(lambda: next((row for topic, value in reversed(ros.messages) if topic == ACTION_PREVIEW_RESULT_TOPIC
@@ -306,7 +322,8 @@ def test_reach_submission_uses_latest_tcp_and_preserves_observation_checks(actio
     expected = np.asarray(measured) + np.asarray(action[:3]) * 0.1
     assert reply["target_tcp_world_m"] == pytest.approx(expected)
     assert candidate.accumulated_target_world_m == pytest.approx(expected)
-    command = decode(controller.submit.call_args.args[0])
+    command = controller.submit.call_args.args[0]
+    assert type(command) is RobotCommand
     assert command.sequence == request.state_sequence and command.timestamp_ns == associated.timestamp_ns
     assert controller.submit.call_args.kwargs["expires_ns"] == anchor_ns + hardware.XYZ_HEARTBEAT_TIMEOUT_NS
     assert command.target_ee_position_base_m == pytest.approx(

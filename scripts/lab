@@ -22,15 +22,19 @@ if [[ $# == 1 && $1 == stop ]]; then
     exec /usr/bin/python3 -B scripts/panda_hardware_controller.py xyz-access --stop
 fi
 source scripts/lab_startup_common.sh
+reject_motion() {
+    echo "Motion quarantined outside reviewed Lab startup." >&2
+    exit 2
+}
 mode=$1
-case "$*" in
-  'controller --state-only')
-    [[ $# == 2 ]] || exit 2
-    load_opti_config
-    exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
-        --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS in configs/local/opti.env}" ;;
-  'controller --reviewed-home --confirm-fci-and-collision-settings'*)
-    [[ $1 == controller && $2 == --reviewed-home && $3 == --confirm-fci-and-collision-settings ]] || exit 2
+case "$mode" in
+  controller)
+    if [[ $# == 2 && $2 == --state-only ]]; then
+        load_opti_config
+        exec /usr/bin/python3 -I -B scripts/controller_state_test.py "$task" \
+            --read "${PANDA_ROBOT_ADDRESS:?Set PANDA_ROBOT_ADDRESS in configs/local/opti.env}"
+    fi
+    [[ $2 == --reviewed-home && $3 == --confirm-fci-and-collision-settings ]] || reject_motion
     # Accept the old --auto-init spelling. Reviewed startup always prepares Home.
     shift 3
     if [[ ${1:-} == --auto-init ]]; then shift; fi
@@ -40,33 +44,27 @@ case "$*" in
     exec /usr/bin/python3 -B scripts/lab_task.py controller --task "$task" --start \
         --reviewed-home --confirm-fci-and-collision-settings "$@" ;;
   gripper)
+    [[ $# == 1 ]] || exit 2
     load_opti_ros hardware
     exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task" ;;
-  'run --preview-ready'|'run --reviewed-home --when-ready')
+  run)
     if [[ $# == 2 && $2 == --preview-ready ]]; then
         session_mode=preview_ready
+    elif [[ $# == 2 && $2 == --reviewed-home ]]; then
+        session_mode=run
     elif [[ $# == 3 && $2 == --reviewed-home && $3 == --when-ready ]]; then
         session_mode=run_when_ready
     else
-        usage >&2
-        exit 2
+        reject_motion
     fi
     load_opti_ros session
     exec /usr/bin/python3 -B scripts/lab_session.py "$session_mode" "$task" ;;
-  'run --reviewed-home')
-    [[ $# == 2 ]] || exit 2
-    load_opti_ros session
-    exec /usr/bin/python3 -B scripts/lab_session.py run "$task" ;;
-  controller*|run*)
-    echo "Motion quarantined outside reviewed Lab startup." >&2
-    exit 2 ;;
   check)
+    [[ $# == 1 ]] || exit 2
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;
-  policy|review|'policy --trial '*)
-    if [[ $# != 1 ]]; then
-        [[ $# == 3 && $1 == policy && $2 == --trial && -n $3 ]] || { usage >&2; exit 2; }
-    fi
+  policy|review)
     shift
+    [[ $# == 0 || ( $mode == policy && $# == 2 && $1 == --trial && -n $2 ) ]] || { usage >&2; exit 2; }
     [[ $mode == policy || $task == window_open || $task == window_close ]] || exit 2
     load_lab_config
     [[ "$ROS_STATE_TOPIC" == /panda_hardware/state ]] || lab_error "Expected /panda_hardware/state"
@@ -75,11 +73,11 @@ case "$*" in
     export REACH_POLICY_PYTHON="$(command -v python3)"
     unset ROS_HOSTNAME ROS_IPV6
     exec /usr/bin/env -u PYTHONPATH /bin/bash -ec '
-      setup_file=$1; task=$2; mode=$3; shift 3
+      setup_file=$1; shift
       source_ros_setup() { source "$setup_file"; }
       source_ros_setup
-      exec /usr/bin/python3 -B scripts/lab_session.py "$mode" "$task" "$@"
-    ' lab "$ROS_SETUP" "$task" "$mode" "$@" ;;
-  --help|-h) usage ;;
+      exec /usr/bin/python3 -B scripts/lab_session.py "$@"
+    ' lab "$ROS_SETUP" "$mode" "$task" "$@" ;;
+  --help|-h) [[ $# == 1 ]] || exit 2; usage ;;
   *) usage >&2; exit 2 ;;
 esac

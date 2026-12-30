@@ -274,8 +274,12 @@ def auto_eligible(task, data):
     return task in ("reach", "hammer")
 
 
-def policy_output(task, trial=None):
+def policy_output(task, trial=None, *, review=False):
     parent = ROOT / "outputs"
+    if review:
+        if task not in WINDOW_TASKS or trial is not None:
+            raise ValueError("Review requires a window task without --trial")
+        return parent / ("window_review_" + uuid.uuid4().hex)
     if trial is not None:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", trial):
             raise ValueError("--trial requires a name of 1-80 characters starting with a letter or digit")
@@ -286,15 +290,11 @@ def policy_output(task, trial=None):
 
 
 def policy(ros, string, task="reach", *, review=False, trial=None):
-    if review and task not in WINDOW_TASKS:
-        raise ValueError("Review requires a window task")
+    output = policy_output(task, trial, review=review)
     session_grip(task)
     endpoint = "open" if task in DYNAMIC_TASKS else "closed"
     label = task.upper()
     directory = Path(os.environ["ROS_STATE_DIR"])
-    output = policy_output(task, trial)
-    if review:
-        output = ROOT / "outputs" / ("window_review_" + uuid.uuid4().hex)
     owned = model = once = reports = None
     messages = deque(maxlen=4)
     result = {}
@@ -322,12 +322,13 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
         env = os.environ.copy()
         env["PANDA_PARENT_SUMMARY"] = "1"
         env.pop("PYTHONPATH", None)
+        python = [env["REACH_POLICY_PYTHON"], "-B"]
         if review:
             # No action publisher, authorization, or ready topic in diagnostic mode.
-            subprocess.run([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/window_review.py",
+            subprocess.run([*python, "scripts/window_review.py",
                             str(output), "--task", task], env=env, check=True)
             return
-        model = subprocess.Popen([os.environ["REACH_POLICY_PYTHON"], "-B", "scripts/lab_task.py", "policy",
+        model = subprocess.Popen([*python, "scripts/lab_task.py", "policy",
                                   "--task", task, "--inference-only",
                                   "--visualize", "--checkpoint", str(bundled_checkpoint(task)),
                                   "--output", str(output)], env=env)
@@ -443,7 +444,7 @@ def policy(ros, string, task="reach", *, review=False, trial=None):
                                 print(f"{label} READY. A pending Opti grant can start motion now.", flush=True)
                             else:
                                 print(f"{label} manual mode only. Automatic start unavailable.", flush=True)
-                            print(f"Manual start only if no waiter is active: check", output / "setup.png",
+                            print("Manual start only if no waiter is active: check", output / "setup.png",
                                   f"then on Opti: {command(task)} run --reviewed-home", flush=True)
                         ready.publish(session)
                         if once is not None:
@@ -497,10 +498,8 @@ if __name__ == "__main__":
     try:
         if mode in ("preview_ready", "run_when_ready"):
             run_once(rospy, String, task, preview=mode == "preview_ready")
-        elif mode == "review":
-            policy(rospy, String, task, review=True)
-        elif mode == "policy":
-            policy(rospy, String, task, trial=trial)
+        elif mode in ("policy", "review"):
+            policy(rospy, String, task, review=mode == "review", trial=trial)
         elif mode == "run":
             run(rospy, String, task)
         else:

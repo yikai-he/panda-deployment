@@ -502,6 +502,12 @@ def test_trial_storage(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "ROOT", tmp_path)
     root = tmp_path / "outputs"
     assert session.policy_output("reach").parent == root
+    review = session.policy_output("window_close", review=True)
+    assert review.parent == root and review.name.startswith("window_review_")
+    with pytest.raises(ValueError, match="Review requires"):
+        session.policy_output("reach", review=True)
+    with pytest.raises(ValueError, match="Review requires"):
+        session.policy_output("window_open", "trial", review=True)
     for name in ("", ".", "..", "/tmp", "a/b", "a b", "a" * 81):
         with pytest.raises(ValueError):
             session.policy_output("reach", name)
@@ -533,6 +539,9 @@ def test_trial_cli(tmp_path):
     cmd = [scripts / "lab", "reach", "policy"]
     assert subprocess.check_output(cmd).strip() == b"policy reach"
     assert subprocess.check_output(cmd + ["--trial", "E1"]).strip() == b"policy reach --trial E1"
+    assert subprocess.check_output([scripts / "lab", "window_open", "review"]).strip() == b"review window_open"
+    for malformed in (["policy --trial E1"], ["review", "--trial", "E1"], ["run --reviewed-home"]):
+        assert subprocess.run([scripts / "lab", "window_open", *malformed]).returncode == 2
     for args in (["--trial"], ["--trial", ""], ["--trial", "E1", "extra"]):
         assert subprocess.run(cmd + args).returncode != 0
 

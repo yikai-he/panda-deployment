@@ -308,20 +308,6 @@ class Limits:
         return replace(limits, tcp_offset_ee_m=CLOSED_OFFSET)
 
     @classmethod
-    def load_offline(cls, path=None):
-        """A complete study file replaces the default. Position-only overrides inherit other fields."""
-        source = "simulation_default" if path is None else "offline_explicit"
-        path = SIMULATION_DEFAULT if path is None else Path(path).resolve()
-        config = read_limits(path)
-        if source == "offline_explicit" and set(config) <= {"offline_only", "position_limits"}:
-            overrides = config.get("position_limits")
-            if not isinstance(overrides, dict) or not overrides:
-                raise ValueError("offline overrides require a nonempty position_limits object")
-            config = read_limits(SIMULATION_DEFAULT)
-            config["position_limits"].update(overrides)
-        return cls._parse(config, path, source)
-
-    @classmethod
     def _parse(cls, config, path, source, first_move=False, require_approved_dynamics=False, reach_only=False):
         safety = config.get("safety", config)
         low = finite_vector(safety.get("workspace_min_base_m"), 3, "workspace_min_base_m")
@@ -365,13 +351,6 @@ class Limits:
 
     def contains(self, point):
         return all(a <= value <= b for value, a, b in zip(point, self.workspace_min, self.workspace_max))
-
-    @property
-    def task_target_speed_m_s(self):
-        return self.dynamics.velocity_m_s / math.sqrt(3)
-
-    def push_increment_m(self, period_ns):
-        return self.task_target_speed_m_s * period_ns / 1e9
 
     def validator_limits(self):
         """Fixed version-1 Reset wire fields, independent of internal configuration layout."""
@@ -523,27 +502,6 @@ def check_state(sample, raw, previous, limits, *, active=False):
 def orientation_error(a, b):
     dot = sum(x * y for x, y in zip(a, b))
     return 2 * math.acos(min(1.0, abs(dot)))
-
-
-class ActiveTargetError(ValueError):
-    """The measured EE is too far from the already active target."""
-
-
-def check_motion_envelope(sample, start, target, limits, *, stream):
-    """Check the active target on the current sample, independently of admission."""
-    actual = sample.ee_position_base_m
-    error = math.dist(actual, target)
-    if error > limits.target_error_limit_m:
-        raise ActiveTargetError("measured EE exceeded the motion bounds")
-    if not stream and math.dist(actual, start.ee_position_base_m) > limits.motion_displacement_limit_m:
-        raise ValueError("measured EE exceeded the motion bounds")
-    limit = limits.stream_orientation_limit_rad if stream else ORIENTATION_TOLERANCE_RAD
-    angle = orientation_error(sample.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw)
-    # acos can round the exact boundary a few ulps above the threshold.
-    if angle > limit + 1e-12:
-        raise ValueError(f"EE orientation deviation from start {math.degrees(angle):.6f} deg "
-                         f"exceeds {math.degrees(limit):g} deg")
-    return error
 
 
 def commanded_pose(raw):

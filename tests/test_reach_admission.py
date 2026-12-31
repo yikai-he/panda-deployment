@@ -10,6 +10,8 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from offline_experiments.motion import ActiveTargetError, check_motion_envelope, task_target_speed_m_s
+
 from panda_deployment.controller import validate_lab_start
 from panda_deployment.gripper import ROBOTIQ_MAX_AGE_NS
 from panda_deployment import franky_motion as fm
@@ -100,7 +102,7 @@ def test_separate_velocity_supervision(tmp_path):
     new = load(tmp_path, dict(site, measured_ee_speed_limit_m_s=.004))
     assert old.max_speed == .010 and new.max_speed == .004
     assert new.dynamics.factors == old.dynamics.factors
-    assert new.task_target_speed_m_s == old.task_target_speed_m_s
+    assert task_target_speed_m_s(new) == task_target_speed_m_s(old)
     assert configuration_summary(new, "action-task")["measured_ee_speed_limit_m_s"] == .004
     sample = SimpleNamespace(ee_position_base_m=(.5, .5, .5), current_errors=(), robot_mode="Idle",
                              estimated_cartesian_velocity_base=SimpleNamespace(linear_m_s=(.003,.003,0)))
@@ -149,8 +151,8 @@ def test_offline_envelope_reports_reversal_at_target_limit(tmp_path):
     sample = SimpleNamespace(ee_position_base_m=(.5,)*3)
     d.reversal_sample(.048654)
     assert d.reversal_peak_m > limits.target_error_limit_m
-    with pytest.raises(fm.ActiveTargetError):
-        fm.check_motion_envelope(sample, sample, target, limits, stream=True)
+    with pytest.raises(ActiveTargetError):
+        check_motion_envelope(sample, sample, target, limits, stream=True)
 
 
 def test_lab_contract_is_bound_to_physical_layout():
@@ -293,11 +295,11 @@ def test_offline_envelope_stream_orientation(task, stream, degrees, allowed):
                                ee_quaternion_base_xyzw=(math.sin(half), 0., 0., math.cos(half)))
     args = pose(10 + degrees), pose(10), fm.LAB_HOME_EE, limits
     if allowed:
-        assert fm.check_motion_envelope(*args, stream=stream) == 0.
+        assert check_motion_envelope(*args, stream=stream) == 0.
     else:
         bound = 3 if stream else 1
         with pytest.raises(ValueError, match=rf"orientation deviation from start {degrees:.6f} deg exceeds {bound} deg"):
-            fm.check_motion_envelope(*args, stream=stream)
+            check_motion_envelope(*args, stream=stream)
 
 
 @pytest.mark.parametrize("mode,policy", [

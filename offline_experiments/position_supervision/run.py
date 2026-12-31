@@ -14,7 +14,7 @@ import numpy as np
 import yaml
 from statistics import fmean
 
-from panda_deployment.franky_motion import Limits
+from offline_experiments.motion import load_offline
 from .baseline import ROOT
 from .extras import floats, regions, log_inventory
 from .metrics import replay, summarize, aggregate, detection, groups
@@ -55,7 +55,7 @@ def oracle(episodes):
 def run(cfg, selected, out):
     episodes, sensors, sweeps = [], [], []
     counts = Counter()
-    limits = Limits.load_offline(out/'config.json')
+    limits = load_offline(out/'config.json')
     with gzip.open(out/'timestep_metrics.csv.gz','xt',compresslevel=3,newline='') as ticks, (
             gzip.open(out/'disagreement_cases.csv.gz','xt',compresslevel=3,newline='')) as flags:
         for i,(exp,task,name,options) in enumerate(scenarios(cfg,selected),1):

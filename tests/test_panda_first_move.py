@@ -8,6 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from offline_experiments.motion import task_target_speed_m_s
+
 from helpers.limits import equal_positions
 from maintenance import panda_cartesian_move as cli, panda_first_move as first_move
 
@@ -142,7 +144,7 @@ def test_approved_dynamics_use_cartesian_sdk_limits_without_changing_first_move(
     hardware = franky_motion.Limits.load(path)
     assert hardware.max_speed == 0.02
     assert hardware.translation_budget_m == 0.01
-    assert hardware.task_target_speed_m_s / 8 == pytest.approx(0.02 / (math.sqrt(3) * 8))
+    assert task_target_speed_m_s(hardware) / 8 == pytest.approx(0.02 / (math.sqrt(3) * 8))
     assert hardware.dynamics_factors == pytest.approx(tuple(
         value / (base * math.sqrt(3)) for value, base in zip((0.02, 0.05, 0.5), (0.68, 1.6, 416.0))
     ))

@@ -4,6 +4,7 @@ from itertools import product
 
 import numpy as np
 
+from offline_experiments.motion import push_increment_m
 from .baseline import adapter, candidate, supervision, admission, advance
 
 MODELS = ['ideal', 'fast', 'slow', 'delay', 'velocity', 'acceleration', 'slow_reverse']
@@ -114,7 +115,7 @@ def episode(cfg, limits, exp, task, name, *, axis='X', bias=0, amplitude=None, a
         cand = candidate(ad, m, a*u_action, limits, hz)
         t = np.asarray(cand.candidate_ee_target_base_m)
         requested = ad.base_from_world[:3,:3] @ np.asarray(cand.delta_policy_world_m)
-        limited = cap(requested, limits.task_target_speed_m_s*round(1e9/hz)/1e9) if task == 'Push' else requested
+        limited = cap(requested, push_increment_m(limits, round(1e9/hz))) if task == 'Push' else requested
         delta = t-(m if task == 'Reach' or prev is None else prev)
         reason, check = admission(task, m, c, t, origin if prev is None else None, limits)
         accepted = not halted and not stop and not reason

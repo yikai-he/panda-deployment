@@ -11,7 +11,7 @@ from typing import Optional, TYPE_CHECKING
 from .perception.transforms import transform_point
 from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, HARDWARE_POLICIES, LAB_REACH_RADIUS_M, STREAM_POLICIES
 from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ, episode_outcome
-from .franky_motion import ActiveTargetError, ee_distances, orientation_error, translation_delta
+from .franky_motion import ee_distances, orientation_error, translation_delta
 
 if TYPE_CHECKING:
     from .action_adapter import Candidate
@@ -653,8 +653,6 @@ class EpisodeDiagnostics:
     def fail(self, code, reason=None, *, sdk=False, category=None):
         if not self.open:
             return
-        if isinstance(reason, ActiveTargetError):
-            category = "active_target_error"
         if isinstance(reason, BaseException):
             try:
                 reason = repr(reason) if sdk else str(reason)

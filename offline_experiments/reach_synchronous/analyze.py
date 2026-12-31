@@ -5,14 +5,15 @@ import hashlib
 import json
 from pathlib import Path
 import numpy as np
-from offline_experiments.reach_ruckig.supervision_5b import Limits, runs
+from offline_experiments.reach_ruckig.supervision_5b import runs
+from offline_experiments.motion import load_offline
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "results"
 A = ROOT.parent / "policy_supervision/results/study01/trajectories/reach"
 B = ROOT.parent / "reach_ruckig/results"
 CFG = json.loads((OUT / "config.json").read_text())
-LIMITS = Limits.load_offline()
+LIMITS = load_offline()
 HZ = CFG["physics_hz"]
 SPECIAL = (16, 27, 51, 96, 99)
 

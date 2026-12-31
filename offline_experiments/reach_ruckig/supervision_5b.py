@@ -8,9 +8,10 @@ import sys
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from panda_deployment.diagnostics import configuration_summary
-from panda_deployment.franky_motion import Limits
+from offline_experiments.motion import load_offline
 
 
 def runs(mask):
@@ -21,7 +22,7 @@ def main():
     root = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limits", type=Path, help="offline reference or position_limits overrides")
-    limits = Limits.load_offline(parser.parse_args().limits)
+    limits = load_offline(parser.parse_args().limits)
     print(json.dumps(configuration_summary(limits, "offline"), allow_nan=False))
     with (root / "results/episodes.csv").open() as f:
         rows = {int(r["row"]): r for r in csv.DictReader(f) if r["group"] == "B"}

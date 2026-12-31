@@ -6,13 +6,13 @@ import math
 import numpy as np
 from offline_experiments.position_supervision import baseline as A, analysis as prior
 from offline_experiments.position_supervision.scenarios import cap
-from panda_deployment.franky_motion import Limits
+from offline_experiments.motion import load_offline, push_increment_m, task_target_speed_m_s
 from panda_deployment.control_protocol import RobotMeasurement
 from .common import HERE, CFG
 
 SOURCE = HERE.parent / "position_supervision/config.json"
 BASE = json.loads(SOURCE.read_text())
-LIMIT = Limits.load_offline(SOURCE)
+LIMIT = load_offline(SOURCE)
 L = LIMIT.translation_budget_m
 if not (L == LIMIT.initial_displacement_limit_m == LIMIT.tracking_error_limit_m == LIMIT.target_error_limit_m):
     raise ValueError("Phase 3B frozen shadow probes require equal position limits")
@@ -60,7 +60,7 @@ def positions(task, tcp):
 def targets(task, m, actions, hz):
     ad = A.adapter(task.title())
     push = task == "push"
-    step = LIMIT.task_target_speed_m_s * round(1e9 / hz) / 1e9 if push else None
+    step = push_increment_m(LIMIT, round(1e9 / hz)) if push else None
     t = []
     rate = []
     box = []
@@ -252,7 +252,7 @@ def response(task, d, hz, model, idx, new):
                 commanded_orientation=A.Q,
                 allow_stationary=True,
                 require_seed_in_bounds=task == "push",
-                max_increment_m=LIMIT.task_target_speed_m_s * dt if task == "push" else None,
+                max_increment_m=task_target_speed_m_s(LIMIT) * dt if task == "push" else None,
             )
             previous = t
             t = np.array(cand.candidate_ee_target_base_m)

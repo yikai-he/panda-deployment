@@ -8,11 +8,11 @@ import pytest
 
 from offline_experiments.position_supervision import analysis, baseline, metrics, scenarios
 from offline_experiments.position_supervision.run import HERE, oracle
-from panda_deployment.franky_motion import Limits
+from offline_experiments.motion import load_offline
 
 CONFIG = HERE/'config.json'
 CFG = json.loads(CONFIG.read_text())
-LIMITS = Limits.load_offline(CONFIG)
+LIMITS = load_offline(CONFIG)
 
 
 def test_geometry():

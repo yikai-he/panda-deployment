@@ -8,7 +8,8 @@ import yaml
 
 from panda_deployment.action_adapter import ActionAdapter
 from panda_deployment.control_protocol import RobotMeasurement
-from panda_deployment.franky_motion import check_motion_envelope, check_motion_safety, check_translation
+from offline_experiments.motion import check_motion_envelope, push_increment_m
+from panda_deployment.franky_motion import check_motion_safety, check_translation
 
 ROOT = Path(__file__).resolve().parents[2]
 Q = (0., 0., 0., 1.)
@@ -30,7 +31,7 @@ def candidate(ad, m, action_base, limits, hz):
     push = ad.control.reference != 'measured'
     return ad.preview([*world, 0.], measurement=measurement, commanded_orientation=Q,
                       require_seed_in_bounds=push, allow_stationary=True,
-                      max_increment_m=limits.task_target_speed_m_s * round(1e9/hz) / 1e9 if push else None)
+                      max_increment_m=push_increment_m(limits, round(1e9/hz)) if push else None)
 
 
 def supervision(task, m, c, origin, previous, velocity, limits):

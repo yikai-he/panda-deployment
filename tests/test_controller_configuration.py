@@ -8,6 +8,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from offline_experiments.motion import load_offline, push_increment_m, task_target_speed_m_s
+
 from maintenance import episode_reset as er
 from panda_deployment import franky_motion as fm
 from panda_deployment.diagnostics import EpisodeDiagnostics
@@ -36,7 +38,7 @@ def test_resolved_motion(tmp_path, config, source, norms, factors, increment):
     assert (d.source, d.factors) == (source, factors)
     assert limits.dynamics_profile == (source, *norms[1:])
     assert fm.measured_velocity_limit_m_s(limits) == norms[0]
-    assert limits.push_increment_m(50_000_000) == increment
+    assert push_increment_m(limits, 50_000_000) == increment
     assert d.reference == ((.68, 1.6, 416.) if source == "approved_dynamics" else (1.7, 13., 6500.))
     sdk = Mock()
     target, q = (.25, .125, .5), (0., 0., 0., 1.)
@@ -184,7 +186,7 @@ def test_incomplete_or_invalid_roles(tmp_path, field):
 
 def test_simulation_defaults_and_connection_guard(monkeypatch):
     from panda_deployment.diagnostics import configuration_summary
-    limits = fm.Limits.load_offline()
+    limits = load_offline()
     row = configuration_summary(limits, "offline")
     assert row["configuration_source"] == "simulation_default"
     assert Path(row["configuration_path"]) == fm.SIMULATION_DEFAULT
@@ -205,12 +207,12 @@ def test_simulation_defaults_and_connection_guard(monkeypatch):
 def test_offline_position_overlay_is_independent(tmp_path, role):
     path = tmp_path / "override.json"
     path.write_text(json.dumps({"position_limits": {role: .013}}))
-    limits = fm.Limits.load_offline(path)
+    limits = load_offline(path)
     assert limits.configuration_source == "offline_explicit"
     assert limits.configuration_path == str(path.resolve())
     assert getattr(limits, role) == .013
     assert sorted([limits.tracking_error_limit_m, limits.target_error_limit_m]) == [.013, .020]
-    assert getattr(fm.Limits.load_offline(), role) == .020
+    assert getattr(load_offline(), role) == .020
     with pytest.raises(ValueError):
         fm.Limits.load(path, reach_only=True, require_approved_dynamics=True)
 
@@ -221,7 +223,7 @@ def test_invalid_offline_override_cannot_fall_back(tmp_path, bad, role):
     path = tmp_path / "invalid.json"
     path.write_text(json.dumps({"position_limits": {role: bad}}))
     with pytest.raises(ValueError, match=role):
-        fm.Limits.load_offline(path)
+        load_offline(path)
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -293,7 +295,7 @@ def test_direct_motion_factors_preserve_site_behavior(tmp_path):
     assert direct.validator_limits() == old.validator_limits()
     assert direct.dynamics.planner_axis_limits == old.dynamics.planner_axis_limits
     assert factors(direct) == factors(old)
-    assert direct.task_target_speed_m_s == pytest.approx(old.task_target_speed_m_s)
+    assert task_target_speed_m_s(direct) == pytest.approx(task_target_speed_m_s(old))
     info = configuration_summary(direct, "action-task")
     assert info["dynamics_source"] == "relative_dynamics_factor"
     assert info["relative_dynamics_factor"] == APPROVED_FACTORS

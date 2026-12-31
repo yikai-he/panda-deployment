@@ -329,5 +329,5 @@ def threshold_report(meta, rows):
     for event in meta.get("gripper_events", ()):
         if event["event"] in ("robotiq_ack_timeout", "robotiq_echo_lost"):
             lines.append(f"{event['event']}  rPR={event.get('rPR')} gPR={event.get('gPR')}"
-                         f" elapsed={event.get('elapsed_ms')} ms  ack deadline={ROBOTIQ_ACK_TIMEOUT_NS/1e6:g} ms")
+                         f" elapsed={event.get('elapsed_ms')} ms  echo warning={ROBOTIQ_ACK_TIMEOUT_NS/1e6:g} ms")
     return "\n".join(lines)

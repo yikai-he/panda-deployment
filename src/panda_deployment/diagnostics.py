@@ -26,7 +26,7 @@ def configuration_summary(limits, execution_mode):
         workspace_min_base_m=limits.workspace_min, workspace_max_base_m=limits.workspace_max,
         existing_uniform_torque_threshold_nm=limits.torque_threshold,
         existing_uniform_force_threshold_n=limits.force_threshold,
-        effective_state_age_ns=limits.state_age_ns, motion_timeout_s=limits.timeout,
+        effective_state_age_ns=limits.state_age_ns, motion_timeout_s=None if execution_mode == "action-task" else limits.timeout,
         measured_ee_speed_limit_m_s=limits.max_speed,
         dynamics_source=d.source, configured_velocity_m_s=d.velocity_m_s,
         configured_acceleration_m_s2=d.acceleration_m_s2, configured_jerk_m_s3=d.jerk_m_s3,
@@ -214,7 +214,7 @@ class EpisodeDiagnostics:
         self.received_actions = 0
         self.accepted = self.rejected = self.submissions = 0
         self.first = self.last = self.first_move = self.last_move = None
-        self.motion_start = self.motion_deadline = self.final_deadline = None
+        self.motion_start = self.final_deadline = None
         self.sequence = self.requested = self.active = self.previous = self.anchor = None
         self.failure = self.sdk_exception = self.rejection = None
         self.submission_tcp = self.failed_check = None
@@ -235,7 +235,7 @@ class EpisodeDiagnostics:
         self.opening_event = None
         self.gripper_events = deque(maxlen=1024)
         self.gripper_feedback = deque(maxlen=4096)
-        self.echo_count = self.echo_over_period = self.pre_echo_skips = 0
+        self.echo_count = self.echo_over_period = 0
         self.last_echo_ns = None
         self.after_echo_ns = self.after_echo_count = 0
         self.echo_sum_ms = self.echo_max_ms = self.peak_tracking_m = 0.
@@ -586,7 +586,7 @@ class EpisodeDiagnostics:
                 robot_state_age_ms=age * 1000 if age is not None else None,
                 time_since_last_accepted_action_ms=(now - self.last) / 1e6 if self.last is not None else None,
                 motion_elapsed_s=_seconds(now, self.motion_start),
-                remaining_motion_deadline_s=_seconds(self.motion_deadline, now),
+                remaining_motion_deadline_s=None,
                 remaining_finalization_deadline_s=_seconds(self.final_deadline, now),
                 observed_action_acceptance_hz=_rate(self.accepted, self.first, self.last),
                 observed_arm_submission_hz=_rate(self.submissions, self.first_move, self.last_move),
@@ -623,7 +623,7 @@ class EpisodeDiagnostics:
                     max_ack_ms=self.echo_max_ms if self.echo_count else None,
                     mean_echo_to_next_send_ms=(self.after_echo_ns / self.after_echo_count / 1e6
                                                if self.after_echo_count else None),
-                    pre_echo_skips=self.pre_echo_skips)
+                    pre_echo_skips=0)
                 row["peak_tracking_error_m"] = self.peak_tracking_m
                 row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None
                 row["dynamic_tcp"] = None

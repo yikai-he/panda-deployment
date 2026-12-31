@@ -21,7 +21,7 @@
 1. Opti 的 [start_controller](../../scripts/lab_task.py) 依次运行 SDK 检查及启动错误恢复、任务 Home 和按需准备夹爪端点。错误恢复和 Home 共用一次 FCI 连接，成功后才启动 [ROS 节点](../../launch/panda_hardware_controller.launch)。初始化可能运动，常驻控制器的本地停止通道此时尚未建立。
 2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_task_log=log)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
 3. Opti 默认经 `run_once` 等待新策略 READY 后发送一次授权。控制器显式指定 `--preview-ready` 时只验证 READY，不发送授权。[本地套接字](../../src/panda_deployment/controller_ipc.py)只接受匹配当前会话且未过期的单轮启动消息，停止优先。预演和只读模式不接受运动启动消息。独立 `run`、`--authorize-task` 和 `--authorize-motion-test` 已退役。保留 `lab TASK stop`。
-4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显、暂停恢复、制动及停止确认。
+4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显诊断、暂停恢复、制动及停止确认。
 
 ## Opti 控制循环
 
@@ -82,7 +82,7 @@ P1 的[控制循环测试](../../tests/test_hardware_execution.py) 在禁用旧�
 
 | 阶段 | 触发条件 | Lab 行为 |
 |---|---|---|
-| 首步前 | 实测 EE 相对授权位置漂移 > 45 mm | 记录原点漂移告警，保留首步停稳检查 |
+| 首步前 | 实测 EE 相对授权位置漂移 > 45 mm | 记录原点漂移告警，无首步停稳窗口，仍核对 Idle 与有效反馈 |
 | 目标提交 | 目标与当前指令的姿态差 > 0.0001 rad | 拒绝该目标，约束 XYZ 策略保持姿态 |
 | 运动中 | 实测 EE 相对运动起点的完整旋转角 > 3° | 记录姿态告警，末步制动也记录 |
 | 机械臂状态 | 模式不符或当前错误非空 | 优先报告模式或错误。当前错误可能已经包含硬件反射 |

@@ -33,9 +33,9 @@ def intermediate_position(actual):
     return ROBOTIQ_POSITION_TOLERANCE < actual < (_closed_gpo or 255) - ROBOTIQ_POSITION_TOLERANCE
 
 
-def _at_target(r, position):
+def _at_target(r, position, *, require_echo=True):
     if (not robotiq_ready(r) or r["gGTO"] != 1 or r["gOBJ"] != 3
-            or r["gPR"] != position):
+            or (require_echo and r["gPR"] != position)):
         return False
     if position == 255 and _closed_gpo is not None:
         return r["gPO"] == _closed_gpo
@@ -75,17 +75,18 @@ def lab_open(sample, now):
             and r["gPR"] == 0 and r["gPO"] <= ROBOTIQ_POSITION_TOLERANCE)
 
 
-def grip_outcome(sample, grip_sent, grip_sent_ns):
+def grip_outcome(sample, grip_sent, grip_sent_ns, *, require_echo=True):
     if not gripper_fresh(sample, time.monotonic_ns()):
         return None, None
     registers = sample["registers"]
     actual = registers["gPO"]
     if (sample["host_observed_monotonic_ns"] < grip_sent_ns or registers["gGTO"] != 1
-            or registers["gPR"] != grip_sent):
+            or (require_echo and registers["gPR"] != grip_sent)
+            or (not require_echo and sample["host_observed_monotonic_ns"] == grip_sent_ns)):
         return None, actual
     if registers["gOBJ"] == 2 and actual <= grip_sent:
         return "closing_contact", actual
-    if _at_target(registers, grip_sent):
+    if _at_target(registers, grip_sent, require_echo=require_echo):
         return "at_target", actual
     return ("opening_contact" if registers["gOBJ"] == 1 else None), actual
 
@@ -241,14 +242,7 @@ class TargetEcho:
         self.target = target
         self.sent_ns = sent_ns
         self.ack_ns = None
-        self.delayed = False
-
-    def hold_reason(self, stamp):
-        if self.ack_ns is None:
-            return "awaiting_echo"
-        if self.delayed and stamp < self.ack_ns:
-            return "pre_echo_state"
-        return None
+        self.delayed = self.timed_out = self.lost = False
 
     def observe(self, sample, now, next_tick, event):
         # Caller checks connection, fault byte and sample freshness every poll.
@@ -262,35 +256,36 @@ class TargetEcho:
                   ack_ms=None if self.ack_ns is None else (self.ack_ns - self.sent_ns) / 1e6,
                   **r)
 
-        if self.ack_ns is not None:
-            if not echo:
-                log("ERROR", "robotiq_echo_lost")
-                return "robotiq_target_not_acknowledged"
-        elif echo and stamp - self.sent_ns <= ROBOTIQ_ACK_TIMEOUT_NS:
+        if echo and self.ack_ns is None:
             self.ack_ns = stamp
             self.delayed = self.delayed or stamp > next_tick
             log("INFO", "robotiq_ack")
-        elif now - self.sent_ns >= ROBOTIQ_ACK_TIMEOUT_NS:
-            log("ERROR", "robotiq_ack_timeout")
-            return "robotiq_target_not_acknowledged"
+        elif self.ack_ns is not None:
+            if not echo and not self.lost:
+                log("WARNING", "robotiq_echo_lost")
+            self.lost = not echo
+        elif now - self.sent_ns >= ROBOTIQ_ACK_TIMEOUT_NS and not self.timed_out:
+            self.timed_out = self.delayed = True
+            log("WARNING", "robotiq_ack_timeout")
         elif now >= next_tick and not self.delayed:
             self.delayed = True
-            log("WARNING", "robotiq_waiting_for_echo")
-        return None
+            log("INFO", "robotiq_waiting_for_echo")
 
 
 class RegistrationGrip:
     """Observe a stopped Robotiq without opening, resetting or re-squeezing."""
     def __init__(self, sample, target, sent_ns, now):
         r = sample["registers"]
-        if (target is None or sample["host_observed_monotonic_ns"] < sent_ns
-                or r["gGTO"] != 1 or r["gPR"] != target):
-            raise RuntimeError("unconfirmed gripper command at pause")
-        if r["gOBJ"] == 3 and not _at_target(r, target):
-            raise RuntimeError("unconfirmed endpoint at pause")
+        if target is None:
+            raise RuntimeError("Missing gripper command at pause")
         self.target = target
         self.start = now
-        self.moving = r["gOBJ"] == 0
+        # A previous goal may still be in flight. Stop explicitly in that case
+        # and verify gGTO plus independent gPO samples before allowing resume.
+        self.moving = (sample["host_observed_monotonic_ns"] <= sent_ns or r["gGTO"] != 1
+                       or r["gOBJ"] == 0 or r["gPR"] != target)
+        if not self.moving and r["gOBJ"] == 3 and not _at_target(r, target):
+            raise RuntimeError("unconfirmed endpoint at pause")
         self.contact = r["gOBJ"]
         self.position = None if self.moving else r["gPO"]
         self.last = sample["host_observed_monotonic_ns"]
@@ -301,8 +296,6 @@ class RegistrationGrip:
             raise RuntimeError("gripper feedback unavailable during pause")
         r = sample["registers"]
         stamp = sample["host_observed_monotonic_ns"]
-        if r["gPR"] != self.target:
-            raise RuntimeError("gripper target changed during pause")
         if self.moving:
             # gOBJ is meaningful only with gGTO set. Require stop echo and
             # independent position samples after our single rGTO=0 command.
@@ -364,22 +357,18 @@ class TaskGripper:
             self.controller.stop("robotiq_step_failed")
             return False
 
-    def dispatch(self, requested, reply, submitted_ns, hold):
-        """Called only after XYZ acceptance. Never queue a skipped dynamic target."""
+    def dispatch(self, requested, reply, submitted_ns):
+        """Submit the latest accepted target without queuing behind register echoes."""
         if self.fixed:
-            return  # Monitor the pre-positioned tool without commanding a squeeze.
-        if hold:
-            self.controller.diagnostics.action_events[hold] += 1
-        else:
-            unchanged = requested == self.sent
-            if not self._send(requested, reply["command_sequence"]):
-                reply.update(accepted=False, rejection_reason="robotiq_step_failed")
-                hold = "failed"
-            else:
-                hold = "unchanged" if unchanged else "sent"
-        reply.update(gripper_dispatch=hold, active_robotiq_rpr=self.sent,
-                     xyz_submit_return_ns=submitted_ns, active_gripper_sent_ns=self.sent_ns)
-        if not self.progress.remaining and hold != "failed":
+            return
+        unchanged = requested == self.sent
+        sent = self._send(requested, reply["command_sequence"])
+        if not sent:
+            reply.update(accepted=False, rejection_reason="robotiq_step_failed")
+        reply.update(gripper_dispatch=("unchanged" if unchanged else "sent") if sent else "failed",
+                     active_robotiq_rpr=self.sent, xyz_submit_return_ns=submitted_ns,
+                     active_gripper_sent_ns=self.sent_ns)
+        if not self.progress.remaining and sent:
             self.record_final(self.controller.gripper_sample, time.monotonic_ns(), "submitted")
 
     def _observe_echo(self, sample, now):
@@ -388,32 +377,22 @@ class TaskGripper:
 
     def poll_echo(self, sample, now):
         if not self.dynamic or self.sent is None or self.paused is not None:
-            return False
+            return
         if not self.progress.remaining:
             self.record_final(sample, now, "braking_pending")
         if not gripper_fresh(sample, now):
             self.controller.stop("robotiq_feedback_unavailable")
-            return False
-        fault = self._observe_echo(sample, now)
-        if fault:
-            self.controller.stop(fault)
-        return self.echo.ack_ns is None
+            return
+        self._observe_echo(sample, now)
 
     def begin_pause(self):
         self.controller.pause_grip_ready = False
         self.paused = None
-        if self.echo is not None and self.echo.ack_ns is None:
-            self.controller.diagnostics.event("INFO", "pause_waiting_for_echo", rPR=self.sent,
-                                              sent_ns=self.sent_ns)
 
     def _pause_ready(self, now):
-        # The arm is already braking. Keep the original rPR deadline and
-        # never treat the previous target's feedback as a stop confirmation.
         if self.paused is None:
             if self.echo is None:
                 raise RuntimeError("Missing gripper command at pause")
-            if self.echo.ack_ns is None:
-                return False
             grip = RegistrationGrip(self.controller.gripper_sample, self.sent, self.sent_ns, now)
             if grip.moving:
                 stop_robotiq(self.publisher, self.output_type, self.sent, *self.settings)
@@ -438,7 +417,7 @@ class TaskGripper:
                 controller.log.error("Registration pause: %s", exc)
                 controller.stop("perception_pause_gripper_unsafe")
         elif (self.sent is not None and
-              grip_outcome(controller.gripper_sample, self.sent, self.sent_ns)[0] == "opening_contact"):
+              grip_outcome(controller.gripper_sample, self.sent, self.sent_ns, require_echo=False)[0] == "opening_contact"):
             controller.stop("robotiq_opening_contact")
 
     def record_final(self, sample, now, phase, issue=None):
@@ -450,22 +429,17 @@ class TaskGripper:
         if not issue and not self.healthy(sample, now):
             issue = "robotiq_stop_unconfirmed"
         elif not issue and self.dynamic:
-            issue = self._observe_echo(sample, now)
-            outcome, _ = grip_outcome(sample, last_grip, self.sent_ns)
+            self._observe_echo(sample, now)
+            outcome, _ = grip_outcome(sample, last_grip, self.sent_ns, require_echo=False)
             final_deadline = self.progress.last_message_ns + FINAL_GRIP_WAIT_NS
-            if not issue:
-                if outcome == "opening_contact":
-                    issue = "robotiq_opening_contact"
-                elif now >= self.controller.deadline_ns:
-                    issue = "motion_completion_timeout"
-                else:
-                    # Braking may outlast the grip deadline. Require timely arrival
-                    # and continued fresh endpoint feedback throughout the stop.
-                    at_endpoint = self.echo.ack_ns is not None and outcome in ("at_target", "closing_contact")
-                    self.final_arrived = at_endpoint and (
-                        self.final_arrived or sample["host_observed_monotonic_ns"] <= final_deadline)
-                    if not self.final_arrived:
-                        issue = "gripper_pending" if now < final_deadline else "robotiq_stop_unconfirmed"
+            if outcome == "opening_contact":
+                issue = "robotiq_opening_contact"
+            else:
+                # Final physical confirmation remains independent of gPR timing.
+                self.final_arrived = outcome in ("at_target", "closing_contact") and (
+                    self.final_arrived or sample["host_observed_monotonic_ns"] <= final_deadline)
+                if not self.final_arrived:
+                    issue = "gripper_pending" if now < final_deadline else "robotiq_stop_unconfirmed"
         elif not issue and not lab_closed(sample, now):
             issue = "lab_reach_gripper_not_closed"
         if self.dynamic:
@@ -477,12 +451,12 @@ class TaskGripper:
         if self.sent is None:
             return None, None
         position, sample = self.sent, self.controller.gripper_sample
-        status, actual = grip_outcome(sample, self.sent, self.sent_ns)
+        status, actual = grip_outcome(sample, self.sent, self.sent_ns, require_echo=False)
         self.sent = None
         if status in ("at_target", "closing_contact"):
             return status, actual
         if (self.paused is not None and self.paused.moving and gripper_fresh(sample, time.monotonic_ns())
-                and sample["registers"]["gPR"] == position and sample["registers"]["gGTO"] == 0
+                and sample["registers"]["gGTO"] == 0
                 and sample["host_observed_monotonic_ns"] > self.paused.start):
             return "stop_requested", actual
         if (self.publisher.get_num_connections() == 1 and isinstance(sample, dict)

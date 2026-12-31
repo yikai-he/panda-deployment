@@ -264,7 +264,6 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             if grip is not None:
                 hold_registration(request, now)
             return None
-        grip_hold = None
         resuming = controller.pause_started is not None
         if resuming or request.resume_sequence is not None:
             if (not resuming or controller.pause_sequence is None
@@ -284,17 +283,10 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         remaining = progress.limit_for(request.stop_step) - progress.accepted
         if remaining <= 0:
             return None
-        # The arm uses fresh measured feedback independently of rPR. Never
-        # replace an unacknowledged goal or replay a deferred finger command.
-        if dynamic_gripper and grip.echo is not None and not resuming:
-            stamp = fresh_stamp(request.state_sequence, now)
-            if stamp is None:
-                diag.action_events["stale_dynamic_state"] += 1
-                return None
-            grip_hold = grip.echo.hold_reason(stamp)
-            if grip_hold and remaining == 1:
-                diag.pre_echo_skips += 1
-                return None
+        if (dynamic_gripper and grip.sent is not None and not resuming
+                and fresh_stamp(request.state_sequence, now) is None):
+            diag.action_events["stale_dynamic_state"] += 1
+            return None
         skipped = request.state_sequence <= controller.last_command_sequence
         diag.skipped(now, skipped)
         if skipped:
@@ -316,7 +308,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         if not progress.remaining:
             diag.window_due_ns = progress.next_ns
         xyz_adapter.accept(candidate)
-        grip.dispatch(candidate.candidate_robotiq_rpr, reply, submitted_ns, grip_hold)
+        grip.dispatch(candidate.candidate_robotiq_rpr, reply, submitted_ns)
         if request.stop_step is not None:
             reply["stop_step"] = progress.limit
         reply.update(task_steps_remaining=progress.remaining,
@@ -325,7 +317,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                      arm_submission_hz=1e9 / arm_interval if arm_interval else None)
         return reply
 
-    def process_pending(state, now, waiting_for_echo):
+    def process_pending(state, now):
         task_active = grip is not None
         if state.valid and (state.measurement.robot_mode == "Idle" or
                             (task_active and state.measurement.robot_mode == "Move")):
@@ -335,14 +327,9 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             preview_adapter.reset()
             if execute_task and controller.status == "disarmed":
                 xyz_adapter.reset()
-        # Final actions must submit their own gripper goal. Keep the
-        # latest-only slot intact until the previous echo arrives.
-        arm_due = not waiting_for_echo or (dynamic_gripper and progress.remaining > 1)
-        if not pending or not arm_due or interrupted():
+        if not pending or interrupted():
             return state
         if task_active and now < progress.next_ns:
-            return state
-        if controller.status == "armed" and controller.waiting_for_rest(time.monotonic_ns()):
             return state
         reply = handle_action(pending.popleft(), now)
         if reply is not None:
@@ -356,11 +343,10 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                 and gripper_pub.get_num_connections() == gripper_sub.get_num_connections() == 1)
 
     def supervise_inputs(feedback, now):
-        waiting_for_echo = False
         # Observe the command before a concurrent registration hold can
         # replace its echo with the stop response. No blocking ROS waits.
         if grip is not None and controller.status == "moving":
-            waiting_for_echo = grip.poll_echo(feedback, now)
+            grip.poll_echo(feedback, now)
         if execute_task and controller.status == "moving":
             _check_sender(controller, preview_sub, progress)
         # Handle registration ahead of normal action cadence and contact
@@ -372,7 +358,6 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                 hold_registration(candidate, now)
         if grip is not None and controller.status in ("armed", "moving"):
             grip.supervise(now)
-        return waiting_for_echo
 
     def ready_to_arm():
         try:
@@ -483,7 +468,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             controller.read()
             feedback = controller.gripper_sample
             now = time.monotonic_ns()
-            waiting_for_echo = supervise_inputs(feedback, now)
+            supervise_inputs(feedback, now)
             if execute_task and not interrupted():
                 controller.supervise(policy_task=policy_task)
                 if grant:
@@ -502,7 +487,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
                 grip = None
             state = _sample_state(controller, policy_task, endpoint, arm_sequence, progress)
             if preview_adapter is not None:
-                state = process_pending(state, now, waiting_for_echo)
+                state = process_pending(state, now)
             state_pub.publish(encode(state))
             wait_s = POLL_S
             if grip is not None:

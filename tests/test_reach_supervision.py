@@ -29,7 +29,6 @@ def test_reach_active_target_excess_warns(tmp_path, monkeypatch):
     assert c.arm(policy=hc.LAB_REACH_TASK, steps=3) is None
     c.start = c.sample
     c.status = "moving"
-    c.deadline_ns = hc.time.monotonic_ns() + 1_000_000_000
     c.command = RobotCommand(c.session_id, 1, hc.time.time_ns(), COMMAND_TTL_NS,
                                 (.28, .125, .5), (0., 0., 0., 1.))
     c.diagnostics.request(1, c.command.target_ee_position_base_m)
@@ -197,7 +196,6 @@ def test_lab_reach_speed_warning_recovery_and_overrun():
     c.diagnostics.events = Mock()
     c.diagnostics.begin("unit", 1, "action-task", hc.LAB_REACH_TASK, 64, None)
     c.status = "moving"
-    c.deadline_ns = hc.time.monotonic_ns() + 10**9
     c.raw = Mock(joint_contact=(0,)*7, joint_collision=(0,)*7, cartesian_contact=(0,)*6, cartesian_collision=(0,)*6)
     c.raw.O_T_EE_c = [1,0,0,0, 0,1,0,0, 0,0,1,0, *HOME,1]
     c.stop = Mock()

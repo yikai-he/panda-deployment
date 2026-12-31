@@ -33,7 +33,7 @@
 ./scripts/lab button controller --state-only
 ```
 
-第二条命令是可选的只读诊断，采集 10 帧并保存 JSONL 后退出。常规启动不再执行这一步，也不会自动生成这份记录。核对 Idle、错误、接触、位置与姿态。采样缺口记入 `gaps_after_index_ms`，不单独阻止启动。启动判定允许各关节速度达到 0.1 rad/s，现场仍需确认机械臂已静止。它不持续发布 ROS 状态。`home_action` 仅描述采样对应的动作，不验证路径或夹爪。需要复查时将下列路径换成终端显示的实际文件。
+第二条命令是可选的只读诊断，采集 10 帧并保存 JSONL 后退出。常规启动不再执行这一步，也不会自动生成这份记录。核对 Idle、错误、接触、位置与姿态。采样缺口记入 `gaps_after_index_ms`，不单独阻止启动。只读检查允许各关节速度达到 0.1 rad/s，现场仍需确认机械臂已静止。它不持续发布 ROS 状态。`home_action` 仅描述采样对应的动作，不验证路径或夹爪。需要复查时将下列路径换成终端显示的实际文件。
 
 ```bash
 /usr/bin/python3 -B scripts/controller_state_test.py button --diagnose outputs/controller_state_记录号.jsonl
@@ -105,7 +105,7 @@ ls -t outputs/contact_*.json | head -1
 - `gripper_feedback` 保存本轮总结前最近 4096 次可解码的反馈。按 `feedback_ns` 查看 gPO、相邻反馈的 `gPO_delta`、gOBJ 和估算的 `width_estimated_m`。有 `problem` 时不要用该帧估算开度。首次变化只能定位到反馈采样间隔内，可能延续上一条指令的运动。
 - 4090 和 Opti 各自使用本机单调时钟。只在同一主机内计算时间差。
 
-等待 gPR 回显时，控制器仍可接纳新鲜 XYZ，跳过新夹爪分量（`awaiting_echo`）。若延迟回显后收到的决策引用了回显前的状态，仍跳过该夹爪分量（`pre_echo_state`）。跳过的分量不排队补发。末步、暂停及 500 ms 回显超时保护维持原规则。
+每个已接受动作按最新实测开度计算 TCP。动态夹爪目标变化时直接发送，不等上一条 gPR 回显，相同目标不重发。旧日志的 `awaiting_echo`、`pre_echo_state` 已退役。只跟踪最新目标的回显，指令被替换时可能观察不到其回显。末步必须用新鲜反馈确认到位或允许的闭合接触。设备异常、过期反馈和停车未确认仍会中断。
 
 ### Hammer 下降受阻预警（只读）
 

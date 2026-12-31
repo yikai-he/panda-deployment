@@ -32,7 +32,7 @@ def synthetic_poll(task, case):
     ctrl.command = SimpleNamespace(target_ee_position_base_m=(x + (.046 if case == "target" else 0), y, z))
     ctrl.arm_position = (x - .046, y, z)
     ctrl.status = "armed" if case == "drift" else "moving"
-    ctrl.arm_until_ns = ctrl.deadline_ns = time.monotonic_ns() + 10**9
+    ctrl.arm_until_ns = time.monotonic_ns() + 10**9
     ctrl.diagnostics.begin("test", 0, ctrl.mode.value, LAB_POLICY_IDS[task], 200, ctrl.arm_position)
     return ctrl
 
@@ -157,3 +157,15 @@ def test_gripper_wait_requires_stationary_arm_before_tracking_check():
     ctrl.sample = replace(ctrl.sample, robot_mode="Move")
     with pytest.raises(RuntimeError, match="arm lost stationary confirmation during final gripper wait"):
         ctrl._brake_sample(ctrl.start, waiting_for_gripper=True)
+
+def test_lab_stream_has_no_wall_clock_deadline(monkeypatch):
+    from panda_deployment import controller
+    from panda_deployment.diagnostics import configuration_summary
+
+    ctrl = synthetic_poll("hammer", "normal")
+    assert configuration_summary(ctrl.limits, "action-task")["motion_timeout_s"] is None
+    clock = time.monotonic_ns()
+    monkeypatch.setattr(controller, "time", SimpleNamespace(monotonic_ns=lambda: clock + 121_000_000_000))
+    ctrl.supervise()
+    ctrl.stop.assert_not_called()
+    ctrl.robot.poll_motion.assert_called_once()

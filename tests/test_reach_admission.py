@@ -113,7 +113,7 @@ def test_separate_velocity_supervision(tmp_path):
             load(tmp_path, dict(site, measured_ee_speed_limit_m_s=bad))
 
 
-def test_start_requires_reviewed_task_workspace_and_rest(rig):
+def test_start_requires_reviewed_workspace_and_gripper_without_rest_gate(rig):
     with pytest.raises(ValueError, match="outside task"):
         validate_lab_start(rig.limits)
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1))
@@ -128,7 +128,7 @@ def test_start_requires_reviewed_task_workspace_and_rest(rig):
     assert ctrl.arm(policy=LAB_REACH_TASK) == "lab_reach_gripper_not_closed"
     ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(), registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=255))
     ctrl.raw.O_ddP_EE_c[0] = .01
-    assert ctrl.arm(policy=LAB_REACH_TASK) == "lab_reach_not_stationary"
+    assert ctrl._admission_issue(LAB_REACH_TASK) is None
     ctrl.raw.O_ddP_EE_c[0] = 0.
     ctrl.raw.F_T_EE = [0]*16
     assert "F_T_EE" in ctrl.arm(policy=LAB_REACH_TASK)
@@ -237,7 +237,7 @@ def test_admission_checks_start_not_reset_corridor(rig):
 @pytest.mark.parametrize("dx,angle,change,reason", [
     (.0031, 0, 0, "lab_reach_gripper_not_closed"),
     (0, math.radians(.501), 0, "lab_reach_gripper_not_closed"),
-    (0, 0, .0005, "angular speed"),
+    (0, 0, .0005, "lab_reach_gripper_not_closed"),
 ])
 def test_route_free_start_still_checks_pose(rig, dx, angle, change, reason):
     limits = replace(rig.limits, workspace_min=(.2,-.5,.1), measured_ee_speed_limit_m_s=.01)

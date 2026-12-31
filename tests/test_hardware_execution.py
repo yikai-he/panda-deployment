@@ -43,11 +43,11 @@ def test_sender_deadline_uses_active_heartbeat(monkeypatch, paused):
 
 @pytest.mark.parametrize("case,reason", [
     ("peak", "task_step_limit"), ("above_peak", "task_step_limit"),
-    ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "lab_reach_not_stationary"),
-    ("planner", "lab_reach_not_stationary"),
+    ("cancel_wait", "stop_requested"), ("spike", "task_step_limit"), ("unstable", "task_step_limit"),
+    ("planner", "task_step_limit"),
     ("hammer_pause_motion", "task_step_limit"), ("hammer_pause_contact", "task_step_limit"),
     ("hammer_pause_pending", "task_step_limit"),
-    ("hammer_pause_missing", "robotiq_target_not_acknowledged"),
+    ("hammer_pause_missing", "perception_pause_gripper_unsafe"),
     ("pause_cancel_braking", "stop_requested"),
     ("pause_cancel_timeout", "controlled_stop_failed"),
     ("hammer_pause_open", "perception_recovery_timeout"),
@@ -57,14 +57,14 @@ def test_sender_deadline_uses_active_heartbeat(monkeypatch, paused):
     ("manual", "stop_requested"), ("late_stop", "stop_requested"),
     ("disconnect", "xyz_action_sender_disconnected"), ("grip", "lab_reach_gripper_not_closed"),
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
-    ("contact", "motion_supervision_failed"), ("timeout", "motion_completion_timeout"),
+    ("contact", "motion_supervision_failed"), ("timeout", "task_step_limit"),
     *((task, "task_step_limit") for task in OBJECT_TASKS if task != "push_cube"),
     *((task + "_endpoint", "task_step_limit") for task in DYNAMIC_TASKS),
     ("push_cuboid_trace", "xyz_action_sender_disconnected"),
     *((task + "_stream", "task_step_limit") for task in DYNAMIC_TASKS),
     *((task + "_delayed", "task_step_limit") for task in DYNAMIC_TASKS),
     ("hammer_final_stale", "robotiq_stop_unconfirmed"),
-    ("hammer_final_no_ack", "robotiq_target_not_acknowledged"),
+    ("hammer_final_no_ack", "task_step_limit"),
     ("hammer_final_cancel", "stop_requested"),
     ("hammer_final_moving", "task_step_limit"),
     ("hammer_final_timeout", "robotiq_stop_unconfirmed"),
@@ -75,7 +75,7 @@ def test_sender_deadline_uses_active_heartbeat(monkeypatch, paused):
     ("hammer_echo_fault", "robotiq_feedback_unavailable"),
     ("hammer_echo_contact", "motion_supervision_failed"),
     ("hammer", "task_step_limit"), ("hammer_open_contact", "robotiq_opening_contact"),
-    ("hammer_no_ack", "robotiq_target_not_acknowledged"), ("hammer_horizon", "task_step_limit"),
+    ("hammer_no_ack", "task_step_limit"), ("hammer_horizon", "task_step_limit"),
 ])
 @pytest.mark.parametrize("direct", [False, True])
 def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
@@ -186,7 +186,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     if elapsed >= 250_000_000:
                         if case == "hammer_final_cancel":
                             grants.append(b"stop")
-                        elif case == "hammer_final_moving":
+                        elif case in ("hammer_final_moving", "hammer_final_no_ack"):
                             feedback.update(gOBJ=3)
                         elif case == "hammer_final_open":
                             feedback.update(gOBJ=1)
@@ -228,12 +228,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ros.Subscriber(hc.RESULT, str, lambda m: results.append(hc.decode(m.data)), 1)
     def receipt(m):
         r = json.loads(m.data)
-        if reason == "lab_reach_not_stationary":
-            assert not r["accepted"] and r["rejection_reason"] == reason
-            assert r["rejected_before_motion"] and r["final_controller_state"] == "fault"
-            assert ("joint 6" if case == "unstable" else "commanded Cartesian") in r["failed_check"]
-        else:
-            assert r["accepted"], r
+        assert r["accepted"], r
         receipts.append((r, clock.ns))
         if case == "manual" and not r["task_steps_remaining"]:
             grants.append(b"stop")
@@ -301,6 +296,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                     feedback.update(gGTO=commands[-1].rGTO, gOBJ=0)
                 if case == "hammer_pause_open" and s.controller_status == "moving":
                     feedback.update(gOBJ=1)
+        if feedback is not None and commands and case == "hammer_no_ack":
+            feedback.update(gPO=116, gOBJ=2)  # real closing contact, missing gPR echo
         if feedback is not None:
             ros.subscribers[hc.ROBOTIQ_INPUT](NS(**feedback))
         if s.sequence == 2:
@@ -309,7 +306,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             steps = 200 if case == "no_rearm" else 2
             if endpoint:
                 steps = 200
-            if stream or case == "hammer_no_ack":
+            if stream or case in ("hammer_no_ack", "hammer_stale_echo"):
                 steps = 200 if trace else 9
             grants.append(hc.ipc.grant_message(s.session_id, clock.ns, [steps, 20, 5]))
         if case == "preview_only":
@@ -317,14 +314,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             if s.sequence >= 5:
                 ros.closed = True
             return
-        if case == "cancel_wait" and waiting_samples:
+        if case == "cancel_wait" and s.controller_status in ("armed", "stopped"):
             if s.controller_status == "stopped":
                 ros.closed = True
             else:
                 grants.append(b"stop")
-            return
-        if reason == "lab_reach_not_stationary" and receipts and s.controller_status == "fault":
-            ros.closed = True
             return
         if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner"):
             return  # One request, as sent by the standalone test.
@@ -434,17 +428,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             (r["command_sequence"], r["active_gripper_sent_ns"], r["target_robotiq_rpr"])
             for r, _ in receipts if r["gripper_dispatch"] == "sent"]
         if stream:
-            assert len(acks) == len(sent) >= 2
-            feedback = report["gripper_feedback"]
-            assert any(row["gPO_delta"] and row["width_estimated_m"] is not None for row in feedback)
-            for cmd, ack in zip(sent, acks):
-                assert cmd["sent_ns"] == ack["sent_ns"] < ack["feedback_ns"]
-                assert ack["ack_ms"] >= 200
-                assert any(row["feedback_ns"] == ack["feedback_ns"] and row["gPR"] == cmd["rPR"]
-                           for row in feedback)
-            assert all(b["sent_ns"] >= a["feedback_ns"] for a, b in zip(acks, sent[1:]))
-            if direct:
-                assert any(r["arm_submitted"] and r["gripper_dispatch"] == "awaiting_echo" for r, _ in receipts)
+            assert len(sent) == 9
+            assert len(acks) < len(sent)
+            assert all(any(e["sent_ns"] == ack["sent_ns"] and e["rPR"] == ack["gPR"]
+                           for e in sent) for ack in acks)
+            assert report["gripper_feedback"]
         if case == "hammer_no_ack":
             assert not acks and len(sent) == 1 and events[-1]["event"] == "robotiq_ack_timeout"
     if case == "hammer_echo_contact":
@@ -457,14 +445,8 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert not robot.move.called and not receipts and not results and not commands
         assert rows[0]["final_controller_state"] == "stopped"
         return
-    if reason == "lab_reach_not_stationary":
-        assert len(rows) == len(receipts) == 1 and not results
-        assert not robot.move.called and not commands
-        assert rows[0]["termination_category"] == "start_not_stationary"
-        assert rows[0]["arm_submission_count"] == 0 and rows[0]["stop_confirmed"] is None
-        return
-    if case in ("peak", "spike", "above_peak"):
-        assert len(waiting_samples) == (4 if case == "above_peak" else 1)
+    if case in ("peak", "spike", "above_peak", "unstable", "planner"):
+        assert len(waiting_samples) == 1
     assert len(rows) == len(results) == 1
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
@@ -484,11 +466,11 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert len(switches) == 1 and robot.stop.called
         assert rows[0]["final_controller_state"] == "fault" and not rows[0]["stop_confirmed"]
     if case == "hammer_pause_pending":
-        assert switches[0] < command_times[0] + 225_000_000 <= command_times[1]
+        assert switches[0] <= command_times[1] < command_times[0] + 225_000_000
         assert len(switches) == 2 and len(receipts) == 2
     if case == "hammer_pause_missing":
         assert len(switches) == len(receipts) == 1
-        assert 500_000_000 <= command_times[-1] - command_times[0] < 525_000_000
+        assert commands[1].rGTO == 0 and command_times[1] - command_times[0] < 125_000_000
     if case.startswith("pause"):
         assert len(receipts) == (2 if case == "pause" else 1)
         if case == "pause":
@@ -505,8 +487,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             assert [c.rPR for c in commands[:2]] == [67, 69]
             assert 125_000_000 <= switches[0] - receipts[-1][1] < 150_000_000
             final = rows[0]["final_gripper"]
-            if case.endswith(("timeout", "no_ack")):
+            if case.endswith("timeout"):
                 assert 500 <= final["elapsed_ms"] < 525
+            elif case.endswith("no_ack"):
+                assert final["registers"]["gPR"] == 67
             elif case.endswith("stale"):
                 assert 300 <= final["elapsed_ms"] < 500
             else:
@@ -539,10 +523,9 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             assert len(receipts) == 9
             assert rows[0]["stop_confirmed"]
             assert rows[0]["observed_action_acceptance_hz"] > 7
-            assert rows[0]["dynamic_timing"]["echo_count"] == len(commands)
-            assert all(b-a >= 200_000_000 for a, b in zip(command_times, command_times[1:]))
-            assert receipts[1][0]["gripper_dispatch"] == "awaiting_echo"
-            assert receipts[1][0]["active_robotiq_rpr"] == 121
+            assert rows[0]["dynamic_timing"]["echo_count"] < len(commands)
+            assert all(125_000_000 <= b-a < 150_000_000 for a, b in zip(command_times, command_times[1:]))
+            assert all(r["gripper_dispatch"] == "sent" for r, _ in receipts)
             assert receipts[-1][0]["gripper_dispatch"] == "sent"
             assert [c.rPR for c in commands] == [
                 r["target_robotiq_rpr"] for r, _ in receipts if r["gripper_dispatch"] == "sent"]
@@ -552,20 +535,19 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             return
         assert commands[0].rPR == (10 if delayed else 191) and commands[0].rGTO == 1
         if case == "hammer_no_ack":
-            assert len(receipts) > 1 and len(commands) == 2
-            assert all(r["gripper_dispatch"] == "awaiting_echo" for r, _ in receipts[1:])
-            assert 500_000_000 <= command_times[-1] - command_times[0] < 525_000_000
+            assert len(receipts) == 9 and len(commands) == 1
+            assert all(r["gripper_dispatch"] == "unchanged" for r, _ in receipts[1:])
         if case.startswith("hammer_echo_") or case == "hammer_stale_echo":
-            assert len(receipts) == 1 and command_times[-1] - command_times[0] < 500_000_000
+            assert len(receipts) >= 2 and command_times[-1] - command_times[0] < 500_000_000
         assert (commands[0].rSP, commands[0].rFR) == (20, 5)
         if reason == "task_step_limit":
             if delayed:
                 assert [c.rPR for c in commands] == [10, 191]
-                assert rows[0]["dynamic_timing"]["pre_echo_skips"] == int(direct)
+                assert rows[0]["dynamic_timing"]["pre_echo_skips"] == 0
                 assert len(receipts) == 2
                 assert receipts[1][0]["submission_tcp_world_m"][2] == pytest.approx(
-                    .149 - .08 + .02 * (229 - 10) / 226)
-                assert 200_000_000 <= receipts[1][1] - receipts[0][1] < 250_000_000
+                    .149 - .08 + .02)
+                assert 125_000_000 <= receipts[1][1] - receipts[0][1] < 150_000_000
                 assert 125_000_000 <= switches[0] - receipts[1][1] < 150_000_000
                 final = rows[0]["final_gripper"]
                 assert final["elapsed_ms"] >= 200
@@ -661,21 +643,6 @@ def test_preview_ignores_grants_but_accepts_stop(monkeypatch):
     assert stop.is_set()
 
 
-def test_start_joint_limit_does_not_change_pause_or_stop_limit():
-    ctrl = hc.Controller(Mock(), Mock(), fm.Limits.lab_reach(), Mock(), mode=hc.ExecutionMode.TASK)
-    ctrl.raw = NS(O_ddP_EE_c=[0.]*6)
-    twist = NS(linear_m_s=(0.,)*3, angular_rad_s=(0.,)*3)
-    for speed, expected in [(.1, False), (-.1, False), (.1, True), (.100001, False),
-                            (0., False), (0., False), (.1, True)]:
-        ctrl.sample = NS(commanded_cartesian_velocity_base=twist, joint_velocities_rad_s=[speed]+[0.]*6)
-        ctrl._record_rest()
-        assert ctrl._rest_confirmed() is expected
-    ctrl.pause_started = 1
-    ctrl._record_rest()
-    assert not ctrl._rest_confirmed()
-    assert fm.stationary_issue([.0068]+[0.]*6) is not None
-
-
 @pytest.mark.parametrize("delay_ms", [102, 125, 204, 306, 408, 499, 500, 501])
 def test_dynamic_echo_deadline_and_timing_log(delay_ms):
     sent = 1_000_000_000
@@ -694,23 +661,19 @@ def test_dynamic_echo_deadline_and_timing_log(delay_ms):
     assert observe(50, 10, goto=0) is None
     assert observe(100, 0) is None
     assert echo.ack_ns is None
-    assert echo.hold_reason(sent) == "awaiting_echo"
     if delay_ms > 125:
         assert observe(125, 0) is None
         assert events[-1][0] == "robotiq_waiting_for_echo"
-    result = observe(delay_ms, 10, poll_lag=2_000_000)
     if delay_ms > 500:
-        assert result == "robotiq_target_not_acknowledged"
+        assert observe(500, 0) is None
         assert echo.ack_ns is None and events[-1][0] == "robotiq_ack_timeout"
-        return
+    result = observe(delay_ms, 10, poll_lag=2_000_000)
     assert result is None and events[-1][0] == "robotiq_ack"
     assert echo.delayed == (delay_ms > 125)
-    assert echo.hold_reason(echo.ack_ns - 1) == ("pre_echo_state" if echo.delayed else None)
-    assert echo.hold_reason(echo.ack_ns) is None
     assert events[-1][1]["ack_ms"] == delay_ms
     assert events[-1][1]["gPO"] == 3  # command echo does not imply arrival
     assert observe(delay_ms + 102, 10) is None
-    assert observe(delay_ms + 204, 0) == "robotiq_target_not_acknowledged"
+    assert observe(delay_ms + 204, 0) is None
     assert events[-1][0] == "robotiq_echo_lost"
 
 
@@ -803,7 +766,7 @@ def test_task_gripper_repeated_target_and_stop_across_grants(monkeypatch):
                                    dynamic=True, fixed=False, healthy=gripper.gripper_fresh, interrupted=lambda: False)
         for expected in ("sent", "unchanged"):
             reply = {"command_sequence": 1}
-            grip.dispatch(100, reply, 1, None)
+            grip.dispatch(100, reply, 1)
             assert reply["gripper_dispatch"] == expected
         assert grip.stop() == ("stop_requested", 3)
         assert grip.stop() == (None, None)

@@ -8,8 +8,8 @@ import time
 import uuid
 
 from .cartesian_home import (
-    HOME, LAB_TASK_START, check_pose, needs_wrist, LAB_REST_SAMPLES, LAB_START_JOINT_RAD_S, REST_TRANSIENT_RAD_S,
-    LAB_REST_WAIT_NS, rest_confirmed,
+    HOME, LAB_TASK_START, check_pose, needs_wrist, LAB_REST_SAMPLES, REST_TRANSIENT_RAD_S,
+    rest_confirmed,
 )
 from .control_protocol import (
     COMMAND_TTL_NS, within_ttl, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
@@ -95,7 +95,7 @@ class Controller:
         self.status = "disarmed"
         self.fault_reason = None
         self.armed_at_ns = self.arm_until_ns = self.arm_position = None
-        self.command = self.start = self.deadline_ns = None
+        self.command = self.start = None
         self.submitted_target_ee_base_m = None
         self.joined = False
         self.pause_started = self.pause_sequence = self.pause_position = None
@@ -105,8 +105,6 @@ class Controller:
         self.diagnostics = EpisodeDiagnostics()
         self.commanded_position = None
         self.rest_samples = deque(maxlen=LAB_REST_SAMPLES)
-        self.rest_deadline = None
-        self.rest_issue = None
 
     @property
     def streaming(self):
@@ -189,36 +187,6 @@ class Controller:
         return RobotState(self.session_id, self.sequence, stamp, self.status, self.measurement is not None,
                           self.measurement, self.fault_reason)
 
-    def _rest_issue(self):
-        if not planner_at_rest(self.raw, self.sample):
-            return "commanded Cartesian velocity or acceleration not at rest"
-        limit = REST_TRANSIENT_RAD_S if self.pause_started is not None else LAB_START_JOINT_RAD_S
-        return stationary_issue(self.sample.joint_velocities_rad_s, limit=limit)
-
-    def _record_rest(self):
-        issue = self._rest_issue()
-        if issue:
-            self.rest_issue = issue
-            self.rest_samples.clear()
-            return
-        # Only pause recovery retains a stricter final sample than the peak.
-        strict_issue = (stationary_issue(self.sample.joint_velocities_rad_s)
-                        if self.pause_started is not None else None)
-        self.rest_samples.append(strict_issue is None)
-        if strict_issue:
-            self.rest_issue = strict_issue
-
-    def _rest_confirmed(self):
-        return rest_confirmed(self.rest_samples)
-
-    def waiting_for_rest(self, now):
-        # Keep polling the normal loop, including stop, interlocks and action TTL.
-        if self._rest_confirmed():
-            return False
-        if self.rest_deadline is None:
-            self.rest_deadline = now + LAB_REST_WAIT_NS
-        return now < self.rest_deadline
-
     def _admission_issue(self, policy=None):
         if self.measurement is None or self.measurement.cartesian_velocity_base is None:
             return "fresh_state_and_velocity_required"
@@ -231,12 +199,6 @@ class Controller:
                 expected = start_xyzw(TASK_BY_POLICY[policy])
                 if needs_wrist(self.sample, quat, expected):
                     return "lab_reach_not_at_home"
-                issue = self._rest_issue()
-                if self.status == "armed" and self.rest_deadline is not None and time.monotonic_ns() >= self.rest_deadline:
-                    issue = issue or self.rest_issue or "stationary confirmation timed out"
-                if issue or (self.status == "armed" and not self._rest_confirmed()):
-                    self.rest_issue = issue or self.rest_issue or "insufficient consecutive stationary samples"
-                    return "lab_reach_not_stationary"
                 if policy in DYNAMIC_POLICIES:
                     if not lab_open(self.gripper_sample, time.monotonic_ns()):
                         return "dynamic_start_requires_open_gripper"
@@ -268,9 +230,6 @@ class Controller:
         self.arm_position = self.sample.ee_position_base_m
         self.submitted_target_ee_base_m = None
         self.rest_samples.clear()
-        self.rest_deadline = self.rest_issue = None
-        if policy in LAB_POLICY_IDS.values():
-            self._record_rest()
         self.status = "armed"
         self.diagnostics.begin(self.session_id, self.arm_until_ns - ARM_WINDOW_NS, self.mode.value, policy, steps,
                                self.arm_position)
@@ -330,10 +289,6 @@ class Controller:
         if not updating:
             issue = self._admission_issue(policy_task)
             if issue is not None:
-                if issue == "lab_reach_not_stationary":
-                    self.diagnostics.failed_check = self.rest_issue
-                    self.log.warning("Reach start refused: %s", self.rest_issue)
-                    return self._rejected(command, issue, category="start_not_stationary")
                 self.log.warning("Panda command refused: %s", issue)
                 return self._rejected(command, issue, category="hardware_fault")
         actual = self.sample.ee_position_base_m
@@ -361,7 +316,7 @@ class Controller:
             now = time.monotonic_ns()
             if self.pause_started is not None and (
                     self.pause_sequence is None or now - self.pause_started >= RECOVERY_NS
-                    or now - self.pause_heartbeat >= XYZ_HEARTBEAT_TIMEOUT_NS or now >= self.deadline_ns):
+                    or now - self.pause_heartbeat >= XYZ_HEARTBEAT_TIMEOUT_NS):
                 return self._rejected(command, "perception_recovery_expired", requested_distance)
             if not updating and now >= self.arm_until_ns:
                 return self._rejected(command, "arm_window_expired", requested_distance)
@@ -372,9 +327,7 @@ class Controller:
                 return self._rejected(command, "invalid_or_stale_robot_state", requested_distance)
             if not updating:
                 self.start, self.joined = self.sample, True
-                self.deadline_ns = now + int(self.limits.timeout * 1e9)
                 self.diagnostics.motion_start = now
-                self.diagnostics.motion_deadline = self.deadline_ns
             if motion is not None:
                 self.joined = False
                 self.robot.move(motion, asynchronous=True)
@@ -434,16 +387,21 @@ class Controller:
             return  # require fresh samples after the stop command joins
         if self.sample.robot_mode != "Idle":
             raise RuntimeError(f"Expected Idle after perception stop, got {self.sample.robot_mode}")
-        issue = self._rest_issue()
+        if not planner_at_rest(self.raw, self.sample):
+            raise RuntimeError("Robot not stationary after perception stop (planner still moving)")
+        velocities = self.sample.joint_velocities_rad_s
+        issue = stationary_issue(velocities, limit=REST_TRANSIENT_RAD_S)
         if issue:
             raise RuntimeError(f"Robot not stationary after perception stop ({issue})")
-        self._record_rest()
+        strict_issue = stationary_issue(velocities)
+        self.rest_samples.append(strict_issue is None)
+        settled = rest_confirmed(self.rest_samples)
         if self.pause_position is None:
-            if self._rest_confirmed():
+            if settled:
                 self.pause_position = self.sample.ee_position_base_m
                 self.log.info("Perception pause: arm stationary")
-        elif not self._rest_confirmed():
-            raise RuntimeError(f"Lost stationary confirmation during pause ({self.rest_issue})")
+        elif not settled:
+            raise RuntimeError(f"Lost stationary confirmation during pause ({strict_issue})")
         else:
             drift = math.dist(self.pause_position, self.sample.ee_position_base_m)
             if drift > self.limits.preview_tolerance:
@@ -481,18 +439,9 @@ class Controller:
             self.status = "disarmed"
             self._summary("authorization", "arm_window_expired")
             return
-        if self.status == "moving" and now >= self.deadline_ns:
-            fault = "motion_completion_timeout"
-            phase = "idle_confirmation_timeout" if self.joined else "motion_completion_timeout"
-            self.log_termination(phase, level=logging.WARNING)
-            self.diagnostics.fail(fault, phase)
-            self.stop(fault)
-            return
         try:
             if self.status == "armed":
                 self._check_lab_sample(self.sample, active=False, armed=True)
-                if policy_task in LAB_POLICY_IDS.values():
-                    self._record_rest()
                 return
 
             self._supervise_active()

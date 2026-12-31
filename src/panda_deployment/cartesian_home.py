@@ -99,7 +99,7 @@ def check_pose(sample, raw, limits, pose_limits: HomePoseLimits, *, joint=False,
     if orientation_error(sample.ee_quaternion_base_xyzw, orientation) > ORIENTATION_TOLERANCE_RAD:
         raise RuntimeError("commanded and measured EE orientations disagree")
     twist = sample.estimated_cartesian_velocity_base
-    if twist and math.hypot(*twist.angular_rad_s) > pose_limits.max_angular_speed_rad_s:
+    if not lab_stream and twist and math.hypot(*twist.angular_rad_s) > pose_limits.max_angular_speed_rad_s:
         raise RuntimeError("Cartesian Home angular speed exceeded")
     return command, orientation
 

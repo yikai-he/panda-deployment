@@ -41,7 +41,7 @@ def main():
         out.writestr("__main__.py", MAIN)
         for name in ("__init__.py", "franky_sdk.py"):
             out.write(ROOT / "src/panda_deployment" / name, "panda_deployment/" + name)
-        out.write(ROOT / "scripts/check_project_franky.py", "check_project_franky.py")
+        out.write(ROOT / "maintenance/check_project_franky.py", "check_project_franky.py")
         for path in sorted(args.sources.rglob("*")):
             if path.is_file():
                 out.write(path, "sources/" + str(path.relative_to(args.sources)))

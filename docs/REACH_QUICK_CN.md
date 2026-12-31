@@ -2,7 +2,7 @@
 
 两台电脑同步同一提交后重启控制器和策略。每轮启动 Policy 前摆放 40 mm 方块。默认用 10 个稳定样本估计方块中心的 Base XY，目标 Base Z 固定为 150 mm，以基座安装面为零点。训练时方块中心范围为 Base X 485–615 mm、Y −88–12 mm，高度在 80–250 mm 之间采样。建议在此 XY 区域摆放，核对 setup.json 和 setup.png，目标超出 TCP 工作区会拒绝就绪。回合内目标保持不变。Lab 策略执行时，实测 EE 合速度超过 40 mm/s 计入摘要，超过 80 mm/s 输出 WARNING。独立 Cartesian Home 保留速度保护。旧的本地任务、回合和限位文件不参与默认启动。
 
-按[日常启动与停止](DAILY_STARTUP.md)操作，两端任务名使用 `reach`。快捷命令 `./scripts/reach` 等价于 `./scripts/lab reach`。默认控制器只等待一次新策略。确认闭爪、Home 和本轮目标后再启动策略，REACH READY 通过即自动执行一轮。只预演时在 Opti 启动控制器时指定 `--preview-ready`，核对 `PREVIEW ONLY`。准备阶段软件 stop 不可用。
+按[日常启动与停止](DAILY_STARTUP.md)操作，两端任务名使用 `reach`。默认控制器只等待一次新策略。确认闭爪、Home 和本轮目标后再启动策略，REACH READY 通过即自动执行一轮。只预演时在 Opti 启动控制器时指定 `--preview-ready`，核对 `PREVIEW ONLY`。准备阶段软件 stop 不可用。
 
 待命时缺少新鲜、对齐的观测就会撤销就绪。仅在未授权、相机流和机器人状态会话未变时，Reach 跟踪恢复后会重新检查 10 个稳定样本，保留原始起点和目标。一旦自动启动已取消，恢复跟踪不会重新授权。物体偏移超过 10 mm、Reader 或控制器会话变更时需重新初始化。
 
@@ -20,10 +20,10 @@ Policy 窗口初始大小为 1280 × 720，可拖动缩放。按 F 切换全屏�
 
 | 命令 | 录像 |
 | --- | --- |
-| `./scripts/reach policy` | 关闭 |
-| `PANDA_VIDEO=raw ./scripts/reach policy` | raw.mp4，纯彩色画面 |
-| `PANDA_VIDEO=overlay ./scripts/reach policy` | overlay.mp4，包含窗口当前显示的标注 |
-| `PANDA_VIDEO=both ./scripts/reach policy` | 同时保存 raw.mp4 和 overlay.mp4，使用同一批显示帧 |
+| `./scripts/lab reach policy` | 关闭 |
+| `PANDA_VIDEO=raw ./scripts/lab reach policy` | raw.mp4，纯彩色画面 |
+| `PANDA_VIDEO=overlay ./scripts/lab reach policy` | overlay.mp4，包含窗口当前显示的标注 |
+| `PANDA_VIDEO=both ./scripts/lab reach policy` | 同时保存 raw.mp4 和 overlay.mp4，使用同一批显示帧 |
 
 录像由可视化子进程完成，需有图形显示。从首个 tracking 决策开始，按 8 fps 编码显示帧，保留原始分辨率，不录音或深度。显示繁忙会丢帧，重注册等待中可能重复上一帧，视频时长可能与实际时长不同。分析时序请使用日志。
 

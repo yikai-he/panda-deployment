@@ -22,7 +22,7 @@ python3 -m pip install -e '.[policy]'
 python3 -m pip install -e '.[policy,vision,yolo]'
 ```
 
-完整感知还需配置匹配的 CUDA、FoundationPose、原生扩展和相机 SDK。L515 使用下文指定的专用包，通用 `realsense` 可选依赖用于其他受支持的设备。已有环境可直接运行 `python3 scripts/check_lab_yolo.py` 核对登记表、CAD 和权重摘要。加 `--csv` 做图像评估时才会加载视觉模型。
+完整感知还需配置匹配的 CUDA、FoundationPose、原生扩展和相机 SDK。L515 使用下文指定的专用包，通用 `realsense` 可选依赖用于其他受支持的设备。已有环境可直接运行 `python3 maintenance/check_lab_yolo.py` 核对登记表、CAD 和权重摘要。加 `--csv` 做图像评估时才会加载视觉模型。
 
 ## 1. 初始化
 
@@ -49,7 +49,7 @@ python3 scripts/lab_setup.py init --with-examples
 在 configs/local/lab_measurements.yaml 只保留 l515.reference 和 l515.check。记录测量来源，并填写分布在工作区内的多组独立同名点，每组依次为彩色光学系 XYZ 和 Robot Base XYZ。已有矩阵包含彩色到深度的变换，无需再乘一次。
 
 ```bash
-python3 scripts/lab_calibrate.py configs/local/lab_measurements.yaml \
+python3 maintenance/lab_calibrate.py configs/local/lab_measurements.yaml \
   --compare configs/local/calibration.yaml --output outputs/l515-review-01
 ```
 

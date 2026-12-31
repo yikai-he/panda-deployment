@@ -29,7 +29,7 @@ OptiPlex 单机测试无需限值 JSON、Policy YAML 或 lab.env。控制器从�
 使用[固定工作区](../../docs/REAL_DEPLOYMENT_CN.md#lab-固定工作区)，保留 45 mm 跟踪及目标距离阈值、20 N·m 和 30 N 碰撞参数。静态预检仅核对配置。旧版启动命令需移除档位、限值和复位参数。独立 Cartesian Home 也使用同一份内置配置。
 
 ```bash
-/usr/bin/python3 -B scripts/check_reach_motion.py --steps 8
+/usr/bin/python3 -B maintenance/check_reach_motion.py --steps 8
 /usr/bin/python3 -B maintenance/panda_motion_test.py --zero
 /usr/bin/python3 -B maintenance/panda_motion_test.py --axis x
 ```
@@ -99,7 +99,7 @@ roslaunch panda_deployment panda_hardware_controller.launch \
 ### 离线预览
 
 ```bash
-/usr/bin/python3 -B scripts/check_reach_motion.py --steps 64
+/usr/bin/python3 -B maintenance/check_reach_motion.py --steps 64
 /usr/bin/python3 -B maintenance/panda_motion_test.py --speed-test 64
 ```
 
@@ -151,7 +151,7 @@ A=motion-test-1797793419194705056.jsonl
 在 OptiPlex 预览全部六个方向。预览不连接设备。每次实测只允许一个方向，从 Home 沿 Robot Base 单轴接近边界再返回。脚本没有整臂避障或逆解可达性保证。先按上文核实控制器、工具、往返路径、制动余量和现场急停。保持测试区域清空，尤其注意桌面、底座、线缆和夹爪。不要在路径上放置方块。
 
 ```bash
-/usr/bin/python3 -B scripts/panda_workspace_test.py
+/usr/bin/python3 -B maintenance/panda_workspace_test.py
 ```
 
 | 参数 | 方向 | 默认从 Home 移动距离 |
@@ -166,7 +166,7 @@ A=motion-test-1797793419194705056.jsonl
 默认目标距对应边界 20 mm。该余量是测试目标的几何偏移，不保证足够制动。可用 `--distance-mm` 缩短行程，短程通过仅验证所选行程。先按上文启动 action-task。终端二示例为前方 10 mm 短程测试。省略距离参数会使用表中完整行程。
 
 ```bash
-/usr/bin/python3 -B scripts/panda_workspace_test.py front --distance-mm 10 --execute
+/usr/bin/python3 -B maintenance/panda_workspace_test.py front --distance-mm 10 --execute
 ```
 
 看到等待 200 步授权后，再次核实方向和行程。终端三单次授权。授权只绑定步数，务必确保仅有本次动作发送端。回车、Ctrl+C 或上文的 `--stop` 可请求软件停止。

@@ -190,7 +190,7 @@ def test_no_stale_fit_after_detection_loss_or_freeze(decisions, tmp_path):
 def test_camera_only_nail_diagnosis(tmp_path, monkeypatch, capsys):
     import sys
     from contextlib import nullcontext
-    from scripts import hammer_nail_diagnose as cli
+    from maintenance import hammer_nail_diagnose as cli
 
     f, mask = synthetic(tilt=.1)
     local = tmp_path / "configs/local"

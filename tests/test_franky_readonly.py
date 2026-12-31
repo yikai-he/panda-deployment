@@ -177,7 +177,7 @@ def test_robotiq_registers_keep_request_encoder_and_current_separate():
 
 @pytest.fixture
 def cli():
-    path = Path(__file__).resolve().parents[1] / "scripts" / "check_franky_readonly.py"
+    path = Path(__file__).resolve().parents[1] / "maintenance" / "check_franky_readonly.py"
     spec = importlib.util.spec_from_file_location("check_franky_readonly", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

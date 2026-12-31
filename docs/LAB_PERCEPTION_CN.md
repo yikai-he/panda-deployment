@@ -21,8 +21,8 @@
 2026-12-21 已注册六份 Ultralytics 8.4.138 单类权重。见[登记清单](../configs/lab_yolo_registry.json)。五份新权重来自 Panda_YOLO_Final_Weights.zip，Cuboid 和整锤采用 retry_full50，其他三份采用 v1。保留原 Cube。模型和报告由 Git 忽略，迁移到实验室电脑时需单独复制模型。使用相同代码版本和登记表，保留现场私有配置。更换权重时同步更新登记表。
 
 ```bash
-python3 scripts/check_lab_yolo.py
-python3 scripts/check_lab_yolo.py --csv /tmp/lab_yolo_check.csv
+python3 maintenance/check_lab_yolo.py
+python3 maintenance/check_lab_yolo.py --csv /tmp/lab_yolo_check.csv
 ```
 
 第一条检查七任务的标签、CAD 和权重摘要，不需要 FoundationPose。第二条还需训练时的 Ultralytics 和同级的 thesis-data-pipeline/data 数据目录。整锤验证集位于 hammer_body/hammer_body_v1/images/val，输出必须是新文件。默认 profile 读取登记表，校验通过才加载模型。旧的 configs/local 配置应从新版模板合并 registry 和 cuboid.nms_iou 两项。
@@ -42,7 +42,7 @@ python3 tools/verify_lab_perception.py
 
 **L515 近距离深度**　Lab 共用的相机后端在每次启动 L515 数据流后、预热前将传感器的 `min_distance` 设置为 250 mm 并回读，包括硬件重置后的新数据流。选项不支持或回读不符时中止启动。关闭数据流时尝试恢复原值，恢复失败时记录警告。此设置独立于软件深度过滤和 YOLO 掩码的 35% 有效深度要求。
 
-在 4090 上单独运行 `python3 scripts/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60`，核对 `camera_startup.min_distance.actual_mm` 为 250。原值可能为 490 mm，会滤掉距离约 390 mm 的按钮帽。启动检查仅验证相机，Button 仍需核对本轮 `setup.png`、`setup.json` 中的初始位置及向下 15 mm 的目标。
+在 4090 上单独运行 `python3 maintenance/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60`，核对 `camera_startup.min_distance.actual_mm` 为 250。原值可能为 490 mm，会滤掉距离约 390 mm 的按钮帽。启动检查仅验证相机，Button 仍需核对本轮 `setup.png`、`setup.json` 中的初始位置及向下 15 mm 的目标。
 
 默认读取 `configs/local/foundationpose.yaml`。[公共模板](../configs/foundationpose.example.yaml)的路径是占位符。在私有副本中分别核实 repository、cpp_build 和环境 metaworld。实际权重目录仍待在 4090 核实。weights 留空时检查仓库 weights/ 下两个模型的 config.yml 和 model_best.pth。指定独立目录时，仓库 weights/ 仍须指向同一批文件。相对路径从部署仓库根目录解析。使用现有 GPU 环境，实际推理还需 CUDA、Ultralytics、nvdiffrast 和 FoundationPose 依赖。检查模式核对 CAD 摘要及模型路径，缺文件返回非零。实际加载时再核对模型类型与类名。
 
@@ -59,10 +59,10 @@ python3 scripts/lab_perception.py --task hammer --config "$P" --check
 在 4090 的 metaworld 环境、仓库根目录执行。只使用相机、现场外参和钉盘 YOLO，不连接 ROS、控制器或策略。先退出占用相机的程序。保持底座固定，盘面完全弹出，完整露出绿色正面。记录独立测得的盘面方向以便比较。
 
 ```bash
-python3 scripts/hammer_nail_diagnose.py --frames 120
+python3 maintenance/hammer_nail_diagnose.py --frames 120
 ```
 
-结果在终端显示的 `outputs/hammer_nail_<时间>/nail_diagnostics/` 中。独立采集完成后写入 `summary.json`。正式 Hammer 自动采零也在实验目录下生成 `nail_diagnostics/`，冻结零位后不再记录拟合。可在实验结束后运行 `python3 scripts/hammer_nail_diagnose.py --report outputs/hammer_real_<本轮ID>` 汇总。旧版只有合并错误文本的记录无法还原角度。
+结果在终端显示的 `outputs/hammer_nail_<时间>/nail_diagnostics/` 中。独立采集完成后写入 `summary.json`。正式 Hammer 自动采零也在实验目录下生成 `nail_diagnostics/`，冻结零位后不再记录拟合。可在实验结束后运行 `python3 maintenance/hammer_nail_diagnose.py --report outputs/hammer_real_<本轮ID>` 汇总。旧版只有合并错误文本的记录无法还原角度。
 
 - `fit.jsonl` 每个感知帧一行。拟合成功计算时保存朝向 Base +X 的单位法向量、夹角、两个面内主轴标准差（mm）、正交残差 RMS（mm）、掩码像素数、有效深度像素数和内点数。到达拟合步骤前失败的帧没有角度。终端显示每类首帧及每 30 帧的数值。
 - 每类首帧保存一张 PNG。左侧黄线是分割轮廓，中间是内点到拟合平面的有符号残差（蓝 −2 mm、白 0、红 +2 mm，超出饱和）。右侧横轴是盘面倾斜方向上的位置，纵轴是相对中心的 Base X，蓝点是实测内点，黄线是拟合平面截线。未得到掩码时仅显示原图，拟合前失败时不画拟合结果。

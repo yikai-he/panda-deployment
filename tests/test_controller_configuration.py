@@ -354,7 +354,7 @@ def test_direct_factors_require_one_planner_and_explicit_supervision(tmp_path):
 
 def test_numeric_motion_and_speed_diagnostics(tmp_path):
     from panda_deployment.diagnostics import configuration_summary
-    from scripts.check_reach_motion import check
+    from maintenance.check_reach_motion import check
 
     cfg = dict(BASE, relative_dynamics_factor=.05)
     with pytest.raises(ValueError, match="measured_ee_speed_limit"):

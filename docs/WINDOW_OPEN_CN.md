@@ -16,7 +16,7 @@
 [计划表](../configs/defaults/window_open_plan_20.csv)分 4 组，每组包含中心 (525, 91) 和四个偏移点 (525 ± 10, 91 ± 5) mm。每轮都从全关开始。确认机械臂停稳、旧控制器与策略已退出、现场允许进入后，在 4090 的 metaworld 环境运行
 
 ```bash
-python3 scripts/window_open_place.py --trial 1
+python3 maintenance/window_open_place.py --trial 1
 ```
 
 编号为 1 到 20。青框对齐全关时红标顶面，右侧放大图中十字对齐顶面中心。金色箭头表示沿 Base +X 的 130 mm 名义行程。按 N、P 切换，Q 退出释放相机。仅使用相机，无 ROS 指令。默认桌面 Base Z 为 0 mm，红标顶面按 CAD 高出桌面 245 mm。若桌面不同，可用 `--table-z-mm` 指定实测值。核实实物高度和外参，投影仅辅助摆放。每轮重新固定窗框，实际目标按实测起点生成。

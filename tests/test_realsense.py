@@ -15,7 +15,7 @@ import yaml
 from panda_deployment.perception import realsense, realsense_sdk
 from panda_deployment.perception.realsense import create_camera
 from panda_deployment.perception.sources import LiveFrameSource
-from scripts import check_realsense_startup
+from maintenance import check_realsense_startup
 from legacy import live_perception
 
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts.window_open_place import PLAN, guide, read_plan, render
+from maintenance.window_open_place import PLAN, guide, read_plan, render
 from panda_deployment.tasks.window import placement
 from panda_deployment import experiment_log as log
 

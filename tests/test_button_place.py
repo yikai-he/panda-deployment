@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts.button_place import cap_outline, render, targets
+from maintenance.button_place import cap_outline, render, targets
 from panda_deployment.tasks.button import button_placement
 
 

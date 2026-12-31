@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts import check_l515_table_plane as tabletop
+from maintenance import check_l515_table_plane as tabletop
 
 
 def test_historical_extrinsic_units_and_conventions(tmp_path):

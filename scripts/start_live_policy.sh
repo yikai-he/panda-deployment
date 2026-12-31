@@ -1,1 +1,0 @@
-../legacy/start_live_policy.sh

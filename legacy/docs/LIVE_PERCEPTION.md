@@ -131,7 +131,7 @@ attempt count and outcomes, reset enablement, reset request count, whether each
 request was submitted, time spent settling and waiting for re-enumeration, and
 the corresponding warm-up outcome. It also records the selected SDK and the
 active profile. `Camera ready` marks successful warm-up. Run
-`scripts/check_realsense_startup.py --camera l515 --config /path/to/perception.yaml --serial SERIAL`
+`maintenance/check_realsense_startup.py --camera l515 --config /path/to/perception.yaml --serial SERIAL`
 for a camera-only JSON report on stdout. Add `--frames 300` to capture new
 pairs after warm-up and report unique stream counters, aligned shapes, nonzero
 depth coverage, actual timestamp domains, and skew for comparable timestamps.

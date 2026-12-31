@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from scripts import check_reach_motion as motion
+from maintenance import check_reach_motion as motion
 
 
 def test_historical_bounds_and_margin(rig):

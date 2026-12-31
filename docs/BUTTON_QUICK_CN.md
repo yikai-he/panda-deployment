@@ -12,8 +12,8 @@
 conda activate metaworld
 ./scripts/lab button check
 ./scripts/panda_policy --task button
-python3 scripts/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60
-python3 scripts/button_place.py --trial 1
+python3 maintenance/check_realsense_startup.py --config configs/local/camera.yaml --camera l515 --frames 60
+python3 maintenance/button_place.py --trial 1
 ```
 
 [20 轮表](../configs/defaults/button_plan_20.csv)分为四组，每组包含中心和四个偏移位置各一次，目标偏航为 0°。每轮只改摆放编号 1 至 20。青框对齐完全释放的 65 mm 方形帽顶，右侧为顶面俯视，P/N 切换，Q 退出释放相机。桌面默认与基座安装面齐平，其他高度加 `--table-z-mm` 和实测毫米数。此图只辅助目测，不判定对齐或净空。

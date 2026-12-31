@@ -27,7 +27,7 @@ from scripts import controller_state_test, panda_cartesian_home, lab_session
 assert set(lab_setup.inspect(role="controller").values()) == {"OK"}""",
      ("panda_deployment.perception.tracker", "panda_deployment.perception.segmenter",
       "panda_deployment.perception.foundationpose")),
-    ("""from scripts import check_lab_yolo as check
+    ("""from maintenance import check_lab_yolo as check
 check.task_resources(check.TASKS, check.ROOT / "configs/lab_perception.yaml")""",
      ("numpy", "panda_deployment.perception.lab_pipeline")),
     ("""from scripts import lab_task
@@ -36,6 +36,8 @@ assert lab_task.main("policy", ["--list"]) == 0""", ("numpy",)),
 def test_offline_imports(entry, excluded):
     blocked = (*excluded, "maintenance", "legacy", "offline_experiments",
                "cv2", "torch", "trimesh", "ultralytics", "pyrealsense2", "franky", "rospy")
+    if entry.startswith("from maintenance "):
+        blocked = tuple(name for name in blocked if name != "maintenance")
     code = f"""import sys
 sys.path.insert(0, ".")
 {entry}
@@ -61,17 +63,12 @@ def test_perception_exports():
     "panda_workspace_suite.py", "panda_workspace_test.py", "preview_cartesian_home.py",
     "start_live_policy.sh",
 ])
-def test_compatibility_entry_points(name, tmp_path):
+def test_canonical_entry_points(name, tmp_path):
     folder = "legacy" if name.endswith(".sh") else "maintenance"
     command = ["bash"] if folder == "legacy" else [sys.executable, "-I", "-B"]
     canonical = ROOT / folder / name
-    alias = ROOT / "scripts" / name
-    assert alias.resolve(strict=True) == canonical
-
-    def help_text(path):
-        return subprocess.check_output([*command, str(path), "--help"], cwd=tmp_path, text=True)
-
-    assert help_text(alias) == help_text(canonical)
+    assert name not in {p.name for p in (ROOT / "scripts").iterdir()}
+    subprocess.run([*command, canonical, "--help"], cwd=tmp_path, check=True)
 
 
 @pytest.mark.skipif(not (ROOT / ".git").exists(), reason="requires a Git checkout")
@@ -87,3 +84,5 @@ def test_lab_export(tmp_path):
     assert len(list(package.glob("experts/*/best.pt"))) == 6
     for command in (["lab"], ["panda_controller"], ["panda_reset", "--dry-run"]):
         subprocess.run(["./scripts/" + command[0], *command[1:], "--help"], cwd=package, check=True)
+    subprocess.run([sys.executable, "-I", "-B", "maintenance/check_lab_yolo.py", "--help"],
+                   cwd=package, check=True)

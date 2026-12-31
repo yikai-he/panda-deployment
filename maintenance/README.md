@@ -1,4 +1,4 @@
-# Opti 维护工具
+# Lab 维护工具
 
 日常实验使用 [Lab 启动手册](../docs/DAILY_STARTUP.md)。本目录的运动诊断可能连接硬件，运行前请核对各工具的模式和现场条件。历史文档中的参数和命令仅用于追溯。
 
@@ -12,7 +12,17 @@
 | 工作空间测试 | [panda_workspace_test.py](panda_workspace_test.py) | 单方向往返 |
 | 多方向测试 | [panda_workspace_suite.py](panda_workspace_suite.py) | 分段调用单方向测试 |
 
-除 `episode_reset.py` 外，原 `scripts/` 下同名入口均保留为相对符号链接。修改实现时只编辑本目录。独立 Python 工具从仓库根目录导入 `maintenance`，并将 `src` 加入 Python 搜索路径。
+## 现场辅助工具
+
+从仓库根目录运行，原命令中的 `scripts/` 换为 `maintenance/`，参数不变。旧版视觉启动器仅在完整仓库的 `legacy/start_live_policy.sh` 提供。
+
+| 用途 | 文件 |
+|---|---|
+| SDK 与只读状态 | `check_project_franky.py`、`check_franky_readonly.py` |
+| Reach 运动检查 | `check_reach_motion.py` |
+| 相机与桌面 | `check_realsense_startup.py`、`check_l515_table_plane.py` |
+| 标定与感知 | `lab_calibrate.py`、`check_lab_yolo.py`、`hammer_nail_diagnose.py` |
+| 试验摆位 | `button_place.py`、`window_open_place.py` 共用 `placement_camera.py` |
 
 ## 历史记录
 

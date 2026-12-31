@@ -48,7 +48,7 @@ Push Cube 需另配策略。YOLO、FoundationPose、相机标定和现场限位�
 
 ```bash
 ./scripts/panda_policy --list
-python3 scripts/check_lab_yolo.py
+python3 maintenance/check_lab_yolo.py
 python3 scripts/lab_setup.py check --skip-policy
 ```
 
@@ -60,7 +60,7 @@ python3 scripts/lab_setup.py check --skip-policy
 
 ## 代码与工具
 
-- 日常操作从 [scripts/lab](scripts/lab) 进入。会话管理已从 `reach_session.py` 更名为 [lab_session.py](scripts/lab_session.py)，六个实机任务共用。原有 `scripts/reach` 快捷入口仍可用。
+- 日常操作从 [scripts/lab](scripts/lab) 进入。会话管理已从 `reach_session.py` 更名为 [lab_session.py](scripts/lab_session.py)，六个实机任务共用。原有 `./scripts/reach` 改为 `./scripts/lab reach`，包括 `./scripts/lab reach stop`。
 - [tools/](tools/) 存放离线验证、评估、CAD 导出和 Reach 诊断工具。原有命令将脚本路径前缀从 `scripts/` 换为 `tools/`，参数不变。
 - [legacy/](legacy/README.md) 收纳旧版感知、推理与回放。旧调度器只供 [dry_run_sac_control.py](legacy/dry_run_sac_control.py) 使用。Reach 目录格式权重仍由主包的 [lab_policy.py](src/panda_deployment/lab_policy.py) 加载。
 - [maintenance/](maintenance/README.md) 存放维护工具。离线路线检查继续使用 `./scripts/panda_reset --dry-run`。外部 Python 调用见[模块迁移表](docs/architecture/README.md#p5-p8-and-p9-module-migration)。

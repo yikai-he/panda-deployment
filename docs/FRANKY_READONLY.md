@@ -64,8 +64,8 @@ Franky v0.9.1 wheel 没有暴露用于独立计算 `J(q) @ dq` 的 Model API。�
 
 ```bash
 cd "$PANDA_DEPLOYMENT_REPO"
-/usr/bin/python3 -B scripts/check_franky_readonly.py --check-sdk
-/usr/bin/python3 -B scripts/check_franky_readonly.py --from-echo "$FRANKY_CAPTURE"
+/usr/bin/python3 -B maintenance/check_franky_readonly.py --check-sdk
+/usr/bin/python3 -B maintenance/check_franky_readonly.py --from-echo "$FRANKY_CAPTURE"
 ```
 
 目标版本检查应显示 `matches_target_python_abi_and_versions: true`。现场使用的
@@ -124,7 +124,7 @@ readlink -f "${LIBFRANKA_SO:?Set the libfranka path reported by ldd}"
   timeout --signal=INT --kill-after=2s 15s \
     "${LIBFRANKA_ECHO:?Set the approved echo executable}" \
     "${PANDA_ROBOT_ADDRESS:?Set the local robot address}" |
-    /usr/bin/python3 -B scripts/check_franky_readonly.py --from-echo - --require-complete \
+    /usr/bin/python3 -B maintenance/check_franky_readonly.py --from-echo - --require-complete \
     > "${FRANKY_DIAGNOSTICS:?Set a new private JSONL output path}"
 )
 ```

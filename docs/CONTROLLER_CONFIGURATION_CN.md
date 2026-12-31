@@ -56,8 +56,8 @@
 ```
 
 ```bash
-/usr/bin/python3 -B scripts/check_reach_motion.py --limits configs/local/ma20_review/limits.review.json --steps 64
-/usr/bin/python3 -B scripts/check_reach_motion.py --limits configs/local/ma20_review/limits.franky-equivalent.json --steps 64
+/usr/bin/python3 -B maintenance/check_reach_motion.py --limits configs/local/ma20_review/limits.review.json --steps 64
+/usr/bin/python3 -B maintenance/check_reach_motion.py --limits configs/local/ma20_review/limits.franky-equivalent.json --steps 64
 ```
 
 核对两个文件的三项因子和实测上限。旧文件的三个因子不同，统一为一个数会改变响应。检查脚本只做静态校验，返回 1 表示有提示，2 表示阻塞。

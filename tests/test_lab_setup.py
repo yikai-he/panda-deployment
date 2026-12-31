@@ -5,7 +5,8 @@ import pytest
 import yaml
 
 from panda_deployment.lab_tasks import SITE_LIMIT_TASKS
-from scripts import lab_calibrate as fit, lab_setup as site
+from maintenance import lab_calibrate as fit
+from scripts import lab_setup as site
 
 
 def camera_data():

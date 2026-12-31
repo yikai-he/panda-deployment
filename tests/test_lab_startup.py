@@ -28,7 +28,8 @@ def lab(tmp_path):
     scripts = project / "scripts"
     scripts.mkdir(parents=True)
     for name in (*LAUNCHERS.values(), "lab_startup_common.sh", "ros_state_reader.py"):
-        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+        source = "legacy" if name == LAUNCHERS["live"] else "scripts"
+        shutil.copyfile(ROOT / source / name, scripts / name)
     (project / "src").symlink_to(ROOT / "src", target_is_directory=True)
     (project / "configs" / "local").mkdir(parents=True)
     for source in (ROOT / "configs").glob("policy_push_cube*_smoke.yaml"):

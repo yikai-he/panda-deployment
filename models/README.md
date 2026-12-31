@@ -30,7 +30,7 @@ The adapter verifies that the resolved files are exactly the configured files.
 
 The Lab [registry](../configs/lab_yolo_registry.json) binds the six local
 weights to task IDs, class names, CAD digests and training metrics. Run
-`python3 scripts/check_lab_yolo.py` from the repository root to verify them.
+`python3 maintenance/check_lab_yolo.py` from the repository root to verify them.
 Lab uses configs/lab_cad/*.obj. The standalone red_cube.obj is for legacy profiles.
 
 ## Required provenance record

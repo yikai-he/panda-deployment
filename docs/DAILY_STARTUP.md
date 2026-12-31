@@ -109,3 +109,17 @@ Opti 在每轮 Hammer 任务中最多发出一次 `hammer_descent_shadow` 英文
 在本轮 `outputs/contact_*.json` 中查找 `hammer_shadow`。首次匹配的指令、步数、设备时间、主机时间、Fz、高度差与垂直速度保存在 `first_warning`。无匹配时为 `null`。`reflex_observed` 表示保留的样本中是否记录到当前错误 `cartesian_reflex`。如果预警之后记录到该错误，`device_lead_ms` 和 `host_lead_ms` 分别给出两种时钟上的样本间隔。该间隔不代表实际停车时间或可用制动余量。
 
 [离线回放说明](../offline_experiments/hammer_contact/README.md)包含不同外力条件和缺帧情况下的比较方法。
+
+## 8. 离线核对动作裁剪与终止原因
+
+在仓库根目录运行以下命令。输入可以是单轮输出目录，或只含一个 `execution.jsonl` 的 ZIP。把示例路径换成实际文件。没有 Opti 记录时省略 `--contacts` 及其后面的路径。
+
+```bash
+python3 tools/audit_lab_motion.py outputs/hammer_real_*/ --contacts outputs/contact_*.json
+```
+
+[分析工具](../tools/audit_lab_motion.py)只读取日志，不连接 ROS、机械臂或 GPU。按会话匹配接触记录，有指令序号时核对末条指令。一个会话有多份接触记录时请分开输入。报告里的 `termination` 表示回合终止原因，`task_success` 仅在正常结束且 `episode.json` 评价完整时报告，否则为 `null`。缺少执行日志的感知初始化失败不在本工具统计范围内。
+
+- `hardware_reflex` 表示终态回执明确记录反射。若只在接触记录的当前错误中发现反射，且回执只报监督失败，则标为 `reflex_observed`，无法仅据此确定先后顺序。
+- `clipped` 统计带目标裁剪标记的已接受回执，同一步多种原因只计一次。`missing_limit_info` 表示未记录裁剪字段的已接受回执数。未提交新机械臂运动的动作可通过 `submitted` 区分。
+- `edits` 对比策略请求和提交时目标相对实测 TCP 的 Z 增量，单位 mm。该差值不能代替实测位移。`receipt_peaks` 为回执采样峰值，沿用字段标注的 SI 单位，无法覆盖两个回执之间的瞬时峰值。

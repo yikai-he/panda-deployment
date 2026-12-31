@@ -49,12 +49,16 @@ def test_history_and_reflex_tail(tmp_path):
     assert rows[-1]["ee_xyzw"] is None and rows[-1]["joint_contact"] == [1]*7
 
 
-def test_trace_failure_does_not_change_read(caplog):
+def test_trace_failure_does_not_change_read():
+    from unittest.mock import Mock
+
     raw = frame(1)
     ctrl = Controller(None, NS(state=raw), Limits.lab_reach(), None)
+    ctrl.log = Mock()  # Independent of the ROS logger propagation settings.
     ctrl.contact_trace = NS()
     assert ctrl._read_native() is raw
-    assert ctrl.contact_trace is None and "Contact trace disabled" in caplog.text
+    assert ctrl.contact_trace is None
+    ctrl.log.exception.assert_called_once_with("Contact trace disabled")
 
 
 def test_hammer_shadow_warns_once_and_never_issues_commands(tmp_path):

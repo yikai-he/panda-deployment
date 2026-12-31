@@ -105,3 +105,33 @@ def test_reference_matches_lab_limits():
             (NEAR_FRACTION * limits.tracking_error_limit_m, limits.tracking_error_limit_m))
         assert REFERENCE["measured_to_target_ee_m"] == pytest.approx(
             (NEAR_FRACTION * limits.target_error_limit_m, limits.target_error_limit_m))
+
+
+def test_trace_first_observations_and_missing_start(tmp_path):
+    path = tmp_path / "trace.json"
+    rows = [dict(robot_ms=10, cartesian_contact=[0, 0, 1], tilt_deg=0.7,
+                 last_motion_errors=["cartesian_reflex"]),
+            dict(robot_ms=28, cartesian_contact=[1, 0, 1], cartesian_collision=[0, 0, 1],
+                 current_errors=["cartesian_reflex"], ee_xyzw=[0, 0, 0, 1])]
+    path.write_text(json.dumps(dict(session="a", samples=rows)))
+    trace = contact_index([path])["a"]
+    first = trace["first_observed"]
+    assert first["cartesian_contact"] == dict(sample=1, robot_ms=10, axes=[3])
+    assert first["cartesian_collision"]["sample"] == first["cartesian_reflex"]["sample"] == 2
+    assert trace["peak_tilt_deg"] == 0.7
+    assert trace["peak_rotation_from_start_deg"] is None
+
+
+def test_trace_rotation_includes_yaw_and_handles_quaternion_sign(tmp_path):
+    path = tmp_path / "trace.json"
+    rows = [dict(ee_xyzw=[0, 0, 0, -1]), dict(ee_xyzw=[0, 0, 0.5, 0.75**0.5], tilt_deg=0)]
+    path.write_text(json.dumps(dict(session="a", samples=rows, start_xyzw=[0, 0, 0, 1])))
+    trace = contact_index([path])["a"]
+    assert trace["peak_tilt_deg"] == 0
+    assert trace["peak_rotation_from_start_deg"] == pytest.approx(60)
+
+
+def test_resume_count_only_from_accepted_receipts(tmp_path):
+    receipt = dict(accepted=True, pause_duration_ms=0)
+    log(tmp_path, [("receipt", dict(receipt, accepted=False)), ("receipt", receipt), ("result", receipt)])
+    assert audit(tmp_path, {})["recorded_resumes"] == 1

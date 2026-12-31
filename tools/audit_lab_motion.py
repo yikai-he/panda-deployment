@@ -35,6 +35,33 @@ def execution(path):
                 yield map(json.loads, stream), json.loads(archive.read(score)) if score in archive.namelist() else {}
 
 
+def trace_evidence(data):
+    """First observations in file order. Do not infer the order inside a sample."""
+    first = {}
+    peak_tilt = peak_rotation = None
+    origin = data.get("start_xyzw")
+    for number, sample in enumerate(data["samples"], 1):
+        for name in ("joint_contact", "cartesian_contact", "joint_collision", "cartesian_collision"):
+            axes = [i for i, flag in enumerate(sample.get(name) or [], 1) if flag]
+            if axes and name not in first:
+                first[name] = dict(sample=number, robot_ms=sample.get("robot_ms"), axes=axes)
+        for error in sample.get("current_errors") or []:
+            if REFLEX.fullmatch(error) and error not in first:
+                first[error] = dict(sample=number, robot_ms=sample.get("robot_ms"))
+        tilt = sample.get("tilt_deg")
+        if tilt is not None:
+            peak_tilt = max(peak_tilt or 0, tilt)
+        pose = sample.get("ee_xyzw")
+        if origin is not None and pose is not None:
+            if any(len(q) != 4 or not math.isclose(math.hypot(*q), 1, abs_tol=1e-5)
+                   for q in (origin, pose)):
+                raise ValueError("Invalid trace quaternion")
+            dot = sum(a * b for a, b in zip(origin, pose))
+            angle = math.degrees(2 * math.acos(min(1, abs(dot))))
+            peak_rotation = max(peak_rotation or 0, angle)
+    return dict(first_observed=first, peak_tilt_deg=peak_tilt, peak_rotation_from_start_deg=peak_rotation)
+
+
 def contact_index(paths):
     index = {}
     for path in paths:
@@ -43,15 +70,15 @@ def contact_index(paths):
         if not key or key in index:
             raise ValueError(f"{path}: missing or duplicate contact session")
         samples = data["samples"]
+        evidence = trace_evidence(data)
         index[key] = dict(file=path.name, stop_confirmed=data.get("stop_confirmed"),
                           sequences=sorted({s["command_sequence"] for s in samples
                                             if s.get("command_sequence") is not None}),
                           peak_abs_fz_n=max((abs(s["O_F_ext_hat_K"][2]) for s in samples
                                              if s.get("O_F_ext_hat_K")), default=None),
                           current_errors=sorted({e for s in samples for e in s.get("current_errors") or []}),
-                          flags=[name for name in ("joint_contact", "cartesian_contact",
-                                                   "joint_collision", "cartesian_collision")
-                                 if any(any(s.get(name) or []) for s in samples)])
+                          flags=[name for name in evidence["first_observed"] if not REFLEX.fullmatch(name)],
+                          **evidence)
     return index
 
 
@@ -109,6 +136,7 @@ def summarize(path, events, score, contacts):
             counts["rejected"] += 1
             continue
         counts["accepted"] += 1
+        counts["resumes"] += int(data.get("pause_duration_ms") is not None)
         counts["arm_submitted"] += int(data.get("arm_submitted") is True)
         for key, (warning, limit) in REFERENCE.items():
             value = data.get(key)
@@ -149,6 +177,7 @@ def summarize(path, events, score, contacts):
                 task_success=verdict, final_command=sequence,
                 reason=motion.get("reason") or result.get("rejection_reason"), detail=motion.get("detail"),
                 contact=contact, accepted=counts["accepted"], rejected=counts["rejected"],
+                recorded_resumes=counts["resumes"],
                 submitted=counts["arm_submitted"], missing_limit_info=counts["unknown_limits"],
                 receipt_peaks=peaks, receipt_bands=bands, clipped=len(edits), reason_counts=reasons, edits=edits)
 

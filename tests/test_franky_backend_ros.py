@@ -632,7 +632,7 @@ def test_launch_entry_uses_approved_limits_and_opens_one_connection(tmp_path, mo
     connect.assert_called_once_with(load.return_value, "mock-address")
     hardware.check_ros_transport.assert_called_once_with(networked=True)
     run.assert_called_once_with(ros, str, *connect.return_value, load.return_value,
-                                robotiq_message_type=message_type, preview_adapter=None, trace_dir=None,
+                                robotiq_message_type=message_type, preview_adapter=None, trace_dir=None, auto_ready=False,
                                 robotiq_output_type=None, policy_hz=8.0)
     ast.parse(Path(hardware.__file__).read_text(), feature_version=(3, 8))
 

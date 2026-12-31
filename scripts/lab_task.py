@@ -102,7 +102,6 @@ def start_controller(args, parser):
     home = ["scripts/panda_cartesian_home.py", "--task", args.task]
     reviewed = ["--reviewed-home", "--confirm-fci-and-collision-settings"]
     for command in (
-        ["-B", *home, "--recover-startup", *reviewed],
         ["-B", *home, "--prepare-controller", *reviewed, "--auto-init"],
         ["-B", "scripts/panda_gripper_init.py", "--prepare-task", args.task, "--auto-init"],
     ):
@@ -111,7 +110,7 @@ def start_controller(args, parser):
             return result
     launch = ["roslaunch", "panda_deployment", "panda_hardware_controller.launch",
               "ros_mode:=action-task", f"reviewed_home:={args.task}", *options,
-              f"policy_hz:={CONTROL['control_freq']}", "confirm_fci_and_collision_settings:=true"]
+              f"auto_ready:={str(not args.preview_ready).lower()}", f"policy_hz:={CONTROL['control_freq']}", "confirm_fci_and_collision_settings:=true"]
     if __package__:
         from .lab_session import launch_when_ready
     else:

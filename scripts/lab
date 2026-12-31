@@ -10,7 +10,7 @@ usage() {
     echo 'LIVE: the first new matching policy starts one episode on READY by default. No separate run required.'
     echo 'Opti: controller --reviewed-home --confirm-fci-and-collision-settings [--preview-ready | --when-ready]'
     echo 'Controller --preview-ready checks READY without granting policy motion. Initialization can still move.'
-    echo 'Standalone run commands are separate. Do not mix them with a waiting controller.'
+    echo 'Restart the controller for each new episode. Standalone run has been retired.'
     echo 'Button zero preview: ./scripts/panda_wrist_zero --check-sdk'
     echo 'GPU:  check | policy [--trial NAME] | review (windows only, metaworld)'
 }
@@ -50,17 +50,8 @@ case "$mode" in
     load_opti_ros hardware
     exec /usr/bin/python3 -B scripts/panda_gripper_init.py --task "$task" ;;
   run)
-    if [[ $# == 2 && $2 == --preview-ready ]]; then
-        session_mode=preview_ready
-    elif [[ $# == 2 && $2 == --reviewed-home ]]; then
-        session_mode=run
-    elif [[ $# == 3 && $2 == --reviewed-home && $3 == --when-ready ]]; then
-        session_mode=run_when_ready
-    else
-        reject_motion
-    fi
-    load_opti_ros session
-    exec /usr/bin/python3 -B scripts/lab_session.py "$session_mode" "$task" ;;
+    echo "Standalone run retired. Use controller and policy for a new episode." >&2
+    reject_motion ;;
   check)
     [[ $# == 1 ]] || exit 2
     exec python3 -B scripts/lab_setup.py check --role both --task "$task" ;;

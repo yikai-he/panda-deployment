@@ -53,7 +53,7 @@ def test_sender_deadline_uses_active_heartbeat(monkeypatch, paused):
     ("hammer_pause_open", "perception_recovery_timeout"),
     ("pause", "task_step_limit"), ("pause_timeout", "perception_recovery_timeout"),
     ("pause_dead", "xyz_action_sender_disconnected"), ("pause_stop", "stop_requested"),
-    ("two", "task_step_limit"), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
+    ("no_rearm", "task_step_limit"), ("preview_only", None), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
     ("manual", "stop_requested"), ("late_stop", "stop_requested"),
     ("disconnect", "xyz_action_sender_disconnected"), ("grip", "lab_reach_gripper_not_closed"),
     ("fallback", "controlled_stop_failed"), ("moving", "controlled_stop_not_stationary"), ("join", "controlled_stop_failed"),
@@ -305,12 +305,17 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if s.sequence == 2:
             if case in ("pause", "button", "hammer", "window_open", "window_close", "push_cuboid"):
                 assert s.start_policy == adapter.policy_task
-            steps = 200 if case == "two" else 2
+            steps = 200 if case == "no_rearm" else 2
             if endpoint:
                 steps = 200
             if stream or case == "hammer_no_ack":
                 steps = 200 if trace else 9
-            grants.append(f"{clock.ns} {steps} 20 5".encode())
+            grants.append(hc.ipc.grant_message(s.session_id, clock.ns, [steps, 20, 5]))
+        if case == "preview_only":
+            assert s.controller_status == "disarmed"
+            if s.sequence >= 5:
+                ros.closed = True
+            return
         if case == "cancel_wait" and waiting_samples:
             if s.controller_status == "stopped":
                 ros.closed = True
@@ -323,11 +328,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if old and not receipts and case in ("peak", "above_peak", "spike", "unstable", "planner"):
             return  # One request, as sent by the standalone test.
         if results and s.controller_status in ("fault","disarmed","stopped"):
-            if case == "two" and not retried:
+            if case == "no_rearm" and not retried:
                 assert s.controller_status == "disarmed" and s.measurement.robot_mode == "Idle"
                 assert s.task_steps == 200
+                assert s.start_policy is None
                 retried = True
-                grants.append(f"{clock.ns} 1 20 5".encode())
+                grants.append(hc.ipc.grant_message(s.session_id, clock.ns, [1, 20, 5]))
                 return
             ros.closed = True
             return
@@ -402,8 +408,12 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     ros.Subscriber(hc.STATE, str, publish, 1)
     hc.run_controller(ros, str, rig.sdk, robot, limits, robotiq_message_type=NS,
                       preview_adapter=adapter, robotiq_output_type=NS,
-                      trace_dir=tmp_path if hammer else None)
+                      trace_dir=tmp_path if hammer else None, auto_ready=case != "preview_only")
     assert decoded_requests == sent_requests
+    if case == "preview_only":
+        assert not grants and not commands and not results and not receipts
+        robot.move.assert_not_called()
+        return
     if hammer:
         report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
         if report["status"] == "fault" and results:
@@ -453,7 +463,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         return
     if case in ("peak", "spike", "above_peak"):
         assert len(waiting_samples) == (4 if case == "above_peak" else 1)
-    assert len(rows) == len(results) == (2 if case == "two" else 1)
+    assert len(rows) == len(results) == 1
     assert [r.reason for r in results] == [reason]*len(rows)
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert results[-1].command_sequence == receipts[-1][0]["command_sequence"]
@@ -481,10 +491,10 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         assert len(receipts) == (2 if case == "pause" else 1)
         if case == "pause":
             assert receipts[-1][0]["pause_duration_ms"] > 500
-    if case == "two":
-        assert [r["accepted_action_count"] for r in rows] == [200,1]
+    if case == "no_rearm":
+        assert [r["accepted_action_count"] for r in rows] == [200]
         assert rows[0]["observed_action_acceptance_hz"] == pytest.approx(8)
-        assert rows[0]["episode_id"] != rows[1]["episode_id"]
+        assert retried and not grants
         assert not commands
     if case == "button":
         assert not commands
@@ -636,12 +646,17 @@ def test_client_terminal_result(monkeypatch, tmp_path, reason, outcome):
     assert response["task_steps_remaining"] == 0
 
 
-def test_grant_during_join_is_not_a_new_authorization(monkeypatch):
+def test_preview_ignores_grants_but_accepts_stop(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(hc.ipc, "time", clock)
     channel = Mock()
-    channel.recvfrom.side_effect = [(f"{clock.ns-1} 200 20 5".encode(), None), BlockingIOError()]
-    assert hc.ipc.poll_xyz_access(channel, True, threading.Event(), grant_after_ns=clock.ns) is None
+    packet = hc.ipc.grant_message("current", clock.ns, [200, 20, 5])
+    channel.recvfrom.side_effect = [(packet, None), BlockingIOError(), (b"stop", None)]
+    stop = threading.Event()
+    assert hc.ipc.poll_xyz_access(channel, None, stop) is None
+    assert not stop.is_set()
+    assert hc.ipc.poll_xyz_access(channel, None, stop) is None
+    assert stop.is_set()
 
 
 def test_start_joint_limit_does_not_change_pause_or_stop_limit():

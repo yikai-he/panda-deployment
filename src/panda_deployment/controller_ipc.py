@@ -27,11 +27,11 @@ def valid_task(task):
     return (len(task) == 3 and task[0] > 0 and all(0 <= value <= 255 for value in task[1:]))
 
 
-def grant_message(stamp, task):
-    return " ".join(map(str, (stamp, *task))).encode("ascii")
+def grant_message(session, stamp, task):
+    return " ".join(map(str, (session, stamp, *task))).encode("ascii")
 
 
-def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0):
+def poll_xyz_access(channel, session, stop):
     """Read a bounded batch. Stop overrides earlier grants and ends the poll immediately."""
     grant = None
     for _ in range(16):
@@ -43,8 +43,9 @@ def poll_xyz_access(channel, arm, stop, *, grant_after_ns=0):
             stop.set()
             return None
         fields = data.split()
-        if arm and len(fields) == 4 and all(field.isdigit() for field in fields):
-            stamp, *task = map(int, fields)
-            if stamp > grant_after_ns and within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS) and valid_task(task):
+        if (session and len(fields) == 5 and fields[0] == session.encode("ascii")
+                and all(field.isdigit() for field in fields[1:])):
+            stamp, *task = map(int, fields[1:])
+            if within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS) and valid_task(task):
                 grant = task
     return grant

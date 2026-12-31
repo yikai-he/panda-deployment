@@ -40,8 +40,6 @@ from panda_deployment import controller_ipc as ipc
 
 STATE = HARDWARE_STATE_TOPIC
 RESULT = HARDWARE_RESULT_TOPIC
-MOTION_TEST_RSP = 255
-MOTION_TEST_RFR = 5
 TASK_HZ = float(CONTROL["control_freq"])
 
 
@@ -154,7 +152,7 @@ def _reject_task_action(controller, grip, reply, policy_task):
 
 def _sample_state(controller, policy_task, endpoint, arm_sequence, progress):
     state = controller.state()
-    if (policy_task is not None and state.valid and state.controller_status == "disarmed"
+    if (arm_sequence is None and policy_task is not None and state.valid and state.controller_status == "disarmed"
             and state.fault_reason is None and state.measurement.robot_mode == "Idle"
             and endpoint(controller.gripper_sample, time.monotonic_ns())):
         state = replace(state, start_policy=policy_task)
@@ -167,7 +165,7 @@ def _sample_state(controller, policy_task, endpoint, arm_sequence, progress):
 
 
 def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type=None, preview_adapter=None,
-                   robotiq_output_type=None, policy_hz=TASK_HZ, trace_dir=None):
+                   robotiq_output_type=None, policy_hz=TASK_HZ, trace_dir=None, auto_ready=False):
     check_names(ros)
     mode = validate_interfaces(preview_adapter, robotiq_message_type, robotiq_output_type, policy_hz)
     execute_task = mode is ExecutionMode.TASK
@@ -180,7 +178,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
     if dynamic_gripper and (limits.robotiq_caps is None or limits.pad_offsets_by_width_m is None or
                    tuple(map(tuple, preview_adapter.pads.table)) != limits.pad_offsets_by_width_m):
         raise ValueError("Dynamic gripper requires matching controller geometry and Robotiq limits")
-    grant_after_ns = 0
+    start_available = auto_ready
     pending = deque(maxlen=1)
     stop, shutdown = threading.Event(), threading.Event()
     resources = []
@@ -196,8 +194,11 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         return pub
 
     def poll_grant():
-        grant = ipc.poll_xyz_access(xyz_channel, controller.status == "disarmed" and grip is None, stop,
-                                    grant_after_ns=grant_after_ns)
+        nonlocal start_available
+        session = controller.session_id if start_available and controller.status == "disarmed" else None
+        grant = ipc.poll_xyz_access(xyz_channel, session, stop)
+        if grant or stop.is_set():
+            start_available = False
         if not grant:
             return None
         if grant[0] > CONTROL["horizon"]:
@@ -404,12 +405,11 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         return True
 
     def finish_task(now):
-        nonlocal grip, grant_after_ns
+        nonlocal grip
         last_grip = grip.sent
         if dynamic_gripper:
             grip.record_final(controller.gripper_sample, now, "arm_stop_due")
         controller.stop(window_check=lambda: window_check(last_grip))
-        grant_after_ns = time.monotonic_ns()
         pending.clear()
         recent.clear()
         xyz_adapter.reset()
@@ -532,6 +532,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     serve = modes.add_parser("serve")
+    serve.add_argument("--auto-ready", choices=("true", "false"), default="false")
     serve.add_argument("--reviewed-home", default="")
     serve.add_argument("--limits", type=lambda value: Path(value) if value else None)
     serve.add_argument("--confirm-fci-and-collision-settings", action="store_true", required=True)
@@ -541,13 +542,8 @@ def main(argv=None):
     serve.add_argument("--action-preview-config", help="use the existing ROS Policy YAML for action targets")
     serve.add_argument("--policy-hz", type=float, default=TASK_HZ, help="Lab task execution requires 8 Hz")
     serve.add_argument("--reset-config", help="retired, must be empty")
-    access = modes.add_parser("xyz-access", help="authorize or stop Policy execution locally")
-    operation = access.add_mutually_exclusive_group(required=True)
-    operation.add_argument("--authorize-motion-test", type=int, choices=(2, 8, 64, 200),
-                           help=f"authorize one motion test with Robotiq rSP={MOTION_TEST_RSP}, rFR={MOTION_TEST_RFR}")
-    operation.add_argument("--authorize-task", type=int, nargs=3, metavar=("STEPS", "SPEED", "FORCE"),
-                           help="authorize one bounded 4D task with approved Robotiq byte settings")
-    operation.add_argument("--stop", action="store_true", help="request a stop and revoke the authorization")
+    access = modes.add_parser("xyz-access", help="stop Policy execution locally", allow_abbrev=False)
+    access.add_argument("--stop", action="store_true", required=True, help="request a local stop")
     reset = modes.add_parser("reset", help="offline route preview only")
     reset.add_argument("--dry-run", action="store_true", required=True)
     reset.add_argument("--config", type=Path, help="offline route JSON")
@@ -575,15 +571,8 @@ def main(argv=None):
             return reset_command(args, parser)
         if args.mode == "xyz-access":
             ipc.private_directory(ipc.XYZ_SOCKET.parent)
-            task = args.authorize_task or []
-            if args.authorize_motion_test is not None:
-                task = [args.authorize_motion_test, MOTION_TEST_RSP, MOTION_TEST_RFR]
-                print(f"Authorized up to {task[0]} steps with Robotiq rSP={task[1]}, rFR={task[2]}", flush=True)
-            if not args.stop and not ipc.valid_task(task):
-                parser.error("task needs positive STEPS and SPEED/FORCE bytes in [0, 255]")
-            data = b"stop" if args.stop else ipc.grant_message(time.monotonic_ns(), task)
-            ipc.send_command(data)
-            print("Local stop requested" if args.stop else "Local Policy authorization requested; wait for armed state")
+            ipc.send_command(b"stop")
+            print("Local stop requested")
             return 0
         manual_gripper = args.mode == "gripper"
         if manual_gripper and not args.execute:
@@ -660,6 +649,7 @@ def main(argv=None):
         run_controller(rospy, String, sdk, robot, limits,
                        robotiq_message_type=robotiq_message_type, preview_adapter=preview_adapter,
                        robotiq_output_type=robotiq_output_type, policy_hz=args.policy_hz,
+                       auto_ready=args.auto_ready == "true",
                        trace_dir=Path(__file__).resolve().parents[1] / "outputs" if execute_task else None)
         return 0
     except KeyboardInterrupt:

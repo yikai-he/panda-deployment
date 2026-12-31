@@ -111,22 +111,15 @@ def test_stream(monkeypatch, case):
         assert stop.call_count == int(case != "fault")
 
 
-@pytest.mark.parametrize("steps", [2, 8, 64, 200])
-def test_motion_test_authorization_fixed_registers(monkeypatch, steps):
+@pytest.mark.parametrize("args", [["--authorize-task", "200", "20", "7"], ["--authorize-motion-test", "2"]])
+def test_manual_grants_retired(monkeypatch, args):
     from scripts import panda_hardware_controller as hc
 
     channel = MagicMock()
-    monkeypatch.setattr(hc.ipc, "private_directory", Mock())
     monkeypatch.setattr(hc.ipc, "socket", channel)
-    assert hc.main(["xyz-access", "--authorize-motion-test", str(steps)]) == 0
-    send = channel.socket.return_value.__enter__.return_value.sendto
-    send.assert_called_once()
-    data, path = send.call_args[0]
-    assert path == str(hc.ipc.XYZ_SOCKET)
-    assert list(map(int, data.split()[1:])) == [steps, 255, 5]
-    send.reset_mock()
-    assert hc.main(["xyz-access", "--authorize-task", str(steps), "20", "7"]) == 0
-    assert list(map(int, send.call_args[0][0].split()[1:])) == [steps, 20, 7]
+    with pytest.raises(SystemExit):
+        hc.main(["xyz-access", *args])
+    channel.socket.assert_not_called()
 
 
 @pytest.mark.parametrize("args", [["3"], ["2", "10", "9"], ["2", "--stop"]])

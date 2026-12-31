@@ -110,7 +110,6 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="offline configuration preview (default)")
     mode.add_argument("--check-sdk", action="store_true", help="construct motion and stop without Robot")
-    mode.add_argument("--recover-startup", action="store_true", help="Live SDK check and one startup error recovery")
     mode.add_argument("--prepare-controller", action="store_true",
                       help="prepare task Home with live gripper monitoring and local route confirmation")
     parser.add_argument("--confirm-fci-and-collision-settings", action="store_true",
@@ -118,7 +117,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.auto_init and (not args.prepare_controller or args.wrist_zero):
         parser.error("--auto-init requires task controller preparation")
-    live = args.prepare_controller or args.recover_startup
+    live = args.prepare_controller
     if live != args.reviewed_home:
         parser.error("Home motion quarantined after unexpected joint motion. Do not retry.")
     if live and args.task is None:
@@ -126,7 +125,7 @@ def main(argv=None):
     if live and not (args.confirm_fci_and_collision_settings and sys.stdin.isatty()):
         parser.error("execution needs a local terminal and --confirm-fci-and-collision-settings")
     args.task = args.task or "reach"
-    if args.wrist_zero and (args.task != "button" or args.recover_startup):
+    if args.wrist_zero and args.task != "button":
         parser.error("--wrist-zero requires --task button")
     route = LAB_TASK_START
     limits = Limits.lab_task(args.task)
@@ -134,7 +133,7 @@ def main(argv=None):
                    required_gripper="open" if args.wrist_zero or args.task in DYNAMIC_TASKS else "closed",
                    wrist_zero=args.wrist_zero, home_id="ma-cartesian", target_ee_base_m=HOME,
                    target_xyzw=XYZW if args.wrist_zero else home_orientation(limits),
-                   reference="Absolute", execution_disabled=not live, startup_recovery=args.recover_startup,
+                   reference="Absolute", execution_disabled=not live, startup_recovery=args.auto_init,
                    gripper_commands=False, route_checked=False, configuration_path=limits.configuration_path,
                    tcp_workspace_min_base_m=limits.tcp_workspace[0],
                    tcp_workspace_max_base_m=limits.tcp_workspace[1],
@@ -145,7 +144,7 @@ def main(argv=None):
                    route=dict(**asdict(route), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
                               workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
-    if args.check_sdk or args.recover_startup:
+    if args.check_sdk or args.auto_init:
         if not check_sdk()["matches_target_python_abi_and_versions"]:
             raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
         import franky
@@ -188,12 +187,11 @@ def main(argv=None):
         warnings = ReachWarnings(lambda level, event, **data: events.send(
             dict(severity=level, event=event, **data)))
         with gripper_guard(args.task, wrist_zero=args.wrist_zero,
-                           before_init=args.auto_init or args.recover_startup) as monitor:
+                           before_init=args.auto_init) as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True)
-            if args.recover_startup:
+            if args.auto_init:
                 recover_startup(robot, monitor)
                 emit("startup_recovery_complete")
-                return 0
             run_home(sdk, robot, limits, route, emit, warnings=warnings, trace=trace,
                      startup_confirm=lambda kind: confirm_startup(kind, automatic=args.auto_init),
                      monitor=monitor,

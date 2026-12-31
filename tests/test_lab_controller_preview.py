@@ -144,7 +144,9 @@ def test_builtin_reach_read_only_launch(monkeypatch, flag, expected):
     assert limits.configuration_path == "builtin://lab/reach"
     kw = hardware.run_controller.call_args.kwargs
     assert kw["robotiq_output_type"] is None
-    assert hardware.validate_interfaces(**{key: value for key, value in kw.items() if key != "trace_dir"}) == expected
+    assert kw["auto_ready"] is False
+    assert hardware.validate_interfaces(**{key: value for key, value in kw.items()
+                                           if key not in ("trace_dir", "auto_ready")}) == expected
     if flag == "--preview-only":
         assert tuple(kw["preview_adapter"].tcp_offset_in_ee) == limits.tcp_offset_ee_m
 

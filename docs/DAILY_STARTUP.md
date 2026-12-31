@@ -47,7 +47,7 @@ Opti 启动控制器即确认已核验[夹爪端点和任务 Home](LAB_TASKS_CN.
 
 ## 4. 新权重首次现场复核
 
-**Opti 预演**　只验证 READY，不发送策略运动授权。必须等到显示 `PREVIEW ONLY` 再启动 4090。若显示 `LIVE: one automatic start on READY`，不要启动策略，先取消等待。不要再另开 `run`。实验组名 `--trial preview` 本身没有禁止运动的作用。
+**Opti 预演**　只验证 READY，不发送策略运动授权。必须等到显示 `PREVIEW ONLY` 再启动 4090。若显示 `LIVE: one automatic start on READY`，不要启动策略，先取消等待。预演通过后先退出两端进程，再启动正式实验。实验组名 `--trial preview` 本身没有禁止运动的作用。
 
 ```bash
 ./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings --preview-ready
@@ -63,7 +63,7 @@ Opti 启动控制器即确认已核验[夹爪端点和任务 Home](LAB_TASKS_CN.
 仅用于已完成现场停车与自动启动验收的任务。在启动 Policy 前完成摆放、目标、净空与急停核验。超出训练摆放范围仍可能启动。
 
 1. **Opti** 运行 `./scripts/lab button controller --reviewed-home --confirm-fci-and-collision-settings`。等到显示 `Waiting for a new button policy. LIVE: one automatic start on READY`。等待没有总时限，保持现场值守，Ctrl+C 可取消等待。
-2. **4090** 运行 `PANDA_VIDEO=overlay ./scripts/lab button policy`。新策略完成初始化并持续满足 READY 条件后自动运行一轮，无需执行 `run`。等待取消、策略退出或一轮结束后不会自动重新授权。下一轮先确认停稳并退出旧进程，再启动控制器。
+2. **4090** 运行 `PANDA_VIDEO=overlay ./scripts/lab button policy`。新策略完成初始化并持续满足 READY 条件后自动运行一轮，独立 `run` 已退役。等待取消、策略退出或一轮结束后不会自动重新授权。下一轮先确认停稳并退出旧进程，再启动控制器。
 
 默认最多接纳 200 步，首次确认成功后最多再接纳 10 步。固定 200 步实验在启动策略时设置 `PANDA_FIXED_HORIZON=1`。两种模式分开统计，详见[步数和终态](LAB_TASKS_CN.md#实机步数上限与固定时域评估)。
 

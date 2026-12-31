@@ -52,7 +52,7 @@ python3 scripts/lab_setup.py check --skip-policy
 
 六项实机任务默认最多接纳 **200 步**，首次确认成功后最多再接纳 10 步。固定 200 步对比实验需在 4090 启动策略时设置 `PANDA_FIXED_HORIZON=1`。保护停止、故障和授权上限始终生效。分析时同时核对 [评估完整性](docs/LAB_TASKS_CN.md#实机步数上限与固定时域评估)和控制器停止记录。接口和离线检查通过不能代替现场验收。
 
-**与 P15 候选版的区别**　六个实机任务默认[单轮自动启动](docs/LAB_TASKS_CN.md#自动初始化与单轮预授权)。控制器启动时夹爪和 Home 可能立即运动。看到 Opti 等待新策略后，4090 启动同任务 `policy` 即表示允许执行一轮，READY 通过就可能运动，无需 `run`。仅预演时必须在 Opti 的 **controller 命令**加 `--preview-ready`，并确认显示 `PREVIEW ONLY`。不要沿用旧版预演流程。
+**与 P15 候选版的区别**　六个实机任务默认[单轮自动启动](docs/LAB_TASKS_CN.md#自动初始化与单轮预授权)。控制器启动时夹爪和 Home 可能立即运动。看到 Opti 等待新策略后，4090 启动同任务 `policy` 即表示允许执行一轮，READY 通过就可能运动，每次启动最多一轮。独立 `run` 和手动授权命令已退役。两台主机须同步更新后再实验。仅预演时必须在 Opti 的 **controller 命令**加 `--preview-ready`，并确认显示 `PREVIEW ONLY`。不要沿用旧版预演流程。
 
 正式会话由 `scripts/lab` 管理 Reader 和发送端，自动启用[实时画面](docs/LAB_TASKS_CN.md#实时目标显示)。启动策略前完成现场核验。评估自动写入[实验日志](docs/LAB_TASKS_CN.md#实验日志)。同一父目录下的 `summary.csv` 按回合汇总感知计分和控制器回执。
 

@@ -8,63 +8,10 @@ import pytest
 from panda_deployment.lab_tasks import HOME_TASKS, DYNAMIC_TASKS
 from scripts import lab_session as session
 
-SENDER = "/reach_policy_123"
-
 
 def state():
     return dict(start_policy=session.LAB_POLICY_IDS["reach"], valid=True, session_id="controller", controller_status="disarmed", fault_reason=None,
                 measurement=dict(valid=True, robot_mode="Idle", gripper_width_m=0.))
-
-
-def graph():
-    return ([(session.READY, [SENDER]), (session.ACTION_PREVIEW_TOPIC, [SENDER]),
-             (session.HARDWARE_STATE_TOPIC, [session.CONTROLLER])],
-            [(session.ACTION_PREVIEW_TOPIC, [session.CONTROLLER])], [])
-
-
-def test_run_uses_one_local_grant_only(monkeypatch):
-    ros = Mock()
-    monkeypatch.setattr(session, "graph", lambda ros: graph())
-    call = Mock()
-    monkeypatch.setattr(session.subprocess, "run", call)
-    s = state()
-    s.update(timestamp_ns=session.time.time_ns())
-    ros.wait_for_message.side_effect = [
-        SimpleNamespace(data="controller", _connection_header={"callerid": SENDER}),
-        SimpleNamespace(data=json.dumps({"payload": s}))]
-    session.run(ros, str)
-    call.assert_called_once()
-    assert call.call_args[0][0][-4:] == ["--authorize-task", "200", "255", "5"]
-
-
-@pytest.mark.parametrize("reason", ["moving", "session", "stale", "future", "fault", "gripper",
-                                    "unknown", "duplicate", "subscriber", "invalid"])
-def test_refuse_start(reason):
-    s, g, age = state(), graph(), .01
-    if reason == "moving":
-        s["measurement"]["robot_mode"] = "Move"
-    if reason == "session":
-        s["session_id"] = "other"
-    if reason == "stale":
-        age = .101
-    if reason == "future":
-        age = -.01
-    if reason == "fault":
-        s["fault_reason"] = "fault"
-    if reason == "gripper":
-        s["measurement"]["gripper_width_m"] = .01
-    if reason == "unknown":
-        g[0].pop(0)
-    if reason == "duplicate":
-        g[0][1][1].append("/another")
-    if reason == "subscriber":
-        g[1].clear()
-    if reason == "invalid":
-        s["valid"] = False
-    message = {"duplicate": "action_preview expected publisher .*got 2",
-               "subscriber": "action_preview expected subscriber .*got 0"}.get(reason)
-    with pytest.raises(RuntimeError, match=message):
-        session.check_start(g, s, SENDER, "controller", age)
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -135,10 +82,11 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
     monkeypatch.setattr(session.reader, "fresh_controller_snapshot", snapshot)
     ros = Mock()
     ros.is_shutdown.return_value = False
-    once, manual = Mock(), Mock()
-    once.get_num_connections.return_value = int(gap.startswith(("auto_", "arm_boundary")))
-    manual.get_num_connections.return_value = 1
-    ros.Publisher.side_effect = lambda topic, *a, **kw: once if topic == session.ready_topic(task) + "_once" else manual
+    once = Mock()
+    actions = Mock()
+    actions.get_num_connections.return_value = 1
+    ros.Publisher.side_effect = lambda topic, *a, **kw: once if topic == session.ready_topic(task) else actions
+    once.get_num_connections.return_value = 1
     ros.Subscriber.return_value.get_num_connections.return_value = 1
     def launch(cmd, **kwargs):
         assert cmd[3:6] == ["policy", "--task", task]
@@ -163,7 +111,7 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
             session.policy(ros, str, task)
         send.assert_not_called()
         return
-    if gap.startswith("auto_") or (gap in ("arm_loss", "arm_expired") and not changed):
+    if not gap.startswith("arm_") or (gap in ("arm_loss", "arm_expired") and not changed):
         with pytest.raises(RuntimeError, match="cancelled|withdrawn"):
             session.policy(ros, str, task)
         send.assert_not_called()
@@ -179,17 +127,13 @@ def test_policy_waits_without_local_grant(monkeypatch, tmp_path, changed, task, 
         send.assert_called_once()
         if gap == "arm_boundary":
             assert next(send.call_args.kwargs["rows"]) is None
-            assert once.publish.call_count == manual.publish.call_count == 1
+            assert once.publish.call_count == 1
         if gap == "arm_decision":
             assert next(send.call_args.kwargs["rows"]) == {"action": [1]}
     grant.assert_not_called()
-    if gap.startswith(("arm_", "auto_")):
-        return
-    assert now[0] == 600
-    assert manual.publish.call_count == (3 if gap == "burst" else 2)
     once.publish.assert_called_once_with("controller 123")
     once.unregister.assert_called_once()
-    assert ros.Publisher.call_args[0][0] == session.ready_topic(task)
+    ros.Publisher.assert_any_call(session.ready_topic(task), str, queue_size=1)
 
 
 @pytest.mark.parametrize("exit_code,reason", [(None, "Robot session lost"), (7, "Policy exited before setup .*code 7")])
@@ -209,7 +153,7 @@ def test_setup_failure_never_creates_sender(monkeypatch, tmp_path, exit_code, re
     ros.is_shutdown.return_value = False
     with pytest.raises(RuntimeError, match=reason):
         session.policy(ros, str)
-    ros.Publisher.assert_called_once_with(session.ready_topic("reach") + "_once", str, queue_size=1)
+    ros.Publisher.assert_called_once_with(session.ready_topic("reach"), str, queue_size=1)
     ros.Publisher.return_value.publish.assert_not_called()
     ros.Publisher.return_value.unregister.assert_called_once()
     assert child.send_signal.call_count == int(exit_code is None)
@@ -261,41 +205,26 @@ def configure_grip(monkeypatch):
 
 
 @pytest.mark.parametrize("task", DYNAMIC_TASKS)
-def test_dynamic_run_requires_same_task_and_open_feedback(task, monkeypatch):
-    configure_grip(monkeypatch)
-    topic = session.ready_topic(task)
-    sender = f"/{task}_policy_123"
-    g = graph()
-    g[0][:2] = [(topic, [sender]), (session.ACTION_PREVIEW_TOPIC, [sender])]
-    monkeypatch.setattr(session, "graph", lambda ros: g)
-    call = Mock()
-    monkeypatch.setattr(session.subprocess, "run", call)
+def test_dynamic_ready_requires_same_task_and_open_feedback(task):
     s = state()
     s["measurement"]["gripper_width_m"] = .08
-    for other in (None, *DYNAMIC_TASKS):
-        if other != task:
-            s["start_policy"] = session.LAB_POLICY_IDS.get(other)
-            with pytest.raises(RuntimeError):
-                session.check_start(g, s, sender, "controller", 0., task)
-    s.update(start_policy=session.LAB_POLICY_IDS[task], timestamp_ns=session.time.time_ns())
-    ros = Mock()
-    ros.wait_for_message.side_effect = [
-        SimpleNamespace(data="controller", _connection_header={"callerid": sender}),
-        SimpleNamespace(data=json.dumps({"payload": s}))]
-    session.run(ros, str, task)
-    call.assert_called_once()
-    assert call.call_args[0][0][-4:] == ["--authorize-task", "200", "20", "5"]
+    for other in (None, *HOME_TASKS):
+        s["start_policy"] = session.LAB_POLICY_IDS.get(other)
+        assert session.idle(s, task) == (other == task)
+    s["start_policy"] = session.LAB_POLICY_IDS[task]
+    s["measurement"]["gripper_width_m"] = 0.
+    assert not session.idle(s, task)
 
 
 def test_missing_or_excessive_gripper_settings(monkeypatch):
     from panda_deployment import lab_tasks
     monkeypatch.setattr(lab_tasks, "DYNAMIC_TOOL", {})
     with pytest.raises(ValueError):
-        session.run(Mock(), str, "window_close")
+        session.run_once(Mock(), str, "window_close", preview=False, controller=Mock())
     configure_grip(monkeypatch)
     lab_tasks.DYNAMIC_TOOL["robotiq_force"] = 11
     with pytest.raises(ValueError):
-        session.run(Mock(), str, "window_close")
+        session.run_once(Mock(), str, "window_close", preview=False, controller=Mock())
 
 
 @pytest.mark.parametrize("case", [
@@ -318,11 +247,10 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
     sender = f"/{task}_policy_123"
     ros = Mock()
     tick = [0]
-    controller = None
-    if case in ("combined", "combined_preview", "child_exit", "late_policy", "late_stop"):
-        controller = Mock()
-        controller.poll.side_effect = lambda: 1 if case == "child_exit" and tick[0] == 2 else None
-        session.XYZ_SOCKET.touch()
+    delayed_start = case in ("combined", "combined_preview", "child_exit", "late_policy", "late_stop")
+    controller = Mock()
+    controller.poll.side_effect = lambda: 1 if case == "child_exit" and tick[0] == 2 else None
+    session.XYZ_SOCKET.touch()
     ros.is_shutdown.side_effect = lambda: case == "shutdown" and tick[0] >= 2
     def clock():
         if tick[0] >= 2 and case in ("queued", "real_gap", "stale_queue"):
@@ -334,7 +262,7 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
 
     # Each tick publishes fresh controller feedback. Delay either the policy
     # itself or its first READY beyond the former 60-second cutoff.
-    policy_tick = 1050 if case in ("late_policy", "late_preview", "late_stop") else 1 + int(controller is not None)
+    policy_tick = 1050 if case in ("late_policy", "late_preview", "late_stop") else 1 + int(delayed_start)
     ready_tick = 1050 if case == "late_ready" else policy_tick
 
     def publish():
@@ -358,19 +286,19 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
                 _connection_header=dict(callerid=session.CONTROLLER)))
         callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
             data=json.dumps(dict(payload=s)), _connection_header=dict(callerid=session.CONTROLLER)))
-        if controller and not t:
+        if delayed_start and not t:
             s["start_policy"] = None
             callbacks[session.HARDWARE_STATE_TOPIC](SimpleNamespace(
                 data=json.dumps(dict(payload=s)), _connection_header=dict(callerid=session.CONTROLLER)))
         if t >= ready_tick and not (case == "lost" and t > 1):
-            callbacks[session.ready_topic(task) + "_once"](SimpleNamespace(
+            callbacks[session.ready_topic(task)](SimpleNamespace(
                 data=(case if case in ("cancel", "wrong_session") else
                       "controller " + str(999999999 if case == "delayed" else session.time.time_ns())),
                 _connection_header=dict(callerid=sender, latching="1" if case == "latched" else "0")))
 
     def subscribe(topic, kind, callback, **kwargs):
         callbacks[topic] = callback
-        if topic == session.ready_topic(task) + "_once":
+        if topic == session.ready_topic(task):
             publish()
         return Mock()
 
@@ -386,7 +314,7 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
         pubs = [(session.HARDWARE_STATE_TOPIC, [session.CONTROLLER])]
         if case == "old_policy" or tick[0] >= policy_tick:
             name = sender + "other" if case == "sender_changed" and tick[0] >= 2 else sender
-            pubs += [(t, [name]) for t in (session.ready_topic(task) + "_once", session.ready_topic(task),
+            pubs += [(t, [name]) for t in (session.ready_topic(task),
                                            session.ACTION_PREVIEW_TOPIC)]
         subs = [(session.ACTION_PREVIEW_TOPIC, [session.CONTROLLER])]
         if tick[0] == 3:  # Change the graph on the very poll that would grant.
@@ -412,7 +340,7 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
             channel.send.assert_called_once()
         return
     if case == "queued":
-        session.run_once(ros, str, task, preview=False)
+        session.run_once(ros, str, task, preview=False, controller=controller)
         channel.send.assert_called_once()
         assert tick[0] == 2
         return
@@ -426,11 +354,11 @@ def test_wait_one_session(monkeypatch, tmp_path, case, task):
         assert tick[0] == 4
         return
     if case in ("start", "preview"):
-        session.run_once(ros, str, task, preview=case == "preview")
+        session.run_once(ros, str, task, preview=case == "preview", controller=controller)
         assert tick[0] == 3
         if case == "start":
             speed = 20 if task in DYNAMIC_TASKS else 255
-            channel.send.assert_called_once_with(f"180000000 200 {speed} 5".encode())
+            channel.send.assert_called_once_with(f"controller 180000000 200 {speed} 5".encode())
             return
         socket.assert_not_called()
     else:
@@ -451,12 +379,8 @@ def test_wait_cli_is_explicit(tmp_path, task):
     (scripts / "lab_startup_common.sh").write_text("load_opti_ros() { true; }\nlab_error() { exit 2; }\n")
     (scripts / "lab_session.py").write_text("import sys; print(*sys.argv[1:])")
     cmd = [scripts / "lab", task, "run"]
-    assert subprocess.check_output(cmd + ["--preview-ready"]).strip() == f"preview_ready {task}".encode()
-    assert subprocess.check_output(cmd + ["--reviewed-home"]).strip() == f"run {task}".encode()
-    flags = ["--reviewed-home", "--when-ready"]
-    assert subprocess.check_output(cmd + flags).strip() == f"run_when_ready {task}".encode()
-    for args in (cmd + ["--when-ready"], cmd + flags + flags, [scripts / "lab", "unknown", "run"] + flags):
-        assert subprocess.run(args).returncode != 0
+    for flags in ([], ["--preview-ready"], ["--reviewed-home"], ["--reviewed-home", "--when-ready"]):
+        assert subprocess.run(cmd + flags).returncode == 2
 
 
 @pytest.mark.parametrize("task,width,legacy", [
@@ -502,7 +426,7 @@ def test_foreground_controller_lifetime(monkeypatch, tmp_path, event, preview):
     monkeypatch.setitem(session.sys.modules, "rospy", ros)
     monkeypatch.setitem(session.sys.modules, "std_msgs.msg", SimpleNamespace(String=str))
     monkeypatch.setattr(session, "XYZ_SOCKET", tmp_path / "fake.sock")
-    pubs = [(session.ready_topic("reach") + "_once", ["old"])] if event == "old_policy" else []
+    pubs = [(session.ready_topic("reach"), ["old"])] if event == "old_policy" else []
     monkeypatch.setattr(session, "graph", lambda _: (pubs, [], []))
     spawn = Mock(return_value=process)
     monkeypatch.setattr(session.subprocess, "Popen", spawn)

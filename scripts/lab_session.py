@@ -18,7 +18,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import ros_state_reader as reader
-from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC
+from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC, READY_MAX_AGE_NS, THRESHOLD_TOPIC
 from panda_deployment.experiment_log import log_execution, matching_report, print_summary
 from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, grant_message, private_directory
 from panda_deployment.lab_tasks import (
@@ -136,7 +136,7 @@ def wait_ready(ros, string, task, *, controller, grant=None):
                 echoed, _, stamp = msg.data.partition(" ")
                 if (not sender or header.get("callerid") != sender or header.get("latching") == "1"
                         or echoed != session or not stamp.isdecimal()
-                        or not 0 <= time.time_ns() - int(stamp) <= 200_000_000):
+                        or not 0 <= time.time_ns() - int(stamp) <= READY_MAX_AGE_NS):
                     raise RuntimeError(f"Invalid, stale or cancelled {task} READY")
                 previous = received
                 # Every state in this poll was validated above, including the latest.
@@ -323,7 +323,7 @@ class _PolicyReady:
             # Never refresh READY or send an action from a mixed-state frame.
             self.boundary = row["task_start_sequence"]
             if (type(self.boundary) is not int or self.last_ready is None
-                    or not 0 <= time.monotonic_ns() - self.last_ready <= 200_000_000):
+                    or not 0 <= time.monotonic_ns() - self.last_ready <= READY_MAX_AGE_NS):
                 raise RuntimeError("Authorization transition without fresh READY")
             return
         self.last_ready = row.get("acquisition_monotonic_ns") if scheduler == "setup_ready" else None
@@ -365,7 +365,7 @@ class _PolicyReady:
                 # Drain invalidations even when armed arrives before this poll.
                 decision = next(rows)
                 age = time.monotonic_ns() - self.last_ready if self.last_ready is not None else None
-                fresh = age is not None and 0 <= age <= 200_000_000
+                fresh = age is not None and 0 <= age <= READY_MAX_AGE_NS
                 if armed or decision or self.boundary is not None:
                     if not self.offered or (not decision and not fresh):
                         raise RuntimeError("Authorization arrived without READY or after READY was withdrawn")

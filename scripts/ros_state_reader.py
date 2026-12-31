@@ -16,7 +16,8 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
-    HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, RegistrationHold, ActionPreview, MotionResult, decode, encode, episode_outcome,
+    HARDWARE_STATE_TOPIC, LAB_STATE_MAX_AGE_NS, REGISTRATION_HOLD_MAX_AGE_NS,
+    PERIOD_NS, PUSH_TASK, RegistrationHold, ActionPreview, MotionResult, decode, encode, episode_outcome,
 )
 from panda_deployment.lab_tasks import HARDWARE_POLICIES, STREAM_POLICIES
 from panda_deployment.robot_state import TOPIC, TOPIC_TYPES, LatestStateWriter, read_snapshot
@@ -118,7 +119,7 @@ def wait_for_policy_action(path, ros):
                 time.sleep(0.01)
             elif policy.get("execution_disabled") is True:
                 stamp = policy.get("sample_ns")
-                if (type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= 200_000_000
+                if (type(stamp) is int and 0 <= time.monotonic_ns() - stamp <= LAB_STATE_MAX_AGE_NS
                         and (policy.get("robot_state") or {}).get("controller_status") == "disarmed"):
                     return policy
             elif valid_policy(policy):
@@ -190,7 +191,7 @@ def fresh_task_decision(policy, now):
     sample, ready = policy.get("sample_ns"), policy.get("action_ready_monotonic_ns")
     return (policy.get("execution_mode") == "inference_only" and policy.get("source") in ("native_sac", "bc")
             and type(sample) is int and type(ready) is int and sample <= ready <= now
-            and now - sample <= 200_000_000 and policy.get("action_valid") is True)
+            and now - sample <= LAB_STATE_MAX_AGE_NS and policy.get("action_valid") is True)
 
 
 def send_task_actions(ros, pub, endpoints, replies, results, directory, initial, *, rows, record=None):
@@ -245,8 +246,8 @@ def send_task_actions(ros, pub, endpoints, replies, results, directory, initial,
                 snap = fresh_controller_snapshot(directory, "moving")
                 current = snap and snap["controller_state"]
                 stamp = policy.get("tick_ns")
-                if (current and type(stamp) is int and 0 <= now - stamp <= 200_000_000
-                        and 0 <= now - snap["received_monotonic_ns"] <= 200_000_000
+                if (current and type(stamp) is int and 0 <= now - stamp <= REGISTRATION_HOLD_MAX_AGE_NS
+                        and 0 <= now - snap["received_monotonic_ns"] <= LAB_STATE_MAX_AGE_NS
                         and session == current["session_id"] == policy.get("controller")
                         and initial["session_id"] == snap["session_id"] == policy.get("reader")
                         and current.get("task_start_sequence") == policy.get("start") == snapshot.get("task_start_sequence")

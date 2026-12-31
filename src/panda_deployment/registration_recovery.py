@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 
-from .control_protocol import RECOVERY_NS
+from .control_protocol import CAMERA_MAX_AGE_NS, LAB_STATE_MAX_AGE_NS, RECOVERY_NS
 from .lab_tasks import LAB_POLICY_IDS
 from .perception.symmetry import BOX_ROTATIONS
 
@@ -82,13 +82,13 @@ class RegistrationRecovery:
                     clock.decisions.reset_history()
                     print("FoundationPose registration: requesting controlled pause", flush=True)
             if self.started is not None:
-                if (not latest or not 0 <= now - latest[0] <= 200_000_000 or state["status"] != "ok"
+                if (not latest or not 0 <= now - latest[0] <= LAB_STATE_MAX_AGE_NS or state["status"] != "ok"
                         or generation != clock.generation[1] or state["controller_status"] != "moving"
                         or state["task_start_sequence"] != clock.start_sequence):
                     raise RuntimeError("Robot state lost or changed during registration")
                 if self.acquisition_stamp:
                     acquired = self.acquisition_stamp()
-                    if acquired is None or now - acquired > 200_000_000:
+                    if acquired is None or now - acquired > CAMERA_MAX_AGE_NS:
                         raise RuntimeError("Camera acquisition lost during registration")
                 if now - self.started >= RECOVERY_NS:
                     # Never resume after the local deadline. Let the controller report
@@ -110,7 +110,7 @@ class RegistrationRecovery:
                     except ValueError:
                         pass  # keep sending holds until a new aligned sample arrives
                 if (aligned
-                        and now - fresh <= 200_000_000 and packet.tracked >= 1
+                        and now - fresh <= CAMERA_MAX_AGE_NS and packet.tracked >= 1
                         and (self.last is None or (fresh > self.last and
                             packet.frame.frame_number > self.previous.frame.frame_number))):
                     check_continuity(self.reference, packet)

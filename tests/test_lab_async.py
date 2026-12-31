@@ -163,6 +163,23 @@ def test_alignment_wait_for_one_new_sample_without_extrapolation():
         worker.join()
 
 
+def test_camera_wait_requires_remaining_time_but_state_accepts_exact_limit(monkeypatch):
+    history = StateHistory(None)
+    history.add(state(10))
+    waits = []
+    monkeypatch.setattr(history.lock, "wait_for", lambda predicate, timeout: waits.append(timeout))
+    for age in (-1, 200_000_000, 200_000_001):
+        assert not history.wait_for_bracket(20, 20 + age, task="hammer")
+    assert history.wait_for_bracket(20, 20 + 199_999_999, task="hammer")
+    assert waits == [1e-9]
+
+    history.add(state(30))
+    assert history.aligned(20, 10 + 200_000_000)[2] == [10, 30]
+    for now in (29, 10 + 200_000_001):
+        with pytest.raises(ValueError, match="stale or sparse"):
+            history.aligned(20, now)
+
+
 def test_alignment_timeout_never_reuses_old_state_or_crosses_session():
     h = StateHistory(None)
     h.add(state(10))
@@ -177,14 +194,15 @@ def test_alignment_timeout_never_reuses_old_state_or_crosses_session():
 
 def test_ready_refresh_precedes_action_tick_and_keeps_action_period(monkeypatch):
     from unittest.mock import Mock
-    from panda_deployment.lab_async import MAX_AGE, PERIOD
+    from panda_deployment.control_protocol import CAMERA_MAX_AGE_NS
+    from panda_deployment.lab_async import PERIOD
 
     latest = Latest(["hammer_body", "nail_disk"])
     latest.publish(replace(frame(1), acquisition_monotonic_ns=0), poses("hammer", 1), 38.)
     first = latest.read()
     # An 83 ms old sample expires before the next 125 ms action tick.
     due = 83_000_000 + PERIOD
-    assert due > MAX_AGE
+    assert due > CAMERA_MAX_AGE_NS
     now = [83_000_000]
     monkeypatch.setattr(time, "monotonic_ns", lambda: now[0])
     stop = Mock()

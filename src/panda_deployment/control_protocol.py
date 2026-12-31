@@ -9,6 +9,11 @@ from .lab_tasks import CONTROL, LAB_POLICY_IDS, DYNAMIC_POLICIES, STREAM_POLICIE
 
 SCHEMA_VERSION = 1
 RECOVERY_NS = 15_000_000_000
+# Independent Lab age limits. Compare timestamps within their own clock domain.
+CAMERA_MAX_AGE_NS = 200_000_000
+LAB_STATE_MAX_AGE_NS = 200_000_000
+READY_MAX_AGE_NS = 200_000_000
+REGISTRATION_HOLD_MAX_AGE_NS = 200_000_000
 ROBOT_BASE = "robot_base"
 THRESHOLD_TOPIC = "/panda_hardware/threshold_report"
 HARDWARE_STATE_TOPIC = "/panda_hardware/state"

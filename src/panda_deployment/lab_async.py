@@ -10,13 +10,13 @@ import time
 
 import numpy as np
 
+from .control_protocol import CAMERA_MAX_AGE_NS, LAB_STATE_MAX_AGE_NS
 from .experiment_log import write_frame
 from .lab_tasks import CONTROL, HOME_TASKS, LAB_POLICY_IDS, TASKS, CLOSED_OFFSET, DYNAMIC_TASKS
 from .perception.interfaces import TrackingStatus
 from .perception.task_observation import vector3
 
 PERIOD = 1_000_000_000 // CONTROL["control_freq"]
-MAX_AGE = 200_000_000
 ALIGN_WAIT_NS = 25_000_000
 
 
@@ -73,7 +73,7 @@ class StateHistory:
 
     def wait_for_bracket(self, stamp, now, *, task, waiting_for_arm=False):
         """Wait only for a missing right endpoint. aligned() validates both."""
-        if stamp is None or not 0 <= now - stamp < MAX_AGE:
+        if stamp is None or not 0 <= now - stamp < CAMERA_MAX_AGE_NS:
             return False
         with self.lock:
             # Dynamic tools also need width interpolation during motion.
@@ -84,7 +84,7 @@ class StateHistory:
                     or stamp - self.samples[-1][0] > PERIOD):
                 return False
             generation = self.generation
-            timeout = min(ALIGN_WAIT_NS, MAX_AGE - (now - stamp))
+            timeout = min(ALIGN_WAIT_NS, CAMERA_MAX_AGE_NS - (now - stamp))
             self.lock.wait_for(lambda: self.generation != generation or self.error
                                or (self.samples and self.samples[-1][0] >= stamp),
                                timeout=timeout / 1e9)
@@ -115,7 +115,7 @@ class StateHistory:
                 if after is None:
                     break
                 end, other, anchor = after
-                if not t <= stamp <= end <= now or now - t > MAX_AGE or end - t > PERIOD:
+                if not t <= stamp <= end <= now or now - t > LAB_STATE_MAX_AGE_NS or end - t > PERIOD:
                     raise ValueError("stale or sparse robot samples")
                 weight = (stamp - t) / (end - t) if end > t else 0
                 state = value + weight * (other - value)
@@ -258,7 +258,7 @@ class DecisionClock:
         record.update(pose_record(f, packet.poses), processing_ms=packet.processing_ms)
         if stamp is not None:
             record["age_ms"] = (now - stamp) / 1e6
-        if stamp is None or not 0 <= now - stamp <= MAX_AGE:
+        if stamp is None or not 0 <= now - stamp <= CAMERA_MAX_AGE_NS:
             self.resume_after = (packet.generation, packet.tracked)
             return skip("stale", "missing or stale camera acquisition")
         if not packet.poses or any(not p.valid for p in packet.poses.values()):
@@ -336,7 +336,7 @@ class DecisionClock:
             authorized = (history.completed(self.session, self.start_sequence, self.step_limit) if final
                           else history.active_session() == self.session)
             if (history.generation != state_generation or not authorized
-                    or not 0 <= ready - bracket[0] <= MAX_AGE):
+                    or not 0 <= ready - bracket[0] <= LAB_STATE_MAX_AGE_NS):
                 record.pop("action", None)
                 self.decisions.episode.metrics = previous_metrics
                 record["episode"].update(previous_metrics.report())
@@ -365,7 +365,7 @@ class DecisionClock:
             record["episode"]["step_limit"] = self.step_limit
         elif (state.get("controller_status") == "disarmed" and preview.get("source") in ("native_sac", "bc")
                 and preview.get("execution_disabled") is True
-                and history.generation == state_generation and time.monotonic_ns() - bracket[0] <= MAX_AGE):
+                and history.generation == state_generation and time.monotonic_ns() - bracket[0] <= LAB_STATE_MAX_AGE_NS):
             # The later bracket sample identifies a real controller sequence, never a synthetic one.
             record["controller_preview"] = dict(task=LAB_POLICY_IDS[preview["task"]],
                                                 action=preview["masked_action"], robot_state=row["robot_state"],

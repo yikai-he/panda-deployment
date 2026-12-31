@@ -36,6 +36,8 @@
 | 运动与终态 | 策略执行无总时限，仍受任务步数与发送端心跳约束。直线 Home 独立 60 s。末步后再等一个 125 ms 周期进入正常制动，停稳确认窗口 2 s，策略终态观测另等 2 s |
 | 感知恢复 | 单次暂停最多 15 s，暂停后 2 s 内确认停稳，停稳位置漂移 ≤ 0.25 mm。连续 3 个有效决策周期，物体相对暂停前及相邻观测位移 ≤ 10 mm、转角 ≤ 10°，方块考虑对称性。恢复保留步数和目标 |
 
+[控制协议](../src/panda_deployment/control_protocol.py)按用途分别定义四个 200 ms 上限。相机采集用 `CAMERA_MAX_AGE_NS`，Lab 状态与动作引用的样本用 `LAB_STATE_MAX_AGE_NS`，READY 回显和本地刷新用 `READY_MAX_AGE_NS`，重注册暂停请求用 `REGISTRATION_HOLD_MAX_AGE_NS`。相机帧满 200 ms 时可以使用已有的有效对齐样本，但不会继续等待右侧样本。跨主机 READY 回显检查使用系统时间，本机刷新检查使用单调时钟。原始硬件采样、接收时间偏差和动作心跳的限制各自独立。
+
 预授权只使用一次。策略已断开、控制器更换、状态过期、READY 撤销或 ROS 关闭均会取消等待。启动控制器时显式指定 `--preview-ready` 才会只预演握手。`--when-ready` 与默认行为相同。
 
 源码：[会话](../scripts/lab_session.py) · [ROS Reader](../scripts/ros_state_reader.py) · [时间对齐](../src/panda_deployment/lab_async.py) · [重新注册](../src/panda_deployment/registration_recovery.py) · [硬件控制](../scripts/panda_hardware_controller.py)

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC,
-    PUSH_TASK, LAB_REACH_TASK,
+    PUSH_TASK, LAB_REACH_TASK, LAB_STATE_MAX_AGE_NS,
     ActionPreview, RegistrationHold, TaskProgress, decode, encode, finite_vector,
 )
 from panda_deployment.lab_site import check_ros_transport
@@ -208,7 +208,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
 
     def fresh_stamp(sequence, now):
         anchor = measurement_for(recent, sequence)
-        return anchor[0] if anchor is not None and 0 <= now - anchor[0] <= 200_000_000 else None
+        return anchor[0] if anchor is not None and 0 <= now - anchor[0] <= LAB_STATE_MAX_AGE_NS else None
 
     def interrupted():
         return stop.is_set() or shutdown.is_set() or ros.is_shutdown()

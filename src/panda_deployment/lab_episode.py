@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from .action_adapter import LAB_WORLD_FROM_BASE, PadCalibration
-from .control_protocol import HARDWARE_STATE_TOPIC
+from .control_protocol import CAMERA_MAX_AGE_NS, HARDWARE_STATE_TOPIC, LAB_STATE_MAX_AGE_NS
 from .lab_site import episode_settings, ipc_directory, read
 from .policy_state import RosPolicyState
 from .perception.interfaces import TrackingStatus
@@ -178,7 +178,7 @@ class Decisions:
             state = dict(frame="robot_base", frame_validation_status="unverified",
                          tcp_reference="ee_proxy", ipc_directory=ipc_directory(data, episode, calibration.parent),
                          topic=HARDWARE_STATE_TOPIC, tcp_offset_ee_m=data.get("tcp_offset_ee_m"),
-                         max_age_s=0.2, max_receive_skew_s=0.2)
+                         max_age_s=LAB_STATE_MAX_AGE_NS / 1e9, max_receive_skew_s=0.2)
             self.reader = RosPolicyState(state, episode.parent, self.builder.world_base)
             if not self.pads and self.reader.tcp_offset_ee_m is None:
                 raise ValueError("Measured closed-pad TCP offset required")
@@ -202,7 +202,7 @@ class Decisions:
                 return {}
             self.last_ns = now
             stamp = frame.acquisition_monotonic_ns
-            if stamp is None or not 0 <= now - stamp <= 200_000_000:
+            if stamp is None or not 0 <= now - stamp <= CAMERA_MAX_AGE_NS:
                 self.reset_history()
                 return {"observation_error": "missing or stale camera acquisition"}
             row, reset = self.reader.sample(stamp)

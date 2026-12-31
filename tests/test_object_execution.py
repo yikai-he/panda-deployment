@@ -223,6 +223,8 @@ def test_reach_stream_fixed_tcp_and_sample_ttl(tmp_path, source):
     assert policy["task"] == LAB_POLICY_IDS["reach"] and policy["action"] == [0., .1, 0., 1.]
     stamp = policy["sample_ns"]
     assert reader.fresh_task_decision(policy, stamp + 200_000_000)
+    assert not reader.fresh_task_decision(policy, stamp + 200_000_001)
+    assert not reader.fresh_task_decision(policy, stamp - 1)
     assert not reader.fresh_task_decision(dict(policy, action_ready_monotonic_ns=stamp+299_000_000),
                                           stamp + 300_000_000)
     assert not reader.fresh_task_decision(dict(policy, sample_ns=None), stamp + 1)

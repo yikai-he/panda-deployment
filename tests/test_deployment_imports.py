@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize("entry,excluded", [
     ("""sys.path.insert(0, "src")
+from panda_deployment.robot_state import grant_message, poll_xyz_access
+from panda_deployment.control_protocol import TaskProgress, episode_outcome
+from panda_deployment.tasks.hammer import DescentScreen""",
+     ("numpy", "panda_deployment.controller", "panda_deployment.franky_sdk", "panda_deployment.diagnostics")),
+    ("""sys.path.insert(0, "src")
 from panda_deployment.franky_motion import Limits
 from panda_deployment.lab_tasks import CLOSED_OFFSET
 for task in ("reach", "button"):

@@ -10,14 +10,14 @@
 |---|---|---|
 | [panda_hardware_controller.py](../../scripts/panda_hardware_controller.py) | 在现有检查后送出快照，记录跳过动作，统一首动作拒绝的摘要时机，管理日志线程 | 让诊断反映最终状态，避免重复实现状态机 |
 | [diagnostics.py](../../src/panda_deployment/diagnostics.py) | 分级、事件计数、首因与二次失败、趋势及预警摘要 | 让异常原因与锁定状态独立可查 |
-| [motion_warnings.py](../../src/panda_deployment/motion_warnings.py) | 有界趋势窗口、预警统计和异步日志队列 | 不增加硬件读取或在监督循环中等待日志写出 |
+| [motion_warnings.py](../../src/panda_deployment/diagnostics.py) | 有界趋势窗口、预警统计和异步日志队列 | 不增加硬件读取或在监督循环中等待日志写出 |
 | [supervision_5b.py](../reach_ruckig/supervision_5b.py) | 读取 Phase 4C 的 NPZ 和 CSV | 比较两种监督语义，避免重跑仿真 |
 | [test_reach_supervision.py](../../tests/test_reach_supervision.py) | 预警限频、故障隔离、真实归档振荡及队列清理测试 | 检查预警对控制路径的影响 |
 | [test_controller_replay.py](../../tests/test_controller_replay.py) | 同进程两轮授权、旧动作、故障重试和首次拒绝，兼容 Python 3.8 的浮点邻值 | 验证生命周期和原有回放结果 |
 | [test_franky_backend_ros.py](../../tests/test_franky_backend_ros.py) | 测试中的 math.nextafter 改为等值的 NumPy 调用 | 支持 Python 3.8 收集用例 |
 | 本文档 | 记录审查、阈值、统计口径和验证结果 | 说明适用边界 |
 
-只读核对了 [franky_motion.py](../../src/panda_deployment/franky_motion.py)、[task_progress.py](../../src/panda_deployment/task_progress.py) 与 [control_protocol.py](../../src/panda_deployment/control_protocol.py)。前者负责保护判断，TaskProgress 保持原调度及计步规则，协议层继续校验消息格式、状态与时序。
+只读核对了 [franky_motion.py](../../src/panda_deployment/franky_motion.py)、[task_progress.py](../../src/panda_deployment/control_protocol.py) 与 [control_protocol.py](../../src/panda_deployment/control_protocol.py)。前者负责保护判断，TaskProgress 保持原调度及计步规则，协议层继续校验消息格式、状态与时序。
 
 ## 2. 异常传播对照
 

@@ -12,7 +12,7 @@ import numpy as np
 from .franky_readonly import _error_names
 from .franky_motion import commanded_pose, orientation_error
 from .gripper import ROBOTIQ_ACK_TIMEOUT_NS, gripper_width
-from .motion_warnings import DescentScreen, summarize_descent
+from .tasks.hammer import DescentScreen, summarize_descent
 from .lab_tasks import HAMMER_POLICY
 from .perception.transforms import rotation_xyzw, validate_transform
 

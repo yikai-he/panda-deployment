@@ -11,7 +11,7 @@
 - 策略第 83 步判成功，继续 10 步。Opti 接受并提交 93 步，拒绝 0 步。
 - 10:53:38.911 记录 interrupt，Move，无当前错误。实测速度 40.236 mm/s，限制 80 mm/s。实测与当前指令位置相差 0.515 mm，**当前指令位置距末步目标仍有 20.566 mm**。两项距离分别通过实测、指令、末次提交位置的欧氏距离计算。小跟踪误差不能证明目标已经到达。
 - 10:53:39.159 join 报 cartesian_motion_generator_joint_velocity_discontinuity 和 cartesian_motion_generator_joint_acceleration_discontinuity。错误日志沿用旧快照。10:53:39.161 新读数为 Reflex，最终 fault，stop_confirmed=false。248 ms 是两条日志的间隔，无法定位首次异常周期。日志未指示碰撞。
-- `scripts/panda_hardware_controller.py:239–263,430–460,882–889,938–940` 和 `src/panda_deployment/task_progress.py` 中，Button、Window 末步仍为流式目标，按提交返回后的时间加一个策略周期（本例 125 ms）设定截止，主循环到期请求停车。没有到位或速度归零前提。普通停车记录 stop_requested，不能据此判断为人工取消。
+- `scripts/panda_hardware_controller.py:239–263,430–460,882–889,938–940` 和 `src/panda_deployment/control_protocol.py` 中，Button、Window 末步仍为流式目标，按提交返回后的时间加一个策略周期（本例 125 ms）设定截止，主循环到期请求停车。没有到位或速度归零前提。普通停车记录 stop_requested，不能据此判断为人工取消。
 - `controller.py:414,629–665` 与 `diagnostics.py:386–409,522` 记录的 131.016 ms 从动作处理时间戳到 stop 入口。调度起点稍晚，实际 SDK 提交还经过夹爪处理或轮询及日志，故不能将差值 6.016 ms 归因于调度抖动。需要分别记录截止、stop 入口、move 调用和首次执行新轨迹的回调时间。
 
 ## Franky 轨迹衔接

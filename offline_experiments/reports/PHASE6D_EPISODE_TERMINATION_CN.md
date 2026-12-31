@@ -6,7 +6,7 @@
 
 ## 回合实际怎样结束
 
-1. [控制器](../../scripts/panda_hardware_controller.py) 的 submit_xyz_action 从测量 TCP 生成目标。相同目标可不重发，正在执行的流到最后一步会强制提交有限运动。若一路都是零动作且没有活动运动，收尾可能无需提交新运动。[TaskProgress](../../src/panda_deployment/task_progress.py) 按接纳次数计步。
+1. [控制器](../../scripts/panda_hardware_controller.py) 的 submit_xyz_action 从测量 TCP 生成目标。相同目标可不重发，正在执行的流到最后一步会强制提交有限运动。若一路都是零动作且没有活动运动，收尾可能无需提交新运动。[TaskProgress](../../src/panda_deployment/control_protocol.py) 按接纳次数计步。
 2. Controller.submit 在最后一次提交前取时钟，截止时间取首步运动总期限与此刻加 2 s 的较早值。SDK 提交耗时占用该窗口。最后阶段仍检查连接、夹爪反馈、运动保护和超时，停止检查新动作心跳。
 3. 正常收尾要求 SDK 已结束或无待执行运动、随后读到 Idle，并且从末步接纳后已过 max(125, 125) + 20 = 145 ms。主循环轮询会引入额外等待。随后调用 stop(task_finished=True)，处理夹爪停止并报告末目标误差。此路径没有额外要求末目标误差收敛到零，也没有复用中断分支的关节静止检查。
 4. [ROS 客户端](../../scripts/ros_state_reader.py) 对 stopped + task_step_limit 返回 0，表示正常结束授权步数。当前控制器不根据成功信号提前结束。主动中断活动流可走 SDK 平滑停止。有限末目标被中断或故障时走原 StopMove 分支。中断后的停止确认单独检查更新的设备时间、Idle 和关节速度，不能用 SDK 返回值代替。详见 [stop_motion](../../src/panda_deployment/franky_motion.py)。

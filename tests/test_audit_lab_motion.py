@@ -95,7 +95,7 @@ def test_invalid_distance_is_not_normal(tmp_path, value):
 def test_reference_matches_lab_limits():
     from panda_deployment.franky_motion import Limits
     from panda_deployment.lab_tasks import HOME_TASKS
-    from panda_deployment.motion_warnings import NEAR_FRACTION
+    from panda_deployment.diagnostics import NEAR_FRACTION
     from tools.audit_lab_motion import REFERENCE
 
     for task in HOME_TASKS:

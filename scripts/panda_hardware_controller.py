@@ -17,14 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC,
     PUSH_TASK, LAB_REACH_TASK,
-    ActionPreview, RegistrationHold, decode, encode, finite_vector,
+    ActionPreview, RegistrationHold, TaskProgress, decode, encode, finite_vector,
 )
 from panda_deployment.lab_site import check_ros_transport
 from panda_deployment.lab_tasks import CONTROL, HARDWARE_POLICIES, HOME_TASKS, FIXED_POLICIES, DYNAMIC_POLICIES, LAB_POLICY_IDS, STREAM_POLICIES
-from panda_deployment.motion_warnings import EventLog
 from panda_deployment.contact_trace import ContactTrace
-from panda_deployment.task_progress import TaskProgress
-from panda_deployment.diagnostics import configuration_summary
+from panda_deployment.diagnostics import EventLog, configuration_summary
 from panda_deployment.franky_motion import Limits, POLL_S, open_robot
 from panda_deployment.controller import (
     Controller, ExecutionMode, MEASURED_POLICIES, XYZ_HEARTBEAT_TIMEOUT_NS,
@@ -35,7 +33,7 @@ from panda_deployment.gripper import (
     check_gripper_owner, check_gripper_topics, gripper_fresh,
     lab_closed, lab_open, load_gripper_profile, send_gripper,
 )
-from panda_deployment import controller_ipc as ipc
+from panda_deployment import robot_state as ipc
 
 
 STATE = HARDWARE_STATE_TOPIC

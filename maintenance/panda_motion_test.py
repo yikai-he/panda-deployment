@@ -18,7 +18,7 @@ from panda_deployment.control_protocol import (
     ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     LAB_REACH_TASK, ActionPreview, MotionResult, RobotState, decode, encode,
 )
-from panda_deployment import controller_ipc as ipc
+from panda_deployment import robot_state as ipc
 
 
 def request_stop():

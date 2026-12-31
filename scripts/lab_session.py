@@ -18,10 +18,9 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import ros_state_reader as reader
-from panda_deployment.controller_ipc import grant_message
 from panda_deployment.control_protocol import ACTION_PREVIEW_TOPIC, HARDWARE_STATE_TOPIC, THRESHOLD_TOPIC
 from panda_deployment.experiment_log import log_execution, matching_report, print_summary
-from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, private_directory
+from panda_deployment.robot_state import STATE_FILE, XYZ_SOCKET, grant_message, private_directory
 from panda_deployment.lab_tasks import (
     CONTROL, DYNAMIC_TASKS, HOME_TASKS, LAB_POLICY_IDS, WINDOW_TASKS, bundled_checkpoint, session_grip,
 )

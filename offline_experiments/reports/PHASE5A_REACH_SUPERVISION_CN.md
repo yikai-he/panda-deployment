@@ -12,7 +12,7 @@
 2. [Controller.submit](../../scripts/panda_hardware_controller.py#L342) 仍然负责协议、授权及提交顺序。几何与姿态检查集中在 [validate_cartesian_target](../../src/panda_deployment/franky_motion.py#L331)。底层检查失败与回执映射分开，拒绝不能取代上次已接纳目标。
 3. [cartesian_motion](../../src/panda_deployment/franky_motion.py#L351) 只接收 SDK、绝对目标、姿态、ResolvedDynamics 和保持标志。Franky 负责生成轨迹。原 make_motion 保留兼容入口。只有 SDK 提交成功才更新最后已提交目标。接纳没有位移变化的动作仍会消耗任务步数。
 4. [Controller.supervise](../../scripts/panda_hardware_controller.py#L475) 保留超时、授权漂移及收尾处理。[_supervise_active](../../scripts/panda_hardware_controller.py#L445) 先查运动安全，再查 Reach 跟踪、活动目标和姿态，最后轮询 SDK。正常 Streaming 不等待每个目标完成。
-5. [TaskProgress](../../src/panda_deployment/task_progress.py#L18) 继续按接纳次数计步。末次有限运动、Idle 确认和停止流程不变。任务目标距离不参与授权、故障或正常完成判断。
+5. [TaskProgress](../../src/panda_deployment/control_protocol.py) 继续按接纳次数计步。末次有限运动、Idle 确认和停止流程不变。任务目标距离不参与授权、故障或正常完成判断。
 
 ## 2. 六项 P0 的归属
 

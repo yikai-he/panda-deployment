@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from panda_deployment import controller_ipc as ipc
+from panda_deployment import robot_state as ipc
 from helpers.hardware import Clock
 
 

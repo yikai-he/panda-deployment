@@ -21,7 +21,7 @@ from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
 from panda_deployment.lab_tasks import DYNAMIC_TASKS, HOME_TASKS
 from panda_deployment.robot_state import XYZ_SOCKET
-from panda_deployment.motion_warnings import EventLog, ReachWarnings
+from panda_deployment.diagnostics import EventLog, ReachWarnings
 
 
 @contextmanager

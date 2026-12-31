@@ -66,13 +66,15 @@ Use `panda_deployment.franky_sdk` for the previous `project_franky` functions. T
 
 The standalone state reader packages a JSON manifest of runtime library hashes. It can replay recorded samples without the Python package. The SDK and state inspection commands keep their previous paths.
 
-## P7 diagnostic imports
+## P25 controller and diagnostic imports
 
 | Responsibility | Previous module | Current location |
 |---|---|---|
-| Reach motion warnings and asynchronous events | `reach_warnings` | `motion_warnings.EventLog`, `motion_warnings.ReachWarnings` |
-| Hammer descent warnings and replay | `hammer_shadow` | `motion_warnings.DescentScreen`, `motion_warnings.finite`, `motion_warnings.summarize_descent` |
+| Local grants, stop datagrams and socket lifecycle | `controller_ipc` | `robot_state` |
+| Step timing and termination classification | `task_progress` | `control_protocol.TaskProgress`, `control_protocol.episode_outcome` |
+| Reach motion warnings and asynchronous events | `reach_warnings`, `motion_warnings` | `diagnostics.EventLog`, `diagnostics.ReachWarnings` |
+| Hammer descent warnings and replay | `hammer_shadow`, `motion_warnings` | `tasks.hammer.DescentScreen`, `tasks.hammer.finite`, `tasks.hammer.summarize_descent` |
 | Contact window and threshold report | `threshold_report` | `contact_trace.threshold_report` |
 | Wrist trace during Home | `home_trace` | `cartesian_home.HomeTrace` |
 
-The warning module uses only the Python standard library so offline Hammer replay can run without ROS, NumPy or Franky. The Opti contact writer computes peaks and formats the threshold report in its background thread. The ROS topic and the `threshold_report` and `hammer_shadow` JSON fields retain their names. Episode accounting stays in `diagnostics`. The 4090 reads reports and writes trial summaries through `experiment_log`.
+The Hammer descent screen uses only the Python standard library so offline Hammer replay can run without ROS, NumPy or Franky. The Opti contact writer computes peaks and formats the threshold report in its background thread. The ROS topic and the `threshold_report` and `hammer_shadow` JSON fields retain their names. Episode accounting stays in `diagnostics`. The 4090 reads reports and writes trial summaries through `experiment_log`.

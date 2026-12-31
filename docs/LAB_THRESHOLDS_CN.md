@@ -71,7 +71,7 @@
 
 上述变化仅适用于 Lab 策略流。Home、转腕、夹爪反馈、原生制动规划限制与停稳确认保持原规则。末步制动和夹爪等待共用状态检查，等待夹爪时另要求 Idle 且关节静止。
 
-源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [策略坐标](../src/panda_deployment/policy.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/motion_warnings.py)
+源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [策略坐标](../src/panda_deployment/policy.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/diagnostics.py)
 
 ## 4. 转腕与夹爪
 

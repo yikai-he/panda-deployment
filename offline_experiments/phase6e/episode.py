@@ -1,5 +1,5 @@
 """Offline-only decisions. No device, controller, ROS or SDK calls."""
-from panda_deployment.task_progress import TaskProgress
+from panda_deployment.control_protocol import TaskProgress
 
 PERIOD_NS = 125_000_000
 

@@ -7,7 +7,7 @@ import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from panda_deployment.motion_warnings import DescentScreen, finite
+from panda_deployment.tasks.hammer import DescentScreen, finite
 
 
 def screen(samples, force_n, gap_mm=5, speed_mm_s=5):

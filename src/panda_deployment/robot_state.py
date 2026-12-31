@@ -1,9 +1,10 @@
-"""Standard-library ROS1 state wire contract, safe to load in Python 3.8."""
+"""ROS1 state snapshots and local controller datagrams, safe to load in Python 3.8."""
 
 import fcntl
 import json
 import math
 import os
+import socket
 import stat
 import tempfile
 import threading
@@ -12,7 +13,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from .control_protocol import HARDWARE_STATE_TOPIC, RobotState, decode
+from .control_protocol import COMMAND_TTL_NS, HARDWARE_STATE_TOPIC, RobotState, decode, within_ttl
 
 TOPIC = "/robot_cur_pose"
 TOPIC_TYPES = {TOPIC: "std_msgs/Float32MultiArray", HARDWARE_STATE_TOPIC: "std_msgs/String"}
@@ -260,3 +261,47 @@ class LatestStateWriter:
             finally:
                 os.close(self.lock_fd)
                 self.lock_fd = None
+
+
+def bind_controller(resources):
+    private_directory(XYZ_SOCKET.parent)
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    resources.append(channel.close)
+    channel.bind(str(XYZ_SOCKET))
+    resources.append(lambda: XYZ_SOCKET.unlink(missing_ok=True))
+    channel.setblocking(False)
+    return channel
+
+
+def send_command(data, *, timeout=1.0):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+        channel.settimeout(timeout)
+        channel.sendto(data, str(XYZ_SOCKET))
+
+
+def valid_task(task):
+    return (len(task) == 3 and task[0] > 0 and all(0 <= value <= 255 for value in task[1:]))
+
+
+def grant_message(session, stamp, task):
+    return " ".join(map(str, (session, stamp, *task))).encode("ascii")
+
+
+def poll_xyz_access(channel, session, stop):
+    """Read a bounded batch. Stop overrides earlier grants and ends the poll immediately."""
+    grant = None
+    for _ in range(16):
+        try:
+            data, _ = channel.recvfrom(128)
+        except BlockingIOError:
+            break
+        if data == b"stop":
+            stop.set()
+            return None
+        fields = data.split()
+        if (session and len(fields) == 5 and fields[0] == session.encode("ascii")
+                and all(field.isdigit() for field in fields[1:])):
+            stamp, *task = map(int, fields[1:])
+            if within_ttl(time.monotonic_ns(), stamp, COMMAND_TTL_NS) and valid_task(task):
+                grant = task
+    return grant

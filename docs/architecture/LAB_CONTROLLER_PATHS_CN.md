@@ -20,7 +20,7 @@
 
 1. Opti 的 [start_controller](../../scripts/lab_task.py) 依次运行 SDK 检查及启动错误恢复、任务 Home 和按需准备夹爪端点。错误恢复和 Home 共用一次 FCI 连接，成功后才启动 [ROS 节点](../../launch/panda_hardware_controller.launch)。初始化可能运动，常驻控制器的本地停止通道此时尚未建立。
 2. 4090 的 [policy](../../scripts/lab_session.py) 读取控制器状态、启动推理子进程，再由 `reader.send_action_preview(..., execute_task_log=log)` 发送动作。子进程的 `--inference-only` 仅约束子进程。
-3. Opti 默认经 `run_once` 等待新策略 READY 后发送一次授权。控制器显式指定 `--preview-ready` 时只验证 READY，不发送授权。[本地套接字](../../src/panda_deployment/controller_ipc.py)只接受匹配当前会话且未过期的单轮启动消息，停止优先。预演和只读模式不接受运动启动消息。独立 `run`、`--authorize-task` 和 `--authorize-motion-test` 已退役。保留 `lab TASK stop`。
+3. Opti 默认经 `run_once` 等待新策略 READY 后发送一次授权。控制器显式指定 `--preview-ready` 时只验证 READY，不发送授权。[本地套接字](../../src/panda_deployment/robot_state.py)只接受匹配当前会话且未过期的单轮启动消息，停止优先。预演和只读模式不接受运动启动消息。独立 `run`、`--authorize-task` 和 `--authorize-motion-test` 已退役。保留 `lab TASK stop`。
 4. [主循环](../../scripts/panda_hardware_controller.py) 接收动作，[控制器](../../src/panda_deployment/controller.py) 提交 XYZ，接受后由 [TaskGripper](../../src/panda_deployment/gripper.py) 按任务处理夹爪。保留回显诊断、暂停恢复、制动及停止确认。
 
 ## Opti 控制循环
@@ -44,7 +44,7 @@
 
 ## P3 计步和末步等待
 
-每次授权创建一个 [TaskProgress](../../src/panda_deployment/task_progress.py)。内部调用使用 `TaskProgress(period_ns, steps)`，第二个参数改为授权步数，原来的 `authorize()` 已移除。控制器仅在接受动作后计步，包括只更新夹爪的动作。`stop_step` 只能缩短本轮上限，预览和被拒绝的动作不改变上限。停止确认后，状态消息继续报告本轮最终步数。
+每次授权创建一个 [TaskProgress](../../src/panda_deployment/control_protocol.py)。内部调用使用 `TaskProgress(period_ns, steps)`，第二个参数改为授权步数，原来的 `authorize()` 已移除。控制器仅在接受动作后计步，包括只更新夹爪的动作。`stop_step` 只能缩短本轮上限，预览和被拒绝的动作不改变上限。停止确认后，状态消息继续报告本轮最终步数。
 
 8 Hz 下末步接纳后保留一个 125 ms 周期，期间继续监督故障和手动停止。[离线实验](../../offline_experiments/phase6e/episode.py)和实机主循环共用等待算法。P3 与 P2 的 122 个模拟场景逐项对比，夹爪指令及其时刻、回执及其时刻、停止结果均一致。比较忽略随机会话和请求标识。
 

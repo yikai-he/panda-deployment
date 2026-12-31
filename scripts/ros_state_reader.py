@@ -16,10 +16,9 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_RESULT_TOPIC, ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_TTL_NS, HARDWARE_RESULT_TOPIC,
-    HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, RegistrationHold, ActionPreview, MotionResult, decode, encode,
+    HARDWARE_STATE_TOPIC, PERIOD_NS, PUSH_TASK, RegistrationHold, ActionPreview, MotionResult, decode, encode, episode_outcome,
 )
 from panda_deployment.lab_tasks import HARDWARE_POLICIES, STREAM_POLICIES
-from panda_deployment.task_progress import episode_outcome
 from panda_deployment.robot_state import TOPIC, TOPIC_TYPES, LatestStateWriter, read_snapshot
 
 

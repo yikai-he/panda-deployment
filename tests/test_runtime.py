@@ -5,7 +5,7 @@ from panda_deployment.perception.interfaces import (
     RGBDFrame,
     TrackingStatus,
 )
-from panda_deployment.perception.runtime import process_frame_timed, result_record
+from legacy.perception.runtime import process_frame_timed, result_record
 
 
 def frame() -> RGBDFrame:

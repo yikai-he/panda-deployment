@@ -19,10 +19,10 @@ import numpy as np
 import yaml
 
 PROJECT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT / "src"))
+sys.path[:0] = [str(PROJECT / "src"), str(PROJECT)]
 
 from panda_deployment.perception.foundationpose import foundationpose_model_files
-from panda_deployment.perception.runtime import build_segmenter
+from legacy.perception.runtime import build_segmenter
 from panda_deployment.perception.segmenter import MaskValidationConfig, validate_mask
 from panda_deployment.perception.sources import RecordedSequenceSource
 

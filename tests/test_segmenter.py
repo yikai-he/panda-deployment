@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from panda_deployment.perception.interfaces import RGBDFrame
-from panda_deployment.perception.segmenter import YoloSegmenter
+from legacy.perception.red_cube import YoloSegmenter
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])

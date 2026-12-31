@@ -26,13 +26,13 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PROJECT / "src"), str(PROJECT)]
 
 from legacy.inference import PolicySession
-from panda_deployment.perception.runtime import (
+from legacy.perception.runtime import (
     build_pipeline,
     process_frame_timed,
     result_record,
 )
 from panda_deployment.perception.sources import CameraBackend, LiveFrameSource
-from panda_deployment.perception.state_estimation import ShadowLog, open_shadow_log
+from legacy.perception.state_estimation import ShadowLog, open_shadow_log
 from panda_deployment.perception.visualization import box_corners, draw_live_pose_view
 
 

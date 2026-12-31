@@ -17,11 +17,11 @@ import yaml
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PROJECT / "src"), str(PROJECT)]
 
-from panda_deployment.perception.regression import reproducibility_manifest, write_json
+from legacy.perception.regression import reproducibility_manifest, write_json
 from legacy.inference import PolicySession
-from panda_deployment.perception.runtime import build_pipeline, process_frame_timed, result_record
+from legacy.perception.runtime import build_pipeline, process_frame_timed, result_record
 from panda_deployment.perception.sources import RecordedSequenceSource
-from panda_deployment.perception.state_estimation import open_shadow_log
+from legacy.perception.state_estimation import open_shadow_log
 
 
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:

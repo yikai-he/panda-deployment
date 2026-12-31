@@ -10,9 +10,9 @@ import pytest
 import yaml
 
 from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
-from panda_deployment.perception.kalman import KalmanSettings
+from legacy.perception.kalman import KalmanSettings
 from panda_deployment.perception.segmenter import Segmentation
-from panda_deployment.perception.state_estimation import LOG_NAME, ShadowPositionEstimator, open_shadow_log
+from legacy.perception.state_estimation import LOG_NAME, ShadowPositionEstimator, open_shadow_log
 from panda_deployment.robot_state import LatestStateWriter
 from tools import evaluate_state_estimation, validate_lab_perception
 from legacy import live_perception, replay_perception

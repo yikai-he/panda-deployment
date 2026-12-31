@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from legacy import inference
-from panda_deployment.perception import runtime
+from legacy.perception import runtime
 from panda_deployment.perception.interfaces import RGBDFrame
 from panda_deployment.perception.segmenter import Segmentation
 from legacy import live_perception

@@ -1,5 +1,7 @@
 # Current RGB-D Perception
 
+Lab uses `lab_pipeline.InstanceMask` and the shared tracker. V7 cube ranking, GPU regression, and shadow estimation live in the [full repository](../../legacy/README.md) and are excluded from the Lab export.
+
 ```mermaid
 flowchart TD
     Disk["Recorded RGB and depth PNGs + camera.json"] --> Source["RecordedSequenceSource"]
@@ -65,7 +67,7 @@ coordinate frame and clock per sequence. `reset()` discards history,
 `update(position_m, timestamp_ns, reinitialize=False)` advances and corrects,
 and `predict(timestamp_ns)` advances a frame with no measurement. Each call
 consumes that timestamp once.
-[Filter implementation](../../src/panda_deployment/perception/kalman.py)
+[Filter implementation](../../legacy/perception/kalman.py)
 
 For elapsed seconds \(\Delta t\), the upper-right block of the constant-velocity
 transition `F` is `Δt I`, and `H = [I 0]`. The white acceleration model adds
@@ -83,7 +85,7 @@ This timestamp is an application-receive proxy. Missing, duplicate or reversed
 timestamps emit timing diagnostics and leave the prior intact. Stream changes
 in camera frame ID, stream epoch or object ID reset the filter. Each playback
 episode has a new adapter, and callers that reuse an adapter can call `reset()`.
-[Shared adapter](../../src/panda_deployment/perception/state_estimation.py)
+[Shared adapter](../../legacy/perception/state_estimation.py)
 
 A valid `REGISTERED` or `REREGISTERED` pose initializes a fresh prior with zero
 nominal velocity and configured covariance. It deliberately bypasses the

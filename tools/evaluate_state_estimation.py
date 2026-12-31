@@ -15,10 +15,10 @@ from pathlib import Path
 import numpy as np
 
 PROJECT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT / "src"))
+sys.path[:0] = [str(PROJECT / "src"), str(PROJECT)]
 
-from panda_deployment.perception.kalman import KalmanSettings, PositionEstimate, PositionKalmanFilter
-from panda_deployment.perception.state_estimation import REGISTRATION_STATUSES, load_settings, settings_record
+from legacy.perception.kalman import KalmanSettings, PositionEstimate, PositionKalmanFilter
+from legacy.perception.state_estimation import REGISTRATION_STATUSES, load_settings, settings_record
 
 
 SCENARIOS = ("clean", "random-dropout", "occlusion", "noise", "outliers", "drift", "reregistration", "mixed")

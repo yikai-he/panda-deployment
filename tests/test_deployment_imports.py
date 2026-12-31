@@ -86,3 +86,14 @@ def test_lab_export(tmp_path):
         subprocess.run(["./scripts/" + command[0], *command[1:], "--help"], cwd=package, check=True)
     subprocess.run([sys.executable, "-I", "-B", "maintenance/check_lab_yolo.py", "--help"],
                    cwd=package, check=True)
+    code = """
+import sys
+sys.path.insert(0, "src")
+from pathlib import Path
+from panda_deployment.perception.lab_pipeline import resources
+for expert in Path("experts").glob("*/best.pt"):
+    _, targets = resources(expert.parent.name, Path("configs/lab_perception.yaml"))
+    assert targets
+assert "legacy" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-I", "-B", "-c", code], cwd=package, check=True)

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from panda_deployment.perception.kalman import KalmanSettings, PositionKalmanFilter
+from legacy.perception.kalman import KalmanSettings, PositionKalmanFilter
 
 
 def ns(seconds):

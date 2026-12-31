@@ -4,9 +4,8 @@ import numpy as np
 from dataclasses import replace
 
 from panda_deployment.perception.interfaces import RGBDFrame, TrackingStatus
-from panda_deployment.perception.segmenter import (
-    RedCubeCandidateConfig, Segmentation, select_red_cube_candidate,
-)
+from panda_deployment.perception.segmenter import Segmentation
+from legacy.perception.red_cube import RedCubeCandidateConfig, select_red_cube_candidate
 from panda_deployment.perception.tracker import (
     DepthCheckStatus, PerceptionPipeline, PipelineConfig, PoseValidationConfig,
     RecoveryConfig, TrackerState, detect_tracking_failure,

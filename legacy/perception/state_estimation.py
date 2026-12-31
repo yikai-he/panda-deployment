@@ -14,7 +14,7 @@ from typing import TextIO
 import numpy as np
 import yaml
 
-from .interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
+from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from .kalman import KalmanSettings, PositionKalmanFilter
 
 LOG_NAME = "state_estimation.jsonl"

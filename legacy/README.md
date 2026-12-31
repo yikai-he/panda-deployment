@@ -19,3 +19,9 @@
 - [Live RGB-D Perception](docs/LIVE_PERCEPTION.md)
 - [Panda 感知到策略推理](docs/POLICY_INFERENCE.md)
 - [Panda SAC 离线控制层](docs/SAC_CONTROLLER.md)
+
+## P24 感知模块路径
+
+在完整仓库中运行历史工具，Python 导入路径需包含仓库根目录和 `src/`。旧版回放、GPU 回归和状态估计使用 `legacy.perception` 下的 `runtime`、`regression`、`kalman`、`state_estimation`。原 `panda_deployment.perception.segmenter` 中的 `YoloSegmenter`、`YoloInferenceConfig`、`RedCubeCandidateConfig` 和 `select_red_cube_candidate` 迁到 `legacy.perception.red_cube`。共享的 `analyze_mask_geometry(mask)` 只计算像素几何，深度尺寸由历史红方块筛选器计算。
+
+Lab 使用 `lab_pipeline.InstanceMask`。跟踪、丢失恢复和掩码校验仍由主包提供。轻量部署包不包含旧版感知模块。

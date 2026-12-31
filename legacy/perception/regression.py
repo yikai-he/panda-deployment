@@ -18,8 +18,8 @@ from typing import Any
 import numpy as np
 import yaml
 
-from .foundationpose import foundationpose_model_files
-from .sources import RecordedSequenceSource
+from panda_deployment.perception.foundationpose import foundationpose_model_files
+from panda_deployment.perception.sources import RecordedSequenceSource
 
 
 @dataclass(frozen=True)

@@ -390,6 +390,7 @@ class TaskProgress:
     next_ns: int = 0
     last_message_ns: int = 0
     last_arm_ns: int = 0
+    start_sequence: Optional[int] = None  # Set by the live controller after arming.
 
     @property
     def remaining(self):

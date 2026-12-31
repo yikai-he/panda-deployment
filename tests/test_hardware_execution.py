@@ -53,6 +53,7 @@ def test_sender_deadline_uses_active_heartbeat(monkeypatch, paused):
     ("hammer_pause_open", "perception_recovery_timeout"),
     ("pause", "task_step_limit"), ("pause_timeout", "perception_recovery_timeout"),
     ("pause_dead", "xyz_action_sender_disconnected"), ("pause_stop", "stop_requested"),
+    ("stop_with_grant", None),
     ("no_rearm", "task_step_limit"), ("preview_only", None), ("zero", "task_step_limit"), ("reverse", "task_step_limit"),
     ("manual", "stop_requested"), ("late_stop", "stop_requested"),
     ("disconnect", "xyz_action_sender_disconnected"), ("grip", "lab_reach_gripper_not_closed"),
@@ -309,8 +310,13 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
             if stream or case in ("hammer_no_ack", "hammer_stale_echo"):
                 steps = 200 if trace else 9
             grants.append(hc.ipc.grant_message(s.session_id, clock.ns, [steps, 20, 5]))
-        if case == "preview_only":
-            assert s.controller_status == "disarmed"
+            if case == "stop_with_grant":
+                # A stop cancels the queued grant. A second grant remains for the next poll.
+                grants.extend((b"stop", grants[-1]))
+        if case in ("preview_only", "stop_with_grant"):
+            expected = "stopped" if case == "stop_with_grant" and s.sequence > 2 else "disarmed"
+            assert s.controller_status == expected
+            assert s.task_start_sequence is None and s.task_steps is None
             if s.sequence >= 5:
                 ros.closed = True
             return
@@ -406,7 +412,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
                       trace_dir=tmp_path if hammer else None, auto_ready=case != "preview_only")
     assert ros.nodelay == {hc.ROBOTIQ_INPUT, hc.ROBOTIQ_OUTPUT, hc.ACTION_PREVIEW_TOPIC}
     assert decoded_requests == sent_requests
-    if case == "preview_only":
+    if case in ("preview_only", "stop_with_grant"):
         assert not grants and not commands and not results and not receipts
         robot.move.assert_not_called()
         return

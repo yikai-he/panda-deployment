@@ -1,4 +1,5 @@
 """Run each host's offline entry points in a fresh interpreter."""
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -77,8 +78,10 @@ def test_canonical_entry_points(name, tmp_path):
 
 
 @pytest.mark.skipif(not (ROOT / ".git").exists(), reason="requires a Git checkout")
-def test_lab_export(tmp_path):
-    archive = subprocess.check_output(["tools/package_lab.sh", tmp_path], cwd=ROOT, text=True).strip()
+@pytest.mark.parametrize("daily", [False, True])
+def test_lab_export(tmp_path, daily):
+    options = ["--daily"] if daily else []
+    archive = subprocess.check_output(["tools/package_lab.sh", *options, tmp_path], cwd=ROOT, text=True).strip()
     subprocess.run(["tar", "-xzf", ROOT / archive, "-C", tmp_path], check=True)
     package, = (path for path in tmp_path.iterdir() if path.is_dir())
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -87,6 +90,24 @@ def test_lab_export(tmp_path):
         assert not (package / excluded).exists()
     assert all(path.exists() for path in package.rglob("*") if path.is_symlink())
     assert len(list(package.glob("experts/*/best.pt"))) == 6
+    assert package.name == f"panda-lab-{commit[:12]}" + ("-daily" if daily else "")
+    maintenance = package / "maintenance"
+    for path in ("episode_reset.py", "lab_calibrate.py", "button_place.py", "window_open_place.py",
+                 "placement_camera.py", "placement/push_cuboid_placement.pdf", "placement/push_cuboid_placement.png"):
+        assert (maintenance / path).is_file()
+    for path in ("docs", "panda_motion_test.py", "preview_cartesian_home.py", "placement/hammer_placement.png"):
+        assert (maintenance / path).exists() == (not daily)
+
+    repo = "https://github.com/yikai-he/panda-deployment"
+    readme = (package / "README.md").read_text()
+    assert f"]({repo}/tree/{commit}/tools)" in readme
+    assert f"]({repo}/blob/{commit}/tests/README.md)" in readme
+    assert "](docs/GITHUB_SYNC.md#轻量部署包)" in readme
+    for doc in package.rglob("*.md"):
+        for link in re.findall(r"\]\(([^)#?\s]+)", doc.read_text()):
+            if "://" not in link:
+                assert (doc.parent / link).exists(), (doc, link)
+
     for command in (["lab"], ["panda_controller"], ["panda_reset", "--dry-run"]):
         subprocess.run(["./scripts/" + command[0], *command[1:], "--help"], cwd=package, check=True)
     subprocess.run([sys.executable, "-I", "-B", "maintenance/check_lab_yolo.py", "--help"],

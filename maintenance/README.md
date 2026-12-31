@@ -12,6 +12,8 @@
 | 工作空间测试 | [panda_workspace_test.py](panda_workspace_test.py) | 单方向往返 |
 | 多方向测试 | [panda_workspace_suite.py](panda_workspace_suite.py) | 分段调用单方向测试 |
 
+日常包保留上表中的复位路线检查、下方现场辅助工具和 Push Cuboid 摆放图纸。需要其他运动工具或历史资料时，使用[含全部维护资料的部署包](../docs/GITHUB_SYNC.md#轻量部署包)。
+
 ## 现场辅助工具
 
 从仓库根目录运行，原命令中的 `scripts/` 换为 `maintenance/`，参数不变。旧版视觉启动器仅在完整仓库的 `legacy/start_live_policy.sh` 提供。

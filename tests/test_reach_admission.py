@@ -308,6 +308,7 @@ def test_offline_envelope_stream_orientation(task, stream, degrees, allowed):
 def test_retired_policies_and_read_only_modes_cannot_arm(mode, policy):
     robot = Mock()
     ctrl = hc.Controller(Mock(), robot, fm.Limits.lab_task("reach"), Mock(), mode=mode)
+    assert ctrl._admission_issue(policy) == "lab_task_required"
     assert ctrl.arm(policy=policy) == "lab_task_required"
     assert ctrl.status == "disarmed"
     assert not robot.mock_calls

@@ -187,3 +187,39 @@ def test_supervision_decodes_command_once_per_poll(task, monkeypatch):
     ctrl.supervise()
     assert decode.call_count == 2
     ctrl.stop.assert_called_once_with("motion_supervision_failed")
+
+
+@pytest.mark.parametrize("task", ["reach", "hammer"])
+@pytest.mark.parametrize("sdk_failure", [False, True])
+def test_final_stop_order_and_sdk_failure_with_new_idle_sample(monkeypatch, task, sdk_failure):
+    ctrl = synthetic_poll(task, "normal")
+    del ctrl.stop
+    ctrl.command.sequence = 1
+    ctrl.joined = False
+    ctrl.publish_result = Mock()
+    ctrl.log_termination = Mock()
+    ctrl._summary = Mock()
+    events = []
+    idle = replace(ctrl.sample, robot_time_ms=ctrl.sample.robot_time_ms + 1,
+                   robot_mode="Idle", joint_velocities_rad_s=(0.,) * 7)
+
+    def interrupt(*args, **kwargs):
+        events.append("join")
+        return True, RuntimeError("SDK error") if sdk_failure else None
+
+    monkeypatch.setattr("panda_deployment.controller.stop_motion", interrupt)
+    ctrl.stop_gripper = lambda: events.append("grip") or ("at_target", 3)
+    ctrl._brake_sample = lambda previous: events.append("sample") or idle
+    ctrl.stop(window_check=lambda: events.append("check"))
+
+    expected = ["join", "sample"]
+    if not sdk_failure:
+        expected.append("check")
+    assert events == (expected + ["grip"] if task == "hammer" else ["grip"] + expected)
+    ctrl.publish_result.assert_called_once()
+    result = ctrl.publish_result.call_args.args[0]
+    assert result.reason == ("controlled_stop_failed" if sdk_failure else "task_step_limit")
+    assert result.status == ("failed" if sdk_failure else "stopped")
+    assert ctrl.status == ("fault" if sdk_failure else "disarmed")
+    assert ctrl._summary.call_args.kwargs["confirmed"] is (not sdk_failure)
+    assert ctrl.sample is (None if sdk_failure else idle)

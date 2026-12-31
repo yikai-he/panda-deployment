@@ -187,27 +187,25 @@ class Controller:
         return RobotState(self.session_id, self.sequence, stamp, self.status, self.measurement is not None,
                           self.measurement, self.fault_reason)
 
-    def _admission_issue(self, policy=None):
+    def _admission_issue(self, policy):
+        if not self.streaming or policy not in HARDWARE_POLICIES:
+            return "lab_task_required"
         if self.measurement is None or self.measurement.cartesian_velocity_base is None:
             return "fresh_state_and_velocity_required"
         try:
             check_sample_timing(self.sample, None, self.limits)
-            check_robot_interlocks(self.sample, self.raw, self.limits, lab_stream=self.streaming)
-            if policy in LAB_POLICY_IDS.values():
-                validate_lab_start(self.limits)
-                _, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START, lab_stream=self.streaming)
-                expected = start_xyzw(TASK_BY_POLICY[policy])
-                if needs_wrist(self.sample, quat, expected):
-                    return "lab_reach_not_at_home"
-                if policy in DYNAMIC_POLICIES:
-                    if not lab_open(self.gripper_sample, time.monotonic_ns()):
-                        return "dynamic_start_requires_open_gripper"
-                elif not lab_closed(self.gripper_sample, time.monotonic_ns()):
-                    return "lab_reach_gripper_not_closed"
+            check_robot_interlocks(self.sample, self.raw, self.limits, lab_stream=True)
+            validate_lab_start(self.limits)
+            _, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START, lab_stream=True)
+            if needs_wrist(self.sample, quat, start_xyzw(TASK_BY_POLICY[policy])):
+                return "lab_reach_not_at_home"
+            if policy in DYNAMIC_POLICIES:
+                if not lab_open(self.gripper_sample, time.monotonic_ns()):
+                    return "dynamic_start_requires_open_gripper"
+            elif not lab_closed(self.gripper_sample, time.monotonic_ns()):
+                return "lab_reach_gripper_not_closed"
         except (ValueError, RuntimeError) as exc:
             return str(exc)
-        if not self.streaming:
-            return stationary_issue(self.sample.joint_velocities_rad_s)
         return None
 
     def arm(self, *, policy=None, steps=None):
@@ -226,13 +224,13 @@ class Controller:
             self.stop("backend_motion_check_failed")
             return self.fault_reason
         self.armed_at_ns = time.time_ns()
-        self.arm_until_ns = time.monotonic_ns() + ARM_WINDOW_NS
+        now = time.monotonic_ns()
+        self.arm_until_ns = now + ARM_WINDOW_NS
         self.arm_position = self.sample.ee_position_base_m
         self.submitted_target_ee_base_m = None
         self.rest_samples.clear()
         self.status = "armed"
-        self.diagnostics.begin(self.session_id, self.arm_until_ns - ARM_WINDOW_NS, self.mode.value, policy, steps,
-                               self.arm_position)
+        self.diagnostics.begin(self.session_id, now, self.mode.value, policy, steps, self.arm_position)
         return None
 
     def _rejected(self, command, reason, error=None, *, category=None):
@@ -503,35 +501,63 @@ class Controller:
                 self.poll_motion()
             except Exception:
                 self.fault_reason = self.fault_reason or "motion_supervision_failed"
-        if self.command is not None and not self.joined:
-            # A hardware fault goes directly to StopMove when interrupted.
-            smooth = self.streaming and self.fault_reason is None
-            window = window_check is not None
-            normal_end = smooth and window and self.pause_started is None
-            self.log_termination("interrupt", level=logging.WARNING,
-                                 reason="final_brake" if normal_end else fault or "stop_requested")
-            previous = self.sample
+        if self.command is None or self.joined:
+            return True
+        # A hardware fault goes directly to StopMove when interrupted.
+        smooth = self.streaming and self.fault_reason is None
+        window = window_check is not None
+        normal_end = smooth and window and self.pause_started is None
+        self.log_termination("interrupt", level=logging.WARNING,
+                             reason="final_brake" if normal_end else fault or "stop_requested")
+        previous = self.sample
 
-            def supervise():
-                nonlocal previous
-                previous = self._brake_sample(previous)
-                issue = window_check()
-                if issue and issue != "gripper_pending":
-                    raise RuntimeError(issue)
+        def supervise():
+            nonlocal previous
+            previous = self._brake_sample(previous)
+            issue = window_check()
+            if issue and issue != "gripper_pending":
+                raise RuntimeError(issue)
 
-            self.joined, sdk_error = stop_motion(
-                self.robot, lambda event, **fields: self.log_termination(event, level=logging.WARNING, **fields),
-                final_brake=(lambda: make_brake(self.sdk, self.limits)) if normal_end else None,
-                supervise=supervise if normal_end else None,
-                sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2,
-                smooth_pending=smooth and self.pause_started is not None,
-                fail_on_smooth_timeout=window or self.pause_started is not None,
-            )
-            if not self.joined or sdk_error is not None:
-                self.diagnostics.fail("controlled_stop_failed", sdk_error, sdk=sdk_error is not None)
-                self.fault_reason = self.fault_reason or "controlled_stop_failed"
-                return False
-        return None
+        self.joined, sdk_error = stop_motion(
+            self.robot, lambda event, **fields: self.log_termination(event, level=logging.WARNING, **fields),
+            final_brake=(lambda: make_brake(self.sdk, self.limits)) if normal_end else None,
+            supervise=supervise if normal_end else None,
+            sdk=self.sdk, smooth=smooth, attempts=1 if self.streaming else 2,
+            smooth_pending=smooth and self.pause_started is not None,
+            fail_on_smooth_timeout=window or self.pause_started is not None,
+        )
+        if not self.joined or sdk_error is not None:
+            self.diagnostics.fail("controlled_stop_failed", sdk_error, sdk=sdk_error is not None)
+            self.fault_reason = self.fault_reason or "controlled_stop_failed"
+            return False
+        return True
+
+    def _confirm_stop(self, window, error):
+        """Require a newer Idle sample with stationary joints after the SDK joins."""
+        sample = self.sample
+        previous_ms = sample.robot_time_ms if sample is not None else -1
+        deadline = time.monotonic() + STOP_WAIT_S
+        try:
+            while time.monotonic() < deadline:
+                if window:
+                    sample = self._brake_sample(None)
+                else:
+                    # Preserve the last raw observation in manual stop failure logs.
+                    sample = self.reader.read_state()
+                    check_sample_timing(sample, None, self.limits)
+                    self._check_lab_sample(sample, active=True)
+                if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
+                        and stationary_issue(sample.joint_velocities_rad_s) is None):
+                    return sample, math.dist(sample.ee_position_base_m, self.command.target_ee_position_base_m), True
+                time.sleep(POLL_S)
+            self.diagnostics.fail("controlled_stop_not_stationary")
+            self.log_termination("stop_confirmation_timeout", sample=sample, level=logging.WARNING)
+            self.fault_reason = self.fault_reason or "controlled_stop_not_stationary"
+        except Exception as exc:
+            self.diagnostics.fail("controlled_stop_state_failed", exc)
+            self.fault_reason = self.fault_reason or "controlled_stop_state_failed"
+            self.log_termination("stop_state_failed", sample=sample, level=logging.ERROR, error=repr(exc))
+        return sample, error, False
 
     def stop(self, fault=None, *, error=None, window_check=None):
         # A Lab horizon interrupts a live stream, unlike a joined finite target.
@@ -566,44 +592,19 @@ class Controller:
         if grip[0] == "stop_unconfirmed":
             diag.fail("robotiq_stop_unconfirmed")
             self.fault_reason = self.fault_reason or "robotiq_stop_unconfirmed"
-        interrupt_failed = self._interrupt_motion(fault, window_check=window_check) is False
-        if interrupt_failed:
+        interrupted_ok = self._interrupt_motion(fault, window_check=window_check)
+        if not interrupted_ok:
             confirmed = False
         if accepted and self.streaming and self.joined and fault != "controlled_stop_not_stationary":
-            deadline = time.monotonic() + STOP_WAIT_S
-            previous_ms = self.sample.robot_time_ms if self.sample is not None else -1
-            try:
-                while time.monotonic() < deadline:
-                    if window:
-                        sample = self._brake_sample(None)
-                    else:
-                        sample = self.reader.read_state()
-                        check_sample_timing(sample, None, self.limits)
-                        self._check_lab_sample(sample, active=True)
-                    if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
-                            and stationary_issue(sample.joint_velocities_rad_s) is None):
-                        confirmed = not interrupt_failed
-                        error = math.dist(sample.ee_position_base_m, self.command.target_ee_position_base_m)
-                        break
-                    time.sleep(POLL_S)
-                else:
-                    confirmed = False
-                    diag.fail("controlled_stop_not_stationary")
-                    self.log_termination("stop_confirmation_timeout", sample=sample, level=logging.WARNING)
-                    self.fault_reason = self.fault_reason or "controlled_stop_not_stationary"
-            except Exception as exc:
-                confirmed = False
-                diag.fail("controlled_stop_state_failed", exc)
-                self.fault_reason = self.fault_reason or "controlled_stop_state_failed"
-                self.log_termination("stop_state_failed", sample=sample, level=logging.ERROR, error=repr(exc))
+            sample, error, stationary = self._confirm_stop(window, error)
+            confirmed = interrupted_ok and stationary
         horizon = False
-        end_reason = "task_step_limit"
         if window:
             # Join may block. Recheck the sender, local stop and fixed-closed feedback
             # before reporting completion or allowing another authorization.
             try:
                 issue = None
-                if confirmed and not interrupt_failed:
+                if confirmed:
                     issue = window_check()
                     while defer_grip and issue == "gripper_pending":
                         time.sleep(POLL_S)
@@ -615,7 +616,7 @@ class Controller:
                 diag.fail(issue, exc)
             if defer_grip:
                 grip = finish_grip()
-            if confirmed is not True or interrupt_failed:
+            if not confirmed:
                 confirmed = False
                 issue = self.fault_reason or issue or "controlled_stop_failed"
             elif grip[0] == "stop_unconfirmed" and issue == "stop_requested":
@@ -627,27 +628,24 @@ class Controller:
                 self.fault_reason = self.fault_reason or issue
             horizon = issue is None and self.fault_reason is None
             diag.window_geometry = diag.geometry(self.sample)
-        if (confirmed and not interrupt_failed and snapshot
-                and (diag.is_reach or diag.policy in DYNAMIC_POLICIES)):
-            diag.stop_observation(self.sample, sample, snapshot[0])
-        if diag.open and diag.is_reach and confirmed and not interrupt_failed:
-            diag.endpoint(sample)
+        if confirmed and snapshot:
+            if diag.is_reach or diag.policy in DYNAMIC_POLICIES:
+                diag.stop_observation(self.sample, sample, snapshot[0])
+            if diag.is_reach:
+                diag.endpoint(sample)
+
+        reason = self.fault_reason or ("task_step_limit" if horizon else "stop_requested")
         if accepted and self.streaming:
-            self.log_termination("complete" if not self.fault_reason else "failed",
-                                 sample=sample,
+            self.log_termination("failed" if self.fault_reason else "complete", sample=sample,
                                  level=logging.ERROR if self.fault_reason else logging.INFO,
-                                 sequence=self.command.sequence,
-                                 reason=self.fault_reason or (end_reason if horizon else "stop_requested"))
+                                 sequence=self.command.sequence, reason=reason)
         self.pause_started = self.pause_sequence = self.pause_position = None
         self.status = "fault" if self.fault_reason else ("disarmed" if horizon else "stopped")
-        if not accepted:
-            self.command = None
-        elif self.fault_reason:
-            self._finish("failed", self.fault_reason, error, grip)
+        if accepted:
+            self._finish("failed" if self.fault_reason else "stopped", reason, error, grip)
         else:
-            self._finish("stopped", end_reason if horizon else "stop_requested", error, grip)
-        self._summary(stage, self.fault_reason or (end_reason if horizon else "stop_requested"),
-                      snapshot=snapshot, requested=True, confirmed=confirmed)
+            self.command = None
+        self._summary(stage, reason, snapshot=snapshot, requested=True, confirmed=confirmed)
         if window:
             # The next velocity sample must follow the stop feedback, not the old Move sample.
             self.sample = sample if confirmed else None

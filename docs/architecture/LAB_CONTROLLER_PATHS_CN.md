@@ -101,3 +101,10 @@ P1 的[控制循环测试](../../tests/test_hardware_execution.py) 在禁用旧�
 [合成状态测试](../../tests/test_lab_supervision_comparison.py)覆盖六个实机任务。分别注入 81 mm/s、两类 46 mm 偏差、3.1° 姿态变化、46 mm 授权原点漂移和仅接触信号，验证控制器发出告警且没有请求停止。接触与碰撞、设备错误、无效反馈或工作空间越界同时出现时，仍请求停止。通信、感知暂停与恢复见[主循环测试](../../tests/test_hardware_execution.py)。
 
 [阈值与适用范围](../LAB_THRESHOLDS_CN.md)列出了实测告警与独立限制。离线测试不验证实物受力或制动距离。
+
+## P27 控制器内部接口
+
+- `Controller.supervise()` 使用当前控制器状态，无需传入任务名。每轮监督复用本轮工作空间检查解析的指令位置。下一轮重新解析原始状态。
+- `check_robot_interlocks` 返回接触轴字典和检查过的指令位置。没有 TCP 工作空间时位置为 `None`。
+- 实机流式目标使用 `validate_lab_target(raw, sample, command, limits, updating=...)`。独立维护工具继续使用 `planner_start`、`plan` 和原有平移限制。原 `make_motion` 调用改用 `cartesian_motion(sdk, target, orientation, limits.dynamics, hold=False)`，流式控制仍传 `hold=True`。
+- 回合摘要分别保留请求目标和生效目标。两者指向同一目标时复用距离计算，拒绝新请求后仍按各自的目标报告。

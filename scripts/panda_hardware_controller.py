@@ -467,7 +467,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             now = time.monotonic_ns()
             supervise_inputs(feedback, now)
             if execute_task and not interrupted():
-                controller.supervise(policy_task=policy_task)
+                controller.supervise()
                 if grant:
                     if not ready_to_arm():
                         continue

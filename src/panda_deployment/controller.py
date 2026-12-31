@@ -20,7 +20,7 @@ from .franky_motion import (
     Limits, POLL_S, STOP_WAIT_S, cartesian_motion,
     check_reach_target, check_robot_interlocks, check_sample_timing, check_translation,
     commanded_pose, ee_distances, planner_at_rest, stationary_issue,
-    stop_motion, validate_cartesian_target,
+    stop_motion, validate_lab_target,
 )
 from .franky_sdk import make_brake
 from .franky_readonly import FrankyReadOnlyBackend
@@ -295,11 +295,7 @@ class Controller:
         target = command.target_ee_position_base_m
         requested_distance = math.dist(actual, target)
         try:
-            validate_cartesian_target(
-                self.raw, self.sample, command, self.limits, origin=self.arm_position,
-                updating=updating, stream=True, reach_stream=True,
-                requested_distance=requested_distance,
-            )
+            validate_lab_target(self.raw, self.sample, command, self.limits, updating=updating)
         except (ValueError, RuntimeError) as exc:
             reason = str(exc)
             self.diagnostics.failed_check = reason
@@ -413,8 +409,9 @@ class Controller:
             self.log.info("Perception pause confirmed, awaiting fresh observations")
 
     def _check_lab_sample(self, sample, *, active, armed=False, trends=False):
-        contacts = check_robot_interlocks(sample, self.raw, self.limits, active=active, lab_stream=True)
-        commanded, _ = commanded_pose(self.raw)
+        contacts, commanded = check_robot_interlocks(sample, self.raw, self.limits, active=active, lab_stream=True)
+        if commanded is None:
+            commanded, _ = commanded_pose(self.raw)
         self.diagnostics.lab_warnings(
             sample, commanded, self.limits, contacts, origin=self.arm_position if armed else None,
             start=None if armed else self.start,
@@ -431,7 +428,7 @@ class Controller:
             if self.joined:
                 raise RuntimeError("Franky ended the streaming motion unexpectedly")
 
-    def supervise(self, *, policy_task=None):
+    def supervise(self):
         if self.status not in ("armed", "moving"):
             return
         now = time.monotonic_ns()

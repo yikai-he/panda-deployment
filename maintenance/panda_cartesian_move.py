@@ -16,7 +16,7 @@ from panda_deployment.control_protocol import ROBOT_BASE
 from panda_deployment.diagnostics import configuration_summary
 from panda_deployment.franky_motion import (
     Limits, MIN_OBSERVED_M, ORIENTATION_TOLERANCE_RAD, POLL_S, check_motion_safety, check_sample_timing, check_state,
-    landing_tolerance_m, make_motion, open_robot, orientation_error, plan, planner_start, stop_motion,
+    landing_tolerance_m, cartesian_motion, open_robot, orientation_error, plan, planner_start, stop_motion,
 )
 
 def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
@@ -40,7 +40,7 @@ def run_once(sdk, robot, limits, expected_start, delta_mm, emit):
         raise RuntimeError("live EE is outside the previewed start tolerance")
     commanded, orientation = planner_start(raw, before)
     target = plan(actual, delta_mm, limits, commanded=commanded)
-    motion = make_motion(sdk, target, orientation, limits)
+    motion = cartesian_motion(sdk, target, orientation, limits.dynamics, hold=False)
     emit("before", state=asdict(before), commanded_start_base_m=commanded,
          initial_ee_gap_mm=1000 * math.dist(actual, commanded), target_ee_position_base_m=target)
     requested = tuple(value / 1000 for value in delta_mm)

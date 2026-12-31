@@ -679,7 +679,7 @@ class EpisodeDiagnostics:
               and (not self.is_reach or not any(item["code"] == code for item in self.secondary))):
             self.secondary.append(dict(code=code, reason=reason or code, category=category))
 
-    def _reach_fields(self, limits, measured, commanded):
+    def _reach_fields(self, limits, active_geometry):
         accepted = self.accepted_reach
         keys = ("interval_ms", "requested_m", "commanded_m", "measured_m", "remaining_m")
         means = {k: v / self.response_count for k, v in zip(keys, self.response_sums)} if self.response_count else None
@@ -697,8 +697,8 @@ class EpisodeDiagnostics:
                 tracking_error_limit_m=limits.tracking_error_limit_m,
                 target_error_limit_m=limits.target_error_limit_m,
             ),
-            measured_tracking_error_m=distance(measured, commanded),
-            active_target_distance_m=distance(measured, self.active),
+            measured_tracking_error_m=active_geometry["measured_to_commanded_ee_m"],
+            active_target_distance_m=active_geometry["measured_to_target_ee_m"],
         )
 
     def emit(self, logger, *, now, timestamp, sample, raw, commanded, gripper, limits,
@@ -716,6 +716,9 @@ class EpisodeDiagnostics:
             age = _seconds(now, getattr(sample, "host_observed_monotonic_ns", None))
             elapsed = _seconds(now, self.start)
             code, detail = self.failure or (None, None)
+            requested_geometry = geometry(measured, commanded, self.requested, budget_limit)
+            active_geometry = (requested_geometry if self.active is self.requested
+                               else geometry(measured, commanded, self.active, budget_limit))
             row = dict(
                 episode_id=f"{self.session}/{self.start}", controller_session_id=self.session,
                 configuration_source=getattr(limits, "configuration_source", None),
@@ -729,11 +732,11 @@ class EpisodeDiagnostics:
                 last_submitted_target_ee_position=submitted_target, submission_tcp_base_m=self.submission_tcp,
                 failed_check=self.failed_check,
                 previous_target_ee_position=self.previous, initial_authorized_ee_position=self.origin,
-                translation_budget_m=budget_limit, **geometry(measured, commanded, self.requested, budget_limit),
+                translation_budget_m=budget_limit, **requested_geometry,
                 action_reversals=self.reversal_count, reversal_peak_target_distance_m=self.reversal_peak_m,
                 reversal_target_margin_m=(limits.target_error_limit_m - self.reversal_peak_m
                                           if self.reversal_peak_m is not None else None),
-                active_geometry=geometry(measured, commanded, self.active, budget_limit),
+                active_geometry=active_geometry,
                 actual_ee_speed_m_s=math.hypot(*velocity.linear_m_s) if velocity is not None else None,
                 measured_ee_speed_limit_m_s=getattr(limits, "max_speed", None),
                 configured_max_speed_m_s=getattr(dynamics, "velocity_m_s", None),
@@ -808,7 +811,7 @@ class EpisodeDiagnostics:
                            episode_severity="FAULT" if any(item["severity"] == "FAULT" for item in self.secondary)
                            else level)
             if self.reach_request or self.accepted_reach:
-                row.update(self._reach_fields(limits, measured, commanded))
+                row.update(self._reach_fields(limits, active_geometry))
             for field in ("joint_contact", "cartesian_contact", "joint_collision", "cartesian_collision"):
                 value = getattr(raw, field, None)
                 row[field] = list(value) if value is not None else None

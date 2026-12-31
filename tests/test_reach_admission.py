@@ -333,7 +333,7 @@ def test_lab_first_submission_with_contact_speed_and_tracking_warnings(rig):
             ctrl.raw.cartesian_collision[2] = 0
             assert ctrl.arm(policy=LAB_REACH_TASK) is None
         elif i > 1:
-            ctrl.supervise(policy_task=LAB_REACH_TASK)
+            ctrl.supervise()
     assert {"speed_over_limit_m_s", "tracking_over_limit_m", "cartesian_contact"} <= set(ctrl.diagnostics.warnings.stats)
     target = (.45, *fm.LAB_HOME_EE[1:])
     cmd = RobotCommand(ctrl.session_id, 1, time.time_ns(), COMMAND_TTL_NS, target, (0., 0., 0., 1.))

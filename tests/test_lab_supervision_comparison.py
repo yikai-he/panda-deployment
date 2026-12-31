@@ -51,7 +51,7 @@ WARNINGS = [
 def test_lab_overruns_warn_without_stopping(task, case, code, value):
     ctrl = synthetic_poll(task, case)
     ctrl.diagnostics.events = Mock()
-    ctrl.supervise(policy_task=LAB_POLICY_IDS[task])
+    ctrl.supervise()
     ctrl.stop.assert_not_called()
     assert ctrl.diagnostics.failure is None
     assert ctrl.status == ("armed" if case == "drift" else "moving")
@@ -169,3 +169,21 @@ def test_lab_stream_has_no_wall_clock_deadline(monkeypatch):
     ctrl.supervise()
     ctrl.stop.assert_not_called()
     ctrl.robot.poll_motion.assert_called_once()
+
+
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_supervision_decodes_command_once_per_poll(task, monkeypatch):
+    from panda_deployment import franky_motion
+
+    ctrl = synthetic_poll(task, "normal")
+    decode = Mock(wraps=franky_motion.reference_pose)
+    monkeypatch.setattr(franky_motion, "reference_pose", decode)
+    ctrl.supervise()
+    ctrl.stop.assert_not_called()
+    decode.assert_called_once_with(ctrl.raw, joint=False)
+
+    # A previous validated pose must never mask invalid data on the next poll.
+    ctrl.raw.O_T_EE_c = [0.] * 16
+    ctrl.supervise()
+    assert decode.call_count == 2
+    ctrl.stop.assert_called_once_with("motion_supervision_failed")

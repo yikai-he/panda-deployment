@@ -72,7 +72,7 @@ def test_last_window(case, rig, monkeypatch):
     for _ in range(2000):
         feedback()
         ctrl.read()
-        ctrl.supervise(policy_task=task)
+        ctrl.supervise()
         ctrl.state()
         manual = case == "manual" and not progress.remaining
         event = decision(progress, clock.ns, fault=ctrl.fault_reason, manual_stop=manual)

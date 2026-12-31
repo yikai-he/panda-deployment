@@ -18,7 +18,8 @@ from helpers.replay import summaries
 from scripts import panda_hardware_controller as hc
 
 
-def test_reach_active_target_excess_warns(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rejected", [False, True])
+def test_reach_active_target_excess_warns(tmp_path, monkeypatch, rejected):
     rows = summaries(monkeypatch)
     robot = FakeRobot()
     limits = load(tmp_path, dict(BASE, approved_dynamics=APPROVED))
@@ -34,11 +35,15 @@ def test_reach_active_target_excess_warns(tmp_path, monkeypatch):
     c.diagnostics.request(1, c.command.target_ee_position_base_m)
     c.diagnostics.accept(hc.time.monotonic_ns(), False)
     c.joined = True
-    c.supervise(policy_task=hc.LAB_REACH_TASK)
+    c.supervise()
     assert c.status == "moving" and c.fault_reason is None
+    if rejected:
+        c.diagnostics.request(2, (.26, .125, .5))
+        c.diagnostics.reject("stop_requested")
     c._summary("moving", "stop_requested")
     row, = rows
     assert row["warning_summary"]["target_over_limit_m"]["maximum_value"] == pytest.approx(.03)
+    assert row["measured_to_target_ee_m"] == pytest.approx(.01 if rejected else .03)
     assert row["active_geometry"]["measured_to_target_ee_m"] == pytest.approx(.03)
     assert row["measured_to_commanded_ee_m"] == 0
 
@@ -215,7 +220,7 @@ def test_lab_reach_speed_warning_recovery_and_overrun():
     c.joined = False
     c.robot.poll_motion = Mock(return_value=False)
     observe(.057,.057)
-    c.supervise(policy_task=hc.LAB_REACH_TASK)
+    c.supervise()
     c.stop.assert_not_called()
     assert "speed_over_limit_m_s" in c.diagnostics.warnings.stats
 

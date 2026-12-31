@@ -467,10 +467,12 @@ def check_sample_timing(sample, previous, limits):
 
 
 def check_robot_interlocks(sample, raw, limits, *, active=False, joint=False, lab_stream=False):
+    """Return contact axes and the commanded position if checked for TCP limits."""
     if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
         raise RuntimeError("robot mode or errors prevent this motion "
                            f"(mode={sample.robot_mode}, errors={sample.current_errors})")
     contacts = {}
+    command = None
     for field, count in (("joint_collision", 7), ("cartesian_collision", 6),
                          ("joint_contact", 7), ("cartesian_contact", 6)):
         flags = finite_vector(getattr(raw, field, None), count, field)
@@ -486,7 +488,7 @@ def check_robot_interlocks(sample, raw, limits, *, active=False, joint=False, la
         if not limits.contains(command):
             raise RuntimeError("commanded EE is outside the approved workspace")
         limits.check_tcp(command, orientation, "commanded")
-    return contacts
+    return contacts, command
 
 
 def check_motion_safety(sample, raw, limits, *, active=False, joint=False):
@@ -580,27 +582,14 @@ def planner_at_rest(raw, measured):
             and math.hypot(*acceleration[:3]) <= 1e-6 and math.hypot(*acceleration[3:]) <= 1e-6)
 
 
-def validate_cartesian_target(raw, sample, command, limits, *, origin, updating, stream, reach_stream,
-                              requested_distance):
-    """Admission only. Check the original authorization before the commanded segment."""
+def validate_lab_target(raw, sample, command, limits, *, updating):
+    """Validate a Lab stream target against the current commanded pose."""
     target = command.target_ee_position_base_m
-    if not updating and not reach_stream and math.dist(origin, target) > limits.initial_displacement_limit_m:
-        raise ValueError("target_step_limit")
-    commanded, orientation = (commanded_pose(raw) if updating
-                              else planner_start(raw, sample, require_rest=not stream))
+    commanded, orientation = commanded_pose(raw) if updating else planner_start(raw, sample, require_rest=False)
     if orientation_error(command.target_ee_quaternion_base_xyzw, orientation) > 1e-4:
         raise ValueError("target must hold the current commanded EE orientation")
     limits.check_tcp(target, command.target_ee_quaternion_base_xyzw, "target")
-    if reach_stream:
-        check_reach_target(sample.ee_position_base_m, commanded, target, limits)
-    else:
-        check_translation(sample.ee_position_base_m, commanded, target, limits, allow_zero=stream)
-    if requested_distance < MIN_OBSERVED_M and not stream:
-        raise ValueError("target is too close to the measured EE for a one-shot motion")
-
-
-def make_motion(sdk, target, orientation, limits, *, hold=False):
-    return cartesian_motion(sdk, target, orientation, limits.dynamics, hold=hold)
+    check_reach_target(sample.ee_position_base_m, commanded, target, limits)
 
 
 def cartesian_motion(sdk, target, orientation, dynamics: ResolvedDynamics, *, hold):

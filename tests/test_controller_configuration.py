@@ -42,7 +42,7 @@ def test_resolved_motion(tmp_path, config, source, norms, factors, increment):
     target, q = (.25, .125, .5), (0., 0., 0., 1.)
     for hold in (False, True):
         sdk.reset_mock()
-        fm.make_motion(sdk, target, q, limits, hold=hold)
+        fm.cartesian_motion(sdk, target, q, limits.dynamics, hold=hold)
         assert sdk.mock_calls == [
             call.Affine(translation=target, quaternion=q), call.RelativeDynamicsFactor(*factors),
             call.CartesianMotion(sdk.Affine.return_value, sdk.ReferenceType.Absolute,
@@ -300,7 +300,7 @@ def test_direct_motion_factors_preserve_site_behavior(tmp_path):
     assert info["measured_ee_speed_limit_m_s"] == .01
     for hold in (False, True):
         sdk = Mock()
-        fm.make_motion(sdk, (.25, .125, .5), (0.,0.,0.,1.), direct, hold=hold)
+        fm.cartesian_motion(sdk, (.25, .125, .5), (0.,0.,0.,1.), direct.dynamics, hold=hold)
         sdk.RelativeDynamicsFactor.assert_called_once_with(*APPROVED_FACTORS)
         assert sdk.CartesianMotion.call_args.kwargs["return_when_finished"] is not hold
 
@@ -364,7 +364,7 @@ def test_numeric_motion_and_speed_diagnostics(tmp_path):
     limits = load(tmp_path, cfg, require_approved_dynamics=True, reach_only=True)
     assert limits.dynamics == fm.ResolvedDynamics.from_factors(.05)
     sdk = Mock()
-    fm.make_motion(sdk, (.25, .125, .5), (0.,0.,0.,1.), limits, hold=True)
+    fm.cartesian_motion(sdk, (.25, .125, .5), (0.,0.,0.,1.), limits.dynamics, hold=True)
     sdk.RelativeDynamicsFactor.assert_called_once_with(.05, .05, .05)
     info = configuration_summary(limits, "action-task")
     assert info["planning_speed_warning"] == "single_axis_planning_speed_exceeds_measured_limit"
@@ -422,8 +422,7 @@ def test_lab_rejects_rotated_tcp_at_submission_and_during_motion():
     target = (.2351, -.038, .149)
     cmd = SimpleNamespace(target_ee_position_base_m=target, target_ee_quaternion_base_xyzw=q)
     with pytest.raises(RuntimeError, match="target TCP"):
-        fm.validate_cartesian_target(raw, sample, cmd, limits, origin=fm.LAB_HOME_EE, updating=True,
-                                     stream=True, reach_stream=True, requested_distance=.0009)
+        fm.validate_lab_target(raw, sample, cmd, limits, updating=True)
     raw.O_T_EE_c[12:15] = target
     with pytest.raises(RuntimeError, match="commanded TCP"):
         fm.check_robot_interlocks(sample, raw, limits, active=True)

@@ -12,7 +12,7 @@ from .cartesian_home import (
     rest_confirmed,
 )
 from .control_protocol import (
-    COMMAND_TTL_NS, within_ttl, ACTION_PREVIEW_TTL_NS, PUSH_TASK, REACH_TASKS, CommandReceipt, MotionResult,
+    COMMAND_TTL_NS, within_ttl, ACTION_PREVIEW_TTL_NS, PUSH_TASK, MEASURED_POLICIES, CommandReceipt, MotionResult,
     RECOVERY_NS, RobotCommand, RobotMeasurement, RobotState, decode,
 )
 from .diagnostics import EpisodeDiagnostics, log_motion_event
@@ -33,7 +33,6 @@ from .perception.transforms import transform_point
 
 ARM_WINDOW_NS = 10_000_000_000
 XYZ_HEARTBEAT_TIMEOUT_NS = 500_000_000
-MEASURED_POLICIES = (*REACH_TASKS, *STREAM_POLICIES)
 
 
 def load_lab_controller(task, site):

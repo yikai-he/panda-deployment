@@ -9,9 +9,9 @@ from threading import Thread
 from typing import Optional, TYPE_CHECKING
 
 from .perception.transforms import transform_point
-from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, HARDWARE_POLICIES, LAB_REACH_RADIUS_M, STREAM_POLICIES
-from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ, episode_outcome
-from .franky_motion import ee_distances, orientation_error, translation_delta
+from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, HARDWARE_POLICIES, LAB_REACH_RADIUS_M
+from .control_protocol import LAB_REACH_TASK, MEASURED_POLICIES, REACH_TASKS, XYZ, episode_outcome
+from .franky_motion import ee_distances, orientation_error
 
 if TYPE_CHECKING:
     from .action_adapter import Candidate
@@ -120,6 +120,9 @@ class ReachWarnings:
         s["last_log_ns"] = now
         self.emit(level, event, warning_code=code, now_ns=now, value=value, **context)
 
+    def over_limit(self, code, now, value, threshold):
+        self.check(code, now, value > threshold, value, threshold=threshold)
+
     def speed(self, sample, threshold):
         velocity = sample.estimated_cartesian_velocity_base
         if threshold is not None and velocity is not None:
@@ -202,18 +205,21 @@ def configuration_summary(limits, execution_mode):
         values["stream_orientation_limit_deg"] = round(math.degrees(limits.stream_orientation_limit_rad), 6)
     if getattr(limits, "dynamic_tcp_workspace", None) is not None:
         values["dynamic_tcp_target_margin_m"] = DYNAMIC_TCP_TARGET_MARGIN_M
-    if limits.tcp_workspace is not None:
-        values["tcp_workspace_min_base_m"], values["tcp_workspace_max_base_m"] = limits.tcp_workspace
+    workspace = limits.tcp_workspace
+    if workspace is not None:
+        values["tcp_workspace_min_base_m"], values["tcp_workspace_max_base_m"] = workspace
     if limits.measured_ee_speed_warning_m_s is not None:
         values["measured_ee_speed_warning_m_s"] = limits.measured_ee_speed_warning_m_s
-    if limits.planning_speed_warning:
-        values["planning_speed_warning"] = limits.planning_speed_warning
+    warning = limits.planning_speed_warning
+    if warning:
+        values["planning_speed_warning"] = warning
     for name in ("tracking", "target"):
         limit = getattr(limits, name + "_error_limit_m")
         values[name + "_error_limit_m"] = limit
         values[name + "_error_limit_mm"] = limit * 1000
-        values[name + "_warning_threshold_m"] = NEAR_FRACTION * limit
-        values[name + "_warning_threshold_mm"] = NEAR_FRACTION * limit * 1000
+        threshold = NEAR_FRACTION * limit
+        values[name + "_warning_threshold_m"] = threshold
+        values[name + "_warning_threshold_mm"] = threshold * 1000
     return values
 
 
@@ -267,19 +273,25 @@ class ReachRequest:
         )
 
 
+REJECTION_CATEGORIES = {
+    "expired_or_unknown_xyz_state": "expired_action",
+    "expired_or_future_command": "expired_action",
+    "arm_window_expired": "expired_action",
+    "tracking_error_limit": "tracking_error",
+    "backend_apply_failed": "hardware_fault",
+    "invalid_or_stale_robot_state": "hardware_fault",
+    "stop_requested": "controlled_stop",
+}
+
+
 def event_category(code):
-    if code in ("expired_or_unknown_xyz_state", "expired_or_future_command", "arm_window_expired"):
-        return "expired_action"
-    if code == "tracking_error_limit":
-        return "tracking_error"
+    if code in REJECTION_CATEGORIES:
+        return REJECTION_CATEGORIES[code]
     if code == "motion_completion_timeout":
         return "motion_timeout"
     if code in ("task_step_limit", "task_success", "completed"):
         return "normal_completion"
-    if code == "stop_requested":
-        return "controlled_stop"
-    if code in ("backend_apply_failed", "backend_state_failed", "invalid_or_stale_robot_state",
-                "sdk_motion_error", "motion_supervision_failed", "backend_motion_check_failed") or (
+    if code in ("backend_state_failed", "sdk_motion_error", "motion_supervision_failed", "backend_motion_check_failed") or (
             code and code.startswith(("robotiq_", "controlled_stop_"))):
         return "hardware_fault"
     return "task_failure"
@@ -297,7 +309,7 @@ def severity(code, category):
 def geometry(measured, commanded, target, budget_limit):
     if measured is not None and commanded is not None and target is not None:
         distances = ee_distances(measured, commanded, target)
-        budget = math.hypot(*translation_delta(target, commanded)) + distances["measured_to_commanded_ee_m"]
+        budget = distances["commanded_to_target_ee_m"] + distances["measured_to_commanded_ee_m"]
     else:
         distances = dict(measured_to_commanded_ee_m=distance(measured, commanded),
                          commanded_to_target_ee_m=distance(commanded, target),
@@ -315,12 +327,14 @@ def _rate(count, first, last):
     return (count - 1) * 1e9 / (last - first) if count > 1 and last > first else None
 
 
+def _robot_status(sample):
+    return {key: getattr(sample, key, None) for key in ("robot_mode", "current_errors", "last_motion_errors")}
+
+
 def log_motion_event(logger, phase, sample, raw, level, details, history):
     measured_twist = getattr(sample, "estimated_cartesian_velocity_base", None)
     snapshot = {
-        "robot_mode": getattr(sample, "robot_mode", None),
-        "current_errors": getattr(sample, "current_errors", None),
-        "last_motion_errors": getattr(sample, "last_motion_errors", None),
+        **_robot_status(sample),
         "q_rad": getattr(sample, "joint_positions_rad", None),
         "measured_dq_rad_s": getattr(sample, "joint_velocities_rad_s", None),
         "commanded_dq_rad_s": getattr(raw, "dq_d", None),
@@ -392,7 +406,7 @@ class EpisodeDiagnostics:
         self.reversing = False
         self.reversal_peak_m = None
         self.response_count = 0
-        self.response_sums = [0.] * 5
+        self.response_sums = Counter()
         self.window_geometry = self.window_due_ns = None
         self.stop_feedback = None
         self.final_gripper = None
@@ -469,29 +483,24 @@ class EpisodeDiagnostics:
             return
         try:
             now = sample.host_observed_monotonic_ns
-            check = self.warnings.check
+            check, over_limit = self.warnings.check, self.warnings.over_limit
             for field in ("joint_contact", "cartesian_contact"):
                 axes = contacts.get(field, [])
                 check(field, now, bool(axes), len(axes), axes=axes)
             velocity = sample.estimated_cartesian_velocity_base
             if velocity is not None:
-                speed = math.hypot(*velocity.linear_m_s)
-                check("speed_over_limit_m_s", now, speed > limits.max_speed, speed, threshold=limits.max_speed)
+                over_limit("speed_over_limit_m_s", now, math.hypot(*velocity.linear_m_s), limits.max_speed)
             actual = sample.ee_position_base_m
             tracking = math.dist(actual, commanded)
-            check("tracking_over_limit_m", now, tracking > limits.tracking_error_limit_m, tracking,
-                  threshold=limits.tracking_error_limit_m)
+            over_limit("tracking_over_limit_m", now, tracking, limits.tracking_error_limit_m)
             if origin is not None:
-                drift = math.dist(actual, origin)
-                check("origin_drift_m", now, drift > limits.initial_displacement_limit_m, drift,
-                      threshold=limits.initial_displacement_limit_m)
+                over_limit("origin_drift_m", now, math.dist(actual, origin), limits.initial_displacement_limit_m)
             if start is not None and target is not None:
                 angle = orientation_error(sample.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw)
                 check("rotation_over_limit_deg", now, angle > limits.stream_orientation_limit_rad + 1e-12,
                       math.degrees(angle), threshold=math.degrees(limits.stream_orientation_limit_rad))
                 remaining = math.dist(actual, target)
-                check("target_over_limit_m", now, remaining > limits.target_error_limit_m, remaining,
-                      threshold=limits.target_error_limit_m)
+                over_limit("target_over_limit_m", now, remaining, limits.target_error_limit_m)
                 if trends:
                     self.reversal_sample(remaining)
                     self.warnings.motion(now, tracking, remaining, target, limits)
@@ -540,10 +549,10 @@ class EpisodeDiagnostics:
             start = before.candidate.actual_ee_base_m
             end = after.candidate.actual_ee_base_m
             target = before.candidate.candidate_ee_target_base_m
-            values = ((now - self.last) / 1e6, math.dist(start, target),
-                      math.dist(before.commanded_ee, after.commanded_ee),
-                      math.dist(start, end), math.dist(end, target))
-            self.response_sums = [a + b for a, b in zip(self.response_sums, values)]
+            self.response_sums.update(
+                interval_ms=(now - self.last) / 1e6, requested_m=math.dist(start, target),
+                commanded_m=math.dist(before.commanded_ee, after.commanded_ee),
+                measured_m=math.dist(start, end), remaining_m=math.dist(end, target))
             self.response_count += 1
         except Exception:
             self.diagnostic_errors += 1
@@ -636,15 +645,10 @@ class EpisodeDiagnostics:
         self.rejected += 1
         self.rejection = reason
         if category is None:
-            if reason == "tracking_error_limit":
-                category = "tracking_error"
-            elif self.failed_check:
+            if self.failed_check and reason != "tracking_error_limit":
                 category = "target_validation_failure"
-            elif reason in ("expired_or_unknown_xyz_state", "expired_or_future_command", "arm_window_expired",
-                            "backend_apply_failed", "invalid_or_stale_robot_state", "stop_requested"):
-                category = event_category(reason)
             else:
-                category = "invalid_action"
+                category = REJECTION_CATEGORIES.get(reason, "invalid_action")
         self.rejection_category = category
         self.action_events[category] += 1
         if self.is_reach:
@@ -672,8 +676,8 @@ class EpisodeDiagnostics:
 
     def _reach_fields(self, limits, active_geometry):
         accepted = self.accepted_reach
-        keys = ("interval_ms", "requested_m", "commanded_m", "measured_m", "remaining_m")
-        means = {k: v / self.response_count for k, v in zip(keys, self.response_sums)} if self.response_count else None
+        means = ({key: total / self.response_count for key, total in self.response_sums.items()}
+                 if self.response_count else None)
         return dict(
             response_intervals=self.response_count, mean_response=means,
             reach_request=self.reach_request.fields() if self.reach_request else None,
@@ -729,7 +733,7 @@ class EpisodeDiagnostics:
             measured = getattr(sample, "ee_position_base_m", None)
             velocity = getattr(sample, "estimated_cartesian_velocity_base", None)
             registers = gripper.get("registers", {}) if isinstance(gripper, dict) else {}
-            budget_limit = (None if self.mode == "action-task" and self.policy in (*REACH_TASKS, *STREAM_POLICIES)
+            budget_limit = (None if self.mode == "action-task" and self.policy in MEASURED_POLICIES
                             else getattr(limits, "translation_budget_m", None))
             dynamics = getattr(limits, "dynamics", None)
             age = _seconds(now, getattr(sample, "host_observed_monotonic_ns", None))
@@ -773,8 +777,7 @@ class EpisodeDiagnostics:
                 remaining_finalization_deadline_s=None,
                 observed_action_acceptance_hz=_rate(self.accepted, self.first, self.last),
                 observed_arm_submission_hz=_rate(self.submissions, self.first_move, self.last_move),
-                robot_mode=getattr(sample, "robot_mode", None), current_errors=getattr(sample, "current_errors", None),
-                last_motion_errors=getattr(sample, "last_motion_errors", None),
+                **_robot_status(sample),
                 gripper_status=registers.get("gOBJ"), gripper_fault=registers.get("gFLT"),
                 termination_stage=stage, termination_reason=reason, termination_events=list(self.termination_events),
                 primary_failure_code=code, primary_failure_reason=detail, rejection_reason=self.rejection,

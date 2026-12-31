@@ -28,6 +28,7 @@ PUSH_TASK = "panda-push-cube-v3"
 REACH_TASK = "panda-reach-v3"
 LAB_REACH_TASK = LAB_POLICY_IDS["reach"]
 REACH_TASKS = (REACH_TASK, LAB_REACH_TASK)
+MEASURED_POLICIES = (*REACH_TASKS, *STREAM_POLICIES)
 CONTROLLER_STATES = ("disarmed", "armed", "moving", "stopped", "fault", "closed")
 
 XYZ = Tuple[float, float, float]

@@ -10,7 +10,7 @@ from panda_deployment.cartesian_home import HOME
 from panda_deployment.control_protocol import COMMAND_TTL_NS, REACH_TASK, RobotCommand
 from panda_deployment.controller import ARM_WINDOW_NS
 from panda_deployment.franky_motion import check_motion_safety, check_reach_target, check_translation
-from panda_deployment.diagnostics import EpisodeDiagnostics, position_metrics
+from panda_deployment.diagnostics import EpisodeDiagnostics, event_category, geometry, position_metrics
 
 from helpers.hardware import FakeRobot, reach_submission_fixture
 from helpers.limits import BASE, APPROVED, load
@@ -277,3 +277,36 @@ def test_first_inside_step_uses_accepted_input_and_resets():
             diag.accept(step * diag.period_ns, True)
         assert diag.lifecycle("task_step_limit")["first_inside_at_accepted_input"] == expected
         assert diag.diagnostic_errors == 0
+
+
+@pytest.mark.parametrize("reason,category", [
+    ("expired_or_unknown_xyz_state", "expired_action"),
+    ("expired_or_future_command", "expired_action"),
+    ("arm_window_expired", "expired_action"),
+    ("tracking_error_limit", "tracking_error"),
+    ("backend_apply_failed", "hardware_fault"),
+    ("invalid_or_stale_robot_state", "hardware_fault"),
+    ("stop_requested", "controlled_stop"),
+])
+def test_rejection_and_failure_classification(reason, category):
+    diag = EpisodeDiagnostics()
+    diag.begin("unit", 0, "action-task", hc.LAB_REACH_TASK, 3, None)
+    diag.reject(reason)
+    assert diag.rejection_category == event_category(reason) == category
+    diag.failed_check = "workspace"
+    diag.reject(reason)
+    expected = "tracking_error" if reason == "tracking_error_limit" else "target_validation_failure"
+    diag.fail("task_action_rejected")
+    assert diag.failure_category == expected
+
+
+def test_summary_translation_budget_uses_both_legs_and_requires_complete_sample():
+    measured, commanded, target = (0, 0, 0), (.003, 0, 0), (.003, .004, 0)
+    row = geometry(measured, commanded, target, .010)
+    assert row["measured_to_target_ee_m"] == pytest.approx(.005)
+    assert row["combined_translation_budget_m"] == pytest.approx(.007)
+    assert row["remaining_translation_budget_m"] == pytest.approx(.003)
+    partial = geometry(measured, None, target, .010)
+    assert partial["measured_to_target_ee_m"] == row["measured_to_target_ee_m"]
+    assert partial["combined_translation_budget_m"] is None
+    assert partial["remaining_translation_budget_m"] is None

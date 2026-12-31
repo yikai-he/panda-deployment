@@ -119,7 +119,7 @@ Opti 在每轮 Hammer 任务中最多发出一次 `hammer_descent_shadow` 英文
 
 ## 8. 离线核对动作裁剪与终止原因
 
-在仓库根目录运行以下命令。输入可以是单轮输出目录，或只含一个 `execution.jsonl` 的 ZIP。把示例路径换成实际文件。没有 Opti 记录时省略 `--contacts` 及其后面的路径。
+此步骤需要完整仓库，轻量部署包不含 `tools/audit_lab_motion.py`。在完整仓库根目录运行以下命令。输入可以是单轮输出目录，或只含一个 `execution.jsonl` 的 ZIP。把示例路径换成实际文件。没有 Opti 记录时省略 `--contacts` 及其后面的路径。
 
 ```bash
 python3 tools/audit_lab_motion.py outputs/hammer_real_*/ --contacts outputs/contact_*.json

@@ -103,7 +103,12 @@ def test_last_window(case, rig, monkeypatch):
         pytest.fail("unbounded replay")
     row, = rows
     assert row["accepted_action_count"] == n
-    assert not row["reach_lifecycle"]["finite_finalization_started"]
+    lifecycle = row["reach_lifecycle"]
+    assert lifecycle["finite_finalization_started"] is False
+    assert row["remaining_finalization_deadline_s"] is None
+    for key in ("final_timeout_phase", "final_budget_s", "final_motion_submitted",
+                "final_sdk_joined_before_stop", "final_idle_before_stop"):
+        assert lifecycle[key] is None
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert publish.call_count == 1
     if case in ("forward","original_poll","reverse","zero","idle","target_limit","contact","deadline"):

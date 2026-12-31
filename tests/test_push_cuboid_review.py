@@ -277,3 +277,18 @@ def test_dynamic_margin_anchor_only_changes_on_accept(task, axis, side):
         preview(-.00001, -.01)
     adapter.reset()
     assert preview(.001, .01)[1] == pytest.approx(.001)
+
+
+def test_late_send_cannot_modify_closed_episode_echo_timing():
+    from panda_deployment.diagnostics import EpisodeDiagnostics
+    from panda_deployment.lab_tasks import LAB_POLICY_IDS
+
+    diag = EpisodeDiagnostics()
+    diag.begin("a", 0, "action-task", LAB_POLICY_IDS["push_cuboid"], 1, None)
+    diag.event("INFO", "robotiq_ack", ack_ms=100, feedback_ns=100_000_000)
+    diag.open = False
+    diag.event("INFO", "robotiq_sent", sent_ns=200_000_000)
+    assert diag.after_echo_count == 0 and len(diag.gripper_events) == 1
+    diag.begin("b", 300_000_000, "action-task", LAB_POLICY_IDS["push_cuboid"], 1, None)
+    diag.event("INFO", "robotiq_sent", sent_ns=400_000_000)
+    assert diag.after_echo_count == diag.echo_count == 0

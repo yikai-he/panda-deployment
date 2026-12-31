@@ -261,3 +261,19 @@ def test_gripper_telemetry_is_counted_without_routine_console_events():
         diag.record_opening(i, {"host_observed_monotonic_ns": i}, width)
     assert [c.args[0]["severity"] for c in diag.events.send.call_args_list] == ["WARNING", "INFO"]
     assert diag.echo_count == 1 and len(diag.gripper_events) == 2
+
+
+def test_first_inside_step_uses_accepted_input_and_resets():
+    diag = EpisodeDiagnostics()
+    diag.period_ns = 125_000_000
+    for distances, expected in [([.2, .01, .02, .2], 2), ([.3, .2], None)]:
+        diag.begin("unit", 0, "action-task", hc.LAB_REACH_TASK, 10, None)
+        for step, x in enumerate(distances, 1):
+            candidate = Mock(actual_ee_base_m=(x, 0, 0), candidate_ee_target_base_m=(x, 0, 0),
+                             delta_policy_world_m=(0, 0, 0))
+            diag.request(step)
+            diag.record_reach(candidate, dict(observation_tcp_world_m=[0, 0, 0],
+                                              submission_tcp_world_m=[x, 0, 0]), (x, 0, 0), (0, 0, 0))
+            diag.accept(step * diag.period_ns, True)
+        assert diag.lifecycle("task_step_limit")["first_inside_at_accepted_input"] == expected
+        assert diag.diagnostic_errors == 0

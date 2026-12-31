@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     from .action_adapter import Candidate
 
 
+GRIPPER_TRACE_EVENTS = {"robotiq_sent", "robotiq_ack", "robotiq_echo_lost",
+                        "robotiq_ack_timeout", "robotiq_waiting_for_echo"}
+QUIET_INFO_EVENTS = {"robotiq_sent", "robotiq_ack", "robotiq_opening", "robotiq_final"}
 NEAR_FRACTION = 0.8
 RESOLUTION_M = 0.0005
 GOAL_RADIUS_M = 0.05
@@ -158,7 +161,7 @@ class ReachWarnings:
             self.check("observation_gap_s", now, gap > 1.5 * period, gap / 1e9)
         self.last_anchor = anchor
         if request is None or request.goal is None:
-            return
+            return False
         tcp = request.execution_tcp
         distance = math.dist(tcp, request.goal)
         near = distance <= self.radius
@@ -169,13 +172,15 @@ class ReachWarnings:
         else:
             self.positions.append(tcp)
         deltas = [tuple(b - a for a, b in zip(p, q)) for p, q in zip(self.positions, list(self.positions)[1:])]
-        moving = len(deltas) >= 4 and all(math.hypot(*v) > RESOLUTION_M for v in deltas)
+        lengths = [math.hypot(*v) for v in deltas]
+        moving = len(lengths) >= 4 and all(length > RESOLUTION_M for length in lengths)
         reversals = sum(sum(a*b for a, b in zip(p, q)) < 0 for p, q in zip(deltas, deltas[1:]))
         oscillating = moving and reversals >= 2
         self.trends["goal"] = ("oscillating" if oscillating else "moving_near_goal" if moving
                                else "near" if near else "approaching" if approaching else "outside")
-        self.check("moving_near_goal_m", now, moving, sum(math.hypot(*v) for v in deltas))
+        self.check("moving_near_goal_m", now, moving, sum(lengths))
         self.check("goal_reversals", now, oscillating, reversals)
+        return near
 
 
 def configuration_summary(limits, execution_mode):
@@ -364,7 +369,6 @@ class EpisodeDiagnostics:
 
     def __init__(self):
         self.events = self.period_ns = self.geometry_adapter = None
-        self.secondary = []
         self.begin(None, None, None, None, None, None)
         self.open = False
 
@@ -375,11 +379,11 @@ class EpisodeDiagnostics:
         self.received_actions = 0
         self.accepted = self.rejected = self.submissions = 0
         self.first = self.last = self.first_move = self.last_move = None
-        self.motion_start = self.final_deadline = None
+        self.motion_start = None
         self.sequence = self.requested = self.active = self.previous = self.anchor = None
         self.failure = self.sdk_exception = self.rejection = None
         self.submission_tcp = self.failed_check = None
-        self.secondary.clear()
+        self.secondary = []
         self.reach_request = self.accepted_reach = None
         self.previous_commanded = self.sample_interval_s = None
         self.failure_category = self.rejection_category = None
@@ -400,8 +404,7 @@ class EpisodeDiagnostics:
         self.last_echo_ns = None
         self.after_echo_ns = self.after_echo_count = 0
         self.echo_sum_ms = self.echo_max_ms = self.peak_tracking_m = 0.
-        self.final_submitted = self.final_joined = self.final_idle = self.endpoint_geometry = None
-        self.first_inside_step = self.final_timeout_phase = None
+        self.endpoint_geometry = self.first_inside_step = None
         self.warning_events = self.dropped_events = self.diagnostic_errors = 0
         self.is_reach = mode == "action-task" and policy in REACH_TASKS
         self.warnings = (ReachWarnings(self.event, LAB_REACH_RADIUS_M if policy == LAB_REACH_TASK else .05)
@@ -413,40 +416,34 @@ class EpisodeDiagnostics:
         from .gripper import gripper_problem
 
         info = sample if isinstance(sample, dict) else {}
-        entry = dict(phase=phase, rPR=grip_sent, sent_ns=grip_sent_ns,
-                     command=dict(rACT=1, rGTO=1, rATR=0, rPR=grip_sent, rSP=task_settings[0], rFR=task_settings[1]),
-                     feedback_ns=info.get("host_observed_monotonic_ns"),
-                     registers=info.get("registers"), problem=gripper_problem(sample),
-                     elapsed_ms=(now - last_message_ns) / 1e6, issue=issue)
-        previous = self.final_gripper
-        if not previous or (phase, entry["feedback_ns"], issue) != (
-                previous["phase"], previous["feedback_ns"], previous["issue"]):
-            self.event("INFO", "robotiq_final", **entry)
-        self.final_gripper = entry
+        # Final feedback is a snapshot in the summary, never a streamed event.
+        self.final_gripper = dict(
+            phase=phase, rPR=grip_sent, sent_ns=grip_sent_ns,
+            command=dict(rACT=1, rGTO=1, rATR=0, rPR=grip_sent, rSP=task_settings[0], rFR=task_settings[1]),
+            feedback_ns=info.get("host_observed_monotonic_ns"),
+            registers=info.get("registers"), problem=gripper_problem(sample),
+            elapsed_ms=(now - last_message_ns) / 1e6, issue=issue)
 
     def event(self, level, event, **fields):
         try:
-            if self.open and event in ("robotiq_sent", "robotiq_ack", "robotiq_echo_lost",
-                                       "robotiq_ack_timeout", "robotiq_waiting_for_echo"):
+            if self.open and event in GRIPPER_TRACE_EVENTS:
                 self.gripper_events.append(dict(event=event, **fields))
-            if event == "robotiq_ack" and self.open:
-                delay = fields["ack_ms"]
-                self.echo_count += 1
-                self.echo_sum_ms += delay
-                self.echo_max_ms = max(self.echo_max_ms, delay)
-                self.last_echo_ns = fields.get("feedback_ns")
-                if self.period_ns and delay * 1e6 > self.period_ns:
-                    self.echo_over_period += 1
-            elif event == "robotiq_sent" and self.last_echo_ns is not None:
-                self.after_echo_ns += fields["sent_ns"] - self.last_echo_ns
-                self.after_echo_count += 1
-                self.last_echo_ns = None
+                if event == "robotiq_ack":
+                    delay = fields["ack_ms"]
+                    self.echo_count += 1
+                    self.echo_sum_ms += delay
+                    self.echo_max_ms = max(self.echo_max_ms, delay)
+                    self.last_echo_ns = fields.get("feedback_ns")
+                    if self.period_ns and delay * 1e6 > self.period_ns:
+                        self.echo_over_period += 1
+                elif event == "robotiq_sent" and self.last_echo_ns is not None:
+                    self.after_echo_ns += fields["sent_ns"] - self.last_echo_ns
+                    self.after_echo_count += 1
+                    self.last_echo_ns = None
             if self.open and level == "WARNING":
                 self.warning_events += 1
             # Keep gripper accounting and contact traces independent of console verbosity.
-            if level == "INFO" and event in ("robotiq_sent", "robotiq_ack", "robotiq_opening", "robotiq_final"):
-                return
-            if self.events is None:
+            if self.events is None or (level == "INFO" and event in QUIET_INFO_EVENTS):
                 return
             if not self.events.send(dict(severity=level, event=event, session=self.session,
                                          episode_start_ns=self.start, **fields)):
@@ -574,14 +571,11 @@ class EpisodeDiagnostics:
             self.diagnostic_errors += 1
 
     def lifecycle(self, reason, now=None):
-        budget = _seconds(self.final_deadline, self.last)
         return dict(
             steps_exhausted=self.accepted == self.authorized if self.authorized is not None else None,
-            finite_finalization_started=self.final_deadline is not None,
-            final_timeout_phase=self.final_timeout_phase,
-            final_budget_s=budget, final_motion_submitted=self.final_submitted,
-            final_sdk_joined_before_stop=self.final_joined,
-            final_idle_before_stop=self.final_idle,
+            # Retired finalization fields remain in archived episode JSON for existing readers.
+            finite_finalization_started=False, final_timeout_phase=None, final_budget_s=None,
+            final_motion_submitted=None, final_sdk_joined_before_stop=None, final_idle_before_stop=None,
             normal_step_limit_end=reason == "task_step_limit",
             episode_outcome=episode_outcome("stopped" if reason in ("task_step_limit", "stop_requested")
                                             else "failed", reason),
@@ -626,10 +620,9 @@ class EpisodeDiagnostics:
             if self.accepted == 1:
                 self.event("INFO", "first_action_accepted", sequence=self.sequence)
             try:
-                if (self.is_reach and self.first_inside_step is None and after and after.goal is not None
-                        and math.dist(after.execution_tcp, after.goal) <= self.warnings.radius):
+                inside = self.warnings.action(now, self.last, self.anchor, self.period_ns, after if self.is_reach else None)
+                if inside and self.first_inside_step is None:
                     self.first_inside_step = self.accepted
-                self.warnings.action(now, self.last, self.anchor, self.period_ns, after if self.is_reach else None)
             except Exception:
                 self.diagnostic_errors += 1
         self.last = now
@@ -701,6 +694,34 @@ class EpisodeDiagnostics:
             active_target_distance_m=active_geometry["measured_to_target_ee_m"],
         )
 
+    def _add_dynamic_fields(self, row, elapsed, limits, sample, gripper, now):
+        # Use one window so received = accepted + discarded, including
+        # requests overwritten or left pending at the episode boundary.
+        received = self.received_actions
+        discarded = max(0, received - self.accepted)
+        row["action_flow"] = dict(
+            window_s=elapsed, received=received, discarded=discarded, accepted=self.accepted,
+            received_hz=received / elapsed if elapsed else None,
+            discarded_hz=discarded / elapsed if elapsed else None,
+            accepted_hz=self.accepted / elapsed if elapsed else None)
+        row["final_gripper"] = self.final_gripper
+        row["last_opening_event"] = self.opening_event
+        row["dynamic_timing"] = dict(
+            policy_hz=1e9 / self.period_ns if self.period_ns else None,
+            echo_count=self.echo_count, echo_over_period=self.echo_over_period,
+            mean_ack_ms=self.echo_sum_ms / self.echo_count if self.echo_count else None,
+            max_ack_ms=self.echo_max_ms if self.echo_count else None,
+            mean_echo_to_next_send_ms=(self.after_echo_ns / self.after_echo_count / 1e6
+                                       if self.after_echo_count else None),
+            pre_echo_skips=0)
+        row["peak_tracking_error_m"] = self.peak_tracking_m
+        row["dynamic_tcp"] = None
+        if sample is not None:
+            try:
+                row["dynamic_tcp"] = dynamic_tcp_snapshot(limits, sample, gripper, now, policy=self.policy)
+            except Exception:
+                self.diagnostic_errors += 1
+
     def emit(self, logger, *, now, timestamp, sample, raw, commanded, gripper, limits,
              submitted_target, stage, reason, status, stop_requested, stop_confirmed, archive=False):
         if not self.open:
@@ -751,7 +772,7 @@ class EpisodeDiagnostics:
                 time_since_last_accepted_action_ms=(now - self.last) / 1e6 if self.last is not None else None,
                 motion_elapsed_s=_seconds(now, self.motion_start),
                 remaining_motion_deadline_s=None,
-                remaining_finalization_deadline_s=_seconds(self.final_deadline, now),
+                remaining_finalization_deadline_s=None,
                 observed_action_acceptance_hz=_rate(self.accepted, self.first, self.last),
                 observed_arm_submission_hz=_rate(self.submissions, self.first_move, self.last_move),
                 robot_mode=getattr(sample, "robot_mode", None), current_errors=getattr(sample, "current_errors", None),
@@ -762,48 +783,23 @@ class EpisodeDiagnostics:
                 secondary_failure_reason=self.secondary[0]["code"] if self.secondary else None,
                 secondary_failures=self.secondary, sdk_exception=self.sdk_exception,
                 stop_requested=stop_requested, stop_confirmed=stop_confirmed, final_controller_state=status,
-            )
-            row.update(
                 termination_category=self.failure_category or event_category(reason),
                 last_rejection_category=self.rejection_category,
                 action_event_counts=dict(self.action_events),
             )
-            if self.policy in DYNAMIC_POLICIES:
-                # Use one window so received = accepted + discarded, including
-                # requests overwritten or left pending at the episode boundary.
-                received = self.received_actions
-                discarded = max(0, received - self.accepted)
-                row["action_flow"] = dict(
-                    window_s=elapsed, received=received, discarded=discarded, accepted=self.accepted,
-                    received_hz=received / elapsed if elapsed else None,
-                    discarded_hz=discarded / elapsed if elapsed else None,
-                    accepted_hz=self.accepted / elapsed if elapsed else None)
-                row["final_gripper"] = self.final_gripper
-                row["last_opening_event"] = self.opening_event
-                row["dynamic_timing"] = dict(
-                    policy_hz=1e9 / self.period_ns if self.period_ns else None,
-                    echo_count=self.echo_count, echo_over_period=self.echo_over_period,
-                    mean_ack_ms=self.echo_sum_ms / self.echo_count if self.echo_count else None,
-                    max_ack_ms=self.echo_max_ms if self.echo_count else None,
-                    mean_echo_to_next_send_ms=(self.after_echo_ns / self.after_echo_count / 1e6
-                                               if self.after_echo_count else None),
-                    pre_echo_skips=0)
-                row["peak_tracking_error_m"] = self.peak_tracking_m
+            dynamic = self.policy in DYNAMIC_POLICIES
+            if dynamic:
+                self._add_dynamic_fields(row, elapsed, limits, sample, gripper, now)
+            if dynamic or self.is_reach:
                 row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None
-                row["dynamic_tcp"] = None
-                if sample is not None:
-                    try:
-                        row["dynamic_tcp"] = dynamic_tcp_snapshot(limits, sample, gripper, now, policy=self.policy)
-                    except Exception:
-                        self.diagnostic_errors += 1
+            if dynamic or self.warnings:
                 row["diagnostic_errors"] = self.diagnostic_errors
             if self.warnings:
                 row.update(warning_summary=self.warnings.stats, warning_events=self.warning_events,
                            trends=self.warnings.trends,
-                           dropped_events=self.dropped_events, diagnostic_errors=self.diagnostic_errors)
+                           dropped_events=self.dropped_events)
             if self.is_reach:
                 row["reach_lifecycle"] = self.lifecycle(reason, now)
-                row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None
                 level = severity(code or reason, row["termination_category"])
                 for item in self.secondary:
                     item["severity"] = severity(item["code"], item["category"])

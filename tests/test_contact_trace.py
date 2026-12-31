@@ -169,3 +169,21 @@ def test_contact_peaks_preserve_missing_axes_and_zeroes():
     a = dict(blank, O_F_ext_hat_K=[0., -3., None, 1., None, -2.])
     b = dict(blank, O_F_ext_hat_K=[None, 2., None, -4., 0., 3.])
     assert _peak_abs([blank, a, b]) == dict(empty, O_F_ext_hat_K=[0., 3., None, 4., 0., 3.])
+
+
+def test_episode_falls_back_to_log_when_trace_directory_unwritable(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from panda_deployment import contact_trace
+
+    blocked = tmp_path / "file"
+    blocked.write_text("not a directory")
+    logger = Mock()
+    monkeypatch.setattr(contact_trace, "LOG", logger)
+    adapter, limits = load_lab_controller("reach", None)
+    trace = ContactTrace(blocked, adapter)
+    diag = NS(session="test", policy=adapter.policy_task, start=10)
+    ctrl = NS(diagnostics=diag, status="disarmed", limits=limits)
+    payload = json.dumps({"termination_reason": "task_step_limit"})
+    trace.finish(ctrl, 20, "finalization", "task_step_limit", True, True, episode_json=payload)
+    trace.close()
+    logger.info.assert_called_once_with("Panda episode %s", payload)

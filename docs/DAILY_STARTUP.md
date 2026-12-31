@@ -77,6 +77,13 @@ Opti 启动控制器即确认已核验[夹爪端点和任务 Home](LAB_TASKS_CN.
 
 Lab 实机任务在一轮结束后自动保存 `outputs/contact_<session>_<start_ns>.json`。在 Opti 仓库根目录查看最新文件，和 4090 上同一轮的实验目录一起归档。
 
+Opti 终端默认显示结束原因、接纳步数、诊断告警次数和停车确认状态。完整回合摘要在同一文件的 `episode` 字段中。写入失败时回退到 ROS 日志。历史文件可能没有该字段。
+
+- `episode.warning_events` 统计诊断模块产生的 WARNING 事件，包含持续延迟升级，不包含 INFO、仅记录项或模块外直接打印的日志。
+- `episode.warning_summary` 保留各项命中样本数、最大值和恢复状态。一次持续告警可能对应多个样本。`episode.dropped_events` 记录队列丢弃数。
+- `episode.termination_events` 保存最近 16 条停车诊断快照。夹爪指令和回显仍在顶层 `gripper_events`，开度反馈见 `gripper_feedback`。详见[日志分级](LAB_THRESHOLDS_CN.md#lab-终端与回合记录)。
+
+
 ```bash
 ls -t outputs/contact_*.json | head -1
 ```
@@ -126,7 +133,7 @@ python3 tools/audit_lab_motion.py outputs/hammer_real_*/ --contacts outputs/cont
 
 每轮的 `receipt_bands` 按当前 Lab 参考阈值对已接受回执分别计数。每项的 `normal`、`warning_only`、`over_limit` 和 `missing` 互斥。速度单位为 m/s，距离单位为 m。工具使用固定参考值，回归测试会核对六个任务的配置。
 
-| 回执量 | 初级预警区间 | 升级预警区间 | 实机检查位置 |
+| 回执量 | 仅统计区间 | 上一级区间 | 实机检查位置 |
 |---|---|---|---|
 | 实测末端合速度 | (40, 80] mm/s | > 80 mm/s | Lab 实测速度告警，原生制动规划独立限速 |
 | 实测末端到当前指令的距离 | [36, 45] mm | > 45 mm | 运行时与末步记录，预演和提交保留工作空间约束 |

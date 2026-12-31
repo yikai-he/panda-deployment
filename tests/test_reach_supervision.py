@@ -128,10 +128,10 @@ def test_warning_transitions_and_fixed_target_window():
     for i in range(1201):
         monitor.motion(i * 5_000_000, .018, .017, (1, 0, 0), limits)
     assert monitor.trends == dict(tracking="stable", target="stalled", goal="unknown")
-    assert len(events) == 6
+    assert events == [(("INFO", "onset"), "target_stalled_m")]
     monitor.motion(6_050_000_000, .001, .001, (2, 0, 0), limits)
     assert monitor.trends["target"] == "unknown"
-    assert len(events) == 9
+    assert events[1:] == [(("INFO", "recovered"), "target_stalled_m")]
     for stats in monitor.stats.values():
         assert stats["recovered"] and 5 <= stats["duration_s"] <= 6
     for i in range(5):
@@ -182,7 +182,7 @@ def test_scene_51_reversal_alert_is_persistent_not_chattering():
                            SimpleNamespace(goal=obs[36:], execution_tcp=obs[:3]))
     assert monitor.trends["goal"] == "oscillating"
     assert monitor.stats["goal_reversals"]["occurrence_count"] > 150
-    assert 1 <= events.count("goal_reversals") <= 5
+    assert "goal_reversals" not in events
 
 
 def test_lab_reach_speed_warning_recovery_and_overrun():
@@ -212,11 +212,49 @@ def test_lab_reach_speed_warning_recovery_and_overrun():
         check_motion_safety(c.sample, c.raw, limits, active=True)
     events = [call.args[0] for call in c.diagnostics.events.send.call_args_list
               if call.args[0].get("warning_code") == "measured_ee_speed_m_s"]
-    assert [(e["severity"], e["event"]) for e in events] == [("WARNING","onset"), ("INFO","recovered")]
-    assert events[0]["value"] == pytest.approx(math.hypot(.029, .029))
+    assert not events
+    assert c.diagnostics.warnings.stats["measured_ee_speed_m_s"]["recovered"]
     c.joined = False
     c.robot.poll_motion = Mock(return_value=False)
     observe(.057,.057)
     c.supervise(policy_task=hc.LAB_REACH_TASK)
     c.stop.assert_not_called()
     assert "speed_over_limit_m_s" in c.diagnostics.warnings.stats
+
+
+def test_repeated_gap_escalates_once_per_incident():
+    from panda_deployment.motion_warnings import ReachWarnings
+    events = []
+    monitor = ReachWarnings(lambda *args, **kw: events.append(args))
+    for i, active in enumerate([True, True, True, True, False, True, False]):
+        monitor.check("acceptance_gap_s", i * 6_000_000_000, active, .2)
+    assert events == [("INFO", "onset"), ("WARNING", "persistent"), ("INFO", "recovered"),
+                      ("INFO", "onset"), ("INFO", "recovered")]
+    assert monitor.stats["acceptance_gap_s"]["occurrence_count"] == 5
+
+
+def test_lab_contact_once_per_incident_and_home_reminders_preserved():
+    from panda_deployment.motion_warnings import ReachWarnings
+    emit = Mock()
+    lab = ReachWarnings(emit)
+    for i, active in enumerate([True, True, False, True]):
+        lab.check("joint_contact", i * 6_000_000_000, active, 1)
+    assert [call.args for call in emit.call_args_list] == [
+        ("WARNING", "onset"), ("INFO", "recovered"), ("WARNING", "onset")]
+    emit.reset_mock()
+    home = ReachWarnings(emit, home=True)
+    for i in range(2):
+        home.check("measured_ee_speed_m_s", i * 6_000_000_000, True, .07)
+    assert [call.args for call in emit.call_args_list] == [("WARNING", "onset"), ("WARNING", "persistent")]
+
+
+def test_gripper_telemetry_is_counted_without_routine_console_events():
+    diag = EpisodeDiagnostics()
+    diag.begin("unit", 1, "action-task", hc.LAB_REACH_TASK, 64, None)
+    diag.events = Mock()
+    diag.event("INFO", "robotiq_sent", sent_ns=1)
+    diag.event("INFO", "robotiq_ack", ack_ms=1, feedback_ns=1000001)
+    for i, width in enumerate([.03, .02, None, None, .01]):
+        diag.record_opening(i, {"host_observed_monotonic_ns": i}, width)
+    assert [c.args[0]["severity"] for c in diag.events.send.call_args_list] == ["WARNING", "INFO"]
+    assert diag.echo_count == 1 and len(diag.gripper_events) == 2

@@ -185,7 +185,7 @@ def main(argv=None):
     events = EventLog(logging.getLogger("panda.cartesian_home"))
     try:
         warnings = ReachWarnings(lambda level, event, **data: events.send(
-            dict(severity=level, event=event, **data)))
+            dict(severity=level, event=event, **data)), home=True)
         with gripper_guard(args.task, wrist_zero=args.wrist_zero,
                            before_init=args.auto_init) as monitor:
             sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True)

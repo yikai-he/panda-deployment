@@ -149,9 +149,9 @@ def _rate(count, first, last):
     return (count - 1) * 1e9 / (last - first) if count > 1 and last > first else None
 
 
-def log_motion_event(logger, phase, sample, raw, level, details):
+def log_motion_event(logger, phase, sample, raw, level, details, history):
     measured_twist = getattr(sample, "estimated_cartesian_velocity_base", None)
-    logger.log(level, "Franky termination %s %s", phase, {
+    snapshot = {
         "robot_mode": getattr(sample, "robot_mode", None),
         "current_errors": getattr(sample, "current_errors", None),
         "last_motion_errors": getattr(sample, "last_motion_errors", None),
@@ -164,7 +164,10 @@ def log_motion_event(logger, phase, sample, raw, level, details):
         "commanded_ee_twist": getattr(raw, "O_dP_EE_c", None),
         "commanded_ee_acceleration": getattr(raw, "O_ddP_EE_c", None),
         **details,
-    })
+    }
+    history.append(dict(phase=phase, **snapshot))
+    if phase not in ("interrupt", "complete") or level >= logging.ERROR:
+        logger.log(level, "Franky termination %s %s", phase, snapshot)
 
 
 def dynamic_tcp_snapshot(limits, sample, gripper, now, *, policy=None):
@@ -228,6 +231,7 @@ class EpisodeDiagnostics:
         self.window_geometry = self.window_due_ns = None
         self.stop_feedback = None
         self.final_gripper = None
+        self.termination_events = deque(maxlen=16)
         self.opening_event = None
         self.gripper_events = deque(maxlen=1024)
         self.gripper_feedback = deque(maxlen=4096)
@@ -237,7 +241,7 @@ class EpisodeDiagnostics:
         self.echo_sum_ms = self.echo_max_ms = self.peak_tracking_m = 0.
         self.final_submitted = self.final_joined = self.final_idle = self.endpoint_geometry = None
         self.first_inside_step = self.final_timeout_phase = None
-        self.dropped_events = self.diagnostic_errors = 0
+        self.warning_events = self.dropped_events = self.diagnostic_errors = 0
         self.is_reach = mode == "action-task" and policy in REACH_TASKS
         self.warnings = (ReachWarnings(self.event, LAB_REACH_RADIUS_M if policy == LAB_REACH_TASK else .05)
                          if self.is_reach or (mode == "action-task" and policy in HARDWARE_POLICIES) else None)
@@ -276,6 +280,11 @@ class EpisodeDiagnostics:
                 self.after_echo_ns += fields["sent_ns"] - self.last_echo_ns
                 self.after_echo_count += 1
                 self.last_echo_ns = None
+            if self.open and level == "WARNING":
+                self.warning_events += 1
+            # Keep gripper accounting and contact traces independent of console verbosity.
+            if level == "INFO" and event in ("robotiq_sent", "robotiq_ack", "robotiq_opening", "robotiq_final"):
+                return
             if self.events is None:
                 return
             if not self.events.send(dict(severity=level, event=event, session=self.session,
@@ -288,9 +297,13 @@ class EpisodeDiagnostics:
         stamp = sample.get("host_observed_monotonic_ns")
         if self.opening_event and (self.opening_event["feedback_ns"], self.opening_event["width_m"]) == (stamp, width):
             return
+        missing = self.opening_event is not None and self.opening_event["width_m"] is None
         self.opening_event = dict(feedback_ns=stamp, age_ms=(now - stamp) / 1e6 if stamp is not None else None,
                                   registers=sample.get("registers"), width_m=width, problem=sample.get("problem"))
-        self.event("WARNING" if width is None else "INFO", "robotiq_opening", **self.opening_event)
+        if width is None and not missing:
+            self.event("WARNING", "robotiq_opening", **self.opening_event)
+        elif width is not None and missing:
+            self.event("INFO", "robotiq_feedback_recovered", width_m=width)
 
     def lab_warnings(self, sample, commanded, limits, contacts, *, origin=None, start=None, target=None, trends=False):
         """Telemetry only. The caller has already enforced robot and workspace interlocks."""
@@ -448,14 +461,14 @@ class EpisodeDiagnostics:
         self.accepted += 1
         if self.first is None:
             self.first = now
-        if self.is_reach and self.period_ns:
+        if self.warnings and self.period_ns:
             if self.accepted == 1:
                 self.event("INFO", "first_action_accepted", sequence=self.sequence)
             try:
-                if (self.first_inside_step is None and after and after.goal is not None
+                if (self.is_reach and self.first_inside_step is None and after and after.goal is not None
                         and math.dist(after.execution_tcp, after.goal) <= self.warnings.radius):
                     self.first_inside_step = self.accepted
-                self.warnings.action(now, self.last, self.anchor, self.period_ns, self.accepted_reach)
+                self.warnings.action(now, self.last, self.anchor, self.period_ns, after if self.is_reach else None)
             except Exception:
                 self.diagnostic_errors += 1
         self.last = now
@@ -528,7 +541,7 @@ class EpisodeDiagnostics:
         )
 
     def emit(self, logger, *, now, timestamp, sample, raw, commanded, gripper, limits,
-             submitted_target, stage, reason, status, stop_requested, stop_confirmed):
+             submitted_target, stage, reason, status, stop_requested, stop_confirmed, archive=False):
         if not self.open:
             return
         self.open = False
@@ -580,7 +593,7 @@ class EpisodeDiagnostics:
                 robot_mode=getattr(sample, "robot_mode", None), current_errors=getattr(sample, "current_errors", None),
                 last_motion_errors=getattr(sample, "last_motion_errors", None),
                 gripper_status=registers.get("gOBJ"), gripper_fault=registers.get("gFLT"),
-                termination_stage=stage, termination_reason=reason,
+                termination_stage=stage, termination_reason=reason, termination_events=list(self.termination_events),
                 primary_failure_code=code, primary_failure_reason=detail, rejection_reason=self.rejection,
                 secondary_failure_reason=self.secondary[0]["code"] if self.secondary else None,
                 secondary_failures=self.secondary, sdk_exception=self.sdk_exception,
@@ -621,7 +634,8 @@ class EpisodeDiagnostics:
                         self.diagnostic_errors += 1
                 row["diagnostic_errors"] = self.diagnostic_errors
             if self.warnings:
-                row.update(warning_summary=self.warnings.stats, trends=self.warnings.trends,
+                row.update(warning_summary=self.warnings.stats, warning_events=self.warning_events,
+                           trends=self.warnings.trends,
                            dropped_events=self.dropped_events, diagnostic_errors=self.diagnostic_errors)
             if self.is_reach:
                 row["reach_lifecycle"] = self.lifecycle(reason, now)
@@ -640,8 +654,9 @@ class EpisodeDiagnostics:
             level = logging.WARNING if code else logging.INFO
             if row.get("episode_severity") in ("ERROR", "FAULT"):
                 level = logging.ERROR
-            logger.log(level, "Panda episode %s",
-                       json.dumps(row, allow_nan=False, default=str))
+            payload = json.dumps(row, allow_nan=False, default=str)
+            logger.log(logging.DEBUG if archive else level, "Panda episode %s", payload)
+            return payload
         except Exception:
             # Even a failing log handler must not affect controller state or error propagation.
             return

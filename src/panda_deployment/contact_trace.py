@@ -150,14 +150,14 @@ class ContactTrace:
             self.tail[1].set()
             self.tail = None
 
-    def finish(self, controller, end, stage, reason, requested, confirmed):
+    def finish(self, controller, end, stage, reason, requested, confirmed, *, episode_json=None):
         diag = controller.diagnostics
         self.target = None
         warning, self.warning = self.warning, None
         self.screen = DescentScreen()
         feedback = list(getattr(diag, "gripper_feedback", ()))
         result, self.failed_result = self.failed_result, None
-        if not self.history and not feedback and controller.status != "fault":
+        if not self.history and not feedback and controller.status != "fault" and not episode_json:
             return
         meta = dict(session=diag.session, policy=diag.policy, start_ns=diag.start, end_ns=end,
                     stage=stage, status=controller.status, reason=reason,
@@ -179,10 +179,12 @@ class ContactTrace:
             if diag.policy == HAMMER_POLICY:
                 meta["hammer_shadow"] = warning
             meta["gripper_events"] = list(getattr(diag, "gripper_events", ()))
-            self.queue.put_nowait((meta, list(self.history), self.tail, feedback))
+            self.queue.put_nowait((meta, list(self.history), self.tail, feedback, episode_json))
         except Full:
             self.tail = None
             LOG.warning("Contact trace queue full, dropping episode")
+            if episode_json:
+                LOG.info("Panda episode %s", episode_json)
         self.history.clear()
 
     def close(self):
@@ -196,8 +198,10 @@ class ContactTrace:
             job = self.queue.get()
             if job is None:
                 return
-            meta, samples, tail, feedback = job
+            meta, samples, tail, feedback, episode_json = job
             try:
+                if episode_json:
+                    meta["episode"] = json.loads(episode_json)
                 if tail is not None:
                     extra, ready = tail
                     ready.wait(timeout=0.25)
@@ -225,6 +229,8 @@ class ContactTrace:
                     location = str(path)
                 except (OSError, ValueError, TypeError):
                     LOG.exception("Contact trace processing failed")
+                    if episode_json:
+                        LOG.info("Panda episode %s", episode_json)
                     location = "not saved"
                 if "threshold_report" in meta:
                     text = meta["threshold_report"] + f"\nOpti contact log  {location}"
@@ -239,6 +245,8 @@ class ContactTrace:
                             LOG.exception("Cannot relay threshold report")
             except Exception:
                 LOG.exception("Contact trace processing failed")
+                if episode_json:
+                    LOG.info("Panda episode %s", episode_json)
 
 
 def threshold_report(meta, rows):

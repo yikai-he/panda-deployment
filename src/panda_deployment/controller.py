@@ -398,7 +398,7 @@ class Controller:
 
     def log_termination(self, phase, *, sample=None, level=logging.INFO, **details):
         sample = sample if sample is not None else self.sample
-        log_motion_event(self.log, phase, sample, self.raw, level, details)
+        log_motion_event(self.log, phase, sample, self.raw, level, details, self.diagnostics.termination_events)
 
     def poll_motion(self):
         try:
@@ -452,7 +452,7 @@ class Controller:
         if self.pause_position is not None and self.pause_grip_ready and self.pause_sequence is None:
             self.pause_sequence = self.sequence + 1
             self.submitted_target_ee_base_m = None
-            self.log.warning("Perception pause confirmed, awaiting fresh observations")
+            self.log.info("Perception pause confirmed, awaiting fresh observations")
 
     def _check_lab_sample(self, sample, *, active, armed=False, trends=False):
         contacts = check_robot_interlocks(sample, self.raw, self.limits, active=active, lab_stream=True)
@@ -523,17 +523,24 @@ class Controller:
         if snapshot is None:
             snapshot = (time.monotonic_ns(), time.time_ns(), self.raw, self.gripper_sample)
         now, stamp, raw, gripper = snapshot
-        if self.contact_trace is not None:
+        trace = self.contact_trace
+        payload = self.diagnostics.emit(
+            self.log, now=now, timestamp=stamp, sample=self.sample, raw=raw,
+            commanded=self.commanded_position, gripper=gripper, limits=self.limits,
+            submitted_target=self.submitted_target_ee_base_m, stage=stage, reason=reason,
+            status=self.status, stop_requested=requested, stop_confirmed=confirmed, archive=trace is not None)
+        if trace is not None:
             try:
-                self.contact_trace.finish(self, now, stage, reason, requested, confirmed)
+                trace.finish(self, now, stage, reason, requested, confirmed, episode_json=payload)
             except Exception:
                 self.contact_trace = None
                 self.log.exception("Contact trace disabled")
-        self.diagnostics.emit(self.log, now=now, timestamp=stamp, sample=self.sample, raw=raw,
-                              commanded=self.commanded_position, gripper=gripper, limits=self.limits,
-                              submitted_target=self.submitted_target_ee_base_m,
-                              stage=stage, reason=reason, status=self.status,
-                              stop_requested=requested, stop_confirmed=confirmed)
+                if payload:
+                    self.log.info("Panda episode %s", payload)
+            self.log.log(logging.ERROR if self.fault_reason else logging.INFO,
+                         "Lab %s ended, steps=%s, diagnostic_warnings=%s, reason=%s, stop_confirmed=%s",
+                         self.diagnostics.policy, self.diagnostics.accepted, self.diagnostics.warning_events,
+                         reason, confirmed)
 
     def _brake_sample(self, previous, *, waiting_for_gripper=False):
         sample = self.reader.read_state()

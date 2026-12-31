@@ -417,6 +417,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         return
     if hammer:
         report = json.loads(next(tmp_path.glob("contact_*.json")).read_text())
+        assert report["episode"] == rows[0]
         if report["status"] == "fault" and results:
             assert len(reports) == 1
             for key in ("session_id", "timestamp_ns", "command_sequence"):

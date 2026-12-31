@@ -57,7 +57,7 @@ def test_lab_overruns_warn_without_stopping(task, case, code, value):
     assert ctrl.status == ("armed" if case == "drift" else "moving")
     warning, = [c.args[0] for c in ctrl.diagnostics.events.send.call_args_list
                 if c.args[0].get("warning_code") == code]
-    assert warning["severity"] == "WARNING"
+    assert warning["severity"] == ("INFO" if case == "target" else "WARNING")
     assert warning["value"] == pytest.approx(value)
     assert warning["value"] > warning["threshold"]
     if case == "tracking":

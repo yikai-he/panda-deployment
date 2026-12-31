@@ -8,7 +8,10 @@ from threading import Thread
 NEAR_FRACTION = 0.8
 RESOLUTION_M = 0.0005
 GOAL_RADIUS_M = 0.05
-REMINDER_NS = 5_000_000_000
+GAP_CODES = {"acceptance_gap_s", "observation_gap_s"}
+INFO_CODES = GAP_CODES | {"target_over_limit_m", "target_stalled_m"}
+SUMMARY_ONLY = {"measured_ee_speed_m_s", "tracking_near_limit_m", "target_near_limit_m",
+                "tracking_growing_m", "moving_near_goal_m", "goal_reversals"}
 
 
 class EventLog:
@@ -24,7 +27,14 @@ class EventLog:
                 try:
                     level = {"INFO": logging.INFO, "WARNING": logging.WARNING, "ERROR": logging.ERROR,
                              "FAULT": logging.ERROR}[event["severity"]]
-                    logger.log(level, "Panda %s", event)
+                    if "event" in event and "session" in event:
+                        details = " ".join(f"{key}={value}" for key, value in event.items()
+                                           if key not in ("event", "session", "episode_start_ns", "severity",
+                                                          "warning_code", "now_ns"))
+                        logger.log(level, "Panda %s %s %s", event.get("warning_code", ""),
+                                   event["event"], details)
+                    else:
+                        logger.log(level, "Panda %s", event)
                 except Exception:
                     pass
 
@@ -50,7 +60,8 @@ class EventLog:
 
 
 class ReachWarnings:
-    def __init__(self, emit, radius=GOAL_RADIUS_M):
+    def __init__(self, emit, radius=GOAL_RADIUS_M, *, home=False):
+        self.home = home
         self.radius = radius
         self.emit = emit
         self.stats = {}
@@ -66,7 +77,8 @@ class ReachWarnings:
         if not active:
             if s and not s["recovered"]:
                 s.update(recovered=True, recovered_ns=now)
-                self.emit("INFO", "recovered", warning_code=code, now_ns=now)
+                if self.home or code not in SUMMARY_ONLY:
+                    self.emit("INFO", "recovered", warning_code=code, now_ns=now)
             return
         if s is None:
             s = self.stats[code] = dict(first_seen_ns=now, last_seen_ns=now, occurrence_count=0,
@@ -77,9 +89,21 @@ class ReachWarnings:
             s["duration_s"] += (now - s["last_seen_ns"]) / 1e9
         s.update(last_seen_ns=now, maximum_value=max(value, s["maximum_value"]),
                  occurrence_count=s["occurrence_count"] + 1, recovered=False, recovered_ns=None)
-        if new or now - s["last_log_ns"] >= REMINDER_NS:
-            s["last_log_ns"] = now
-            self.emit("WARNING", "onset" if new else "persistent", warning_code=code, now_ns=now, value=value, **context)
+        if not self.home and code in SUMMARY_ONLY:
+            return
+        if code in GAP_CODES:
+            s["consecutive"] = 1 if new else s["consecutive"] + 1
+        if new:
+            level = "INFO" if code in INFO_CODES else "WARNING"
+            event = "onset"
+        elif code in GAP_CODES and s["consecutive"] == 3:
+            level, event = "WARNING", "persistent"
+        elif self.home and now - s["last_log_ns"] >= 5_000_000_000:
+            level, event = "WARNING", "persistent"
+        else:
+            return
+        s["last_log_ns"] = now
+        self.emit(level, event, warning_code=code, now_ns=now, value=value, **context)
 
     def speed(self, sample, threshold):
         velocity = sample.estimated_cartesian_velocity_base

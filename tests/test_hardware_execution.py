@@ -404,6 +404,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     hc.run_controller(ros, str, rig.sdk, robot, limits, robotiq_message_type=NS,
                       preview_adapter=adapter, robotiq_output_type=NS,
                       trace_dir=tmp_path if hammer else None, auto_ready=case != "preview_only")
+    assert ros.nodelay == {hc.ROBOTIQ_INPUT, hc.ROBOTIQ_OUTPUT, hc.ACTION_PREVIEW_TOPIC}
     assert decoded_requests == sent_requests
     if case == "preview_only":
         assert not grants and not commands and not results and not receipts

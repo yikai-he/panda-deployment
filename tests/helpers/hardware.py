@@ -132,11 +132,14 @@ class FakeRos:
         self.warnings = []
         self.subscriptions = []
         self.publishers = []
+        self.nodelay = set()
 
     def resolve_name(self, name):
         return name
 
-    def Publisher(self, name, typ, queue_size):
+    def Publisher(self, name, typ, queue_size, tcp_nodelay=False):
+        if tcp_nodelay:
+            self.nodelay.add(name)
         self.publishers.append(name)
         def publish(data):
             if name in self.subscribers:
@@ -146,7 +149,9 @@ class FakeRos:
             publish=publish, get_num_connections=lambda: int(name in self.subscribers), unregister=lambda: None,
         )
 
-    def Subscriber(self, name, typ, callback, queue_size):
+    def Subscriber(self, name, typ, callback, queue_size, tcp_nodelay=False):
+        if tcp_nodelay:
+            self.nodelay.add(name)
         self.subscriptions.append(name)
         self.subscribers[name] = callback
         return SimpleNamespace(get_num_connections=lambda: int(name in self.publishers),

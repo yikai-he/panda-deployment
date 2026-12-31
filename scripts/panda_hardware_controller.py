@@ -189,7 +189,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
     grip = None
 
     def publisher(topic, msg_type, queue_size=1):
-        pub = ros.Publisher(topic, msg_type, queue_size=queue_size)
+        pub = ros.Publisher(topic, msg_type, queue_size=queue_size, tcp_nodelay=(topic == ROBOTIQ_OUTPUT))
         resources.append(pub.unregister)
         return pub
 
@@ -443,7 +443,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
         ros.on_shutdown(shutdown.set)
         if robotiq_message_type is not None:
             gripper_sub = ros.Subscriber(
-                ROBOTIQ_INPUT, robotiq_message_type, controller.receive_gripper, queue_size=1,
+                ROBOTIQ_INPUT, robotiq_message_type, controller.receive_gripper, queue_size=1, tcp_nodelay=True,
             )
             resources.append(gripper_sub.unregister)
         if execute_task:
@@ -455,7 +455,7 @@ def run_controller(ros, string_type, sdk, robot, limits, *, robotiq_message_type
             preview_pub = publisher(ACTION_PREVIEW_RESULT_TOPIC, string_type)
 
             preview_sub = ros.Subscriber(
-                ACTION_PREVIEW_TOPIC, string_type, receive_preview, queue_size=1,
+                ACTION_PREVIEW_TOPIC, string_type, receive_preview, queue_size=1, tcp_nodelay=True,
             )
             resources.append(preview_sub.unregister)
         while not shutdown.is_set() and not ros.is_shutdown():

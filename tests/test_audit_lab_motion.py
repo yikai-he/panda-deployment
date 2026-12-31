@@ -70,3 +70,38 @@ def test_missing_and_mixed_sessions(tmp_path):
     log(tmp_path, [("receipt", receipt), ("result", dict(session_id="b"))])
     with pytest.raises(ValueError, match="mixed"):
         audit(tmp_path, {})
+
+
+def test_reference_bands_are_disjoint_and_only_count_accepted_receipts(tmp_path):
+    events = [("receipt", dict(accepted=True, actual_ee_speed_m_s=speed,
+                               measured_to_commanded_ee_m=error))
+              for speed, error in [(0.04, 0.036), (0.08, 0.045), (0.081, 0.046), (None, None)]]
+    events.append(("receipt", dict(accepted=False, actual_ee_speed_m_s=1)))
+    log(tmp_path, events)
+    bands = audit(tmp_path, {})["receipt_bands"]
+    keys = ("normal", "warning_only", "over_limit", "missing")
+    assert [bands["actual_ee_speed_m_s"][k] for k in keys] == [1, 1, 1, 1]
+    assert [bands["measured_to_commanded_ee_m"][k] for k in keys] == [0, 2, 1, 1]
+    assert bands["measured_to_target_ee_m"]["missing"] == 4
+
+
+@pytest.mark.parametrize("value", [-1, True, float("nan"), float("inf")])
+def test_invalid_distance_is_not_normal(tmp_path, value):
+    log(tmp_path, [("receipt", dict(accepted=True, measured_to_target_ee_m=value))])
+    with pytest.raises(ValueError, match="invalid measured_to_target"):
+        audit(tmp_path, {})
+
+
+def test_reference_matches_lab_limits():
+    from panda_deployment.franky_motion import Limits
+    from panda_deployment.lab_tasks import HOME_TASKS
+    from panda_deployment.motion_warnings import NEAR_FRACTION
+    from tools.audit_lab_motion import REFERENCE
+
+    for task in HOME_TASKS:
+        limits = Limits.lab_task(task)
+        assert REFERENCE["actual_ee_speed_m_s"] == (limits.measured_ee_speed_warning_m_s, limits.max_speed)
+        assert REFERENCE["measured_to_commanded_ee_m"] == pytest.approx(
+            (NEAR_FRACTION * limits.tracking_error_limit_m, limits.tracking_error_limit_m))
+        assert REFERENCE["measured_to_target_ee_m"] == pytest.approx(
+            (NEAR_FRACTION * limits.target_error_limit_m, limits.target_error_limit_m))

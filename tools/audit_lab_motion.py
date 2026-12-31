@@ -3,9 +3,17 @@ import argparse
 from collections import Counter
 from contextlib import contextmanager
 import json
+import math
 from pathlib import Path
 import re
 from zipfile import ZipFile
+
+# Fixed Lab reference for comparisons across historical logs, in SI units.
+REFERENCE = {
+    "actual_ee_speed_m_s": (0.040, 0.080),
+    "measured_to_commanded_ee_m": (0.036, 0.045),
+    "measured_to_target_ee_m": (0.036, 0.045),
+}
 
 CLIPS = {"training_target_bounds", "dynamic_tcp_workspace", "target_increment_budget"}
 REFLEX = re.compile(r"\b(?:cartesian|joint)_reflex\b")
@@ -81,6 +89,9 @@ def summarize(path, events, score, contacts):
     result = {}
     counts, reasons = Counter(), Counter()
     peaks = {}
+    bands = {key: dict(warning_threshold=warn, limit=limit, missing=0, normal=0,
+                       warning_only=0, over_limit=0)
+             for key, (warn, limit) in REFERENCE.items()}
     edits = []
     for row in events:
         event, data = row["event"], row["data"]
@@ -99,9 +110,17 @@ def summarize(path, events, score, contacts):
             continue
         counts["accepted"] += 1
         counts["arm_submitted"] += int(data.get("arm_submitted") is True)
-        for key in ("actual_ee_speed_m_s", "measured_to_commanded_ee_m", "measured_to_target_ee_m"):
-            if data.get(key) is not None:
-                peaks[key] = max(peaks.get(key, 0), data[key])
+        for key, (warning, limit) in REFERENCE.items():
+            value = data.get(key)
+            if value is None:
+                bands[key]["missing"] += 1
+                continue
+            if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{path}: invalid {key} at accepted step {counts['accepted']}")
+            peaks[key] = max(peaks.get(key, 0), value)
+            warn = value > warning if key == "actual_ee_speed_m_s" else value >= warning
+            band = "over_limit" if value > limit else "warning_only" if warn else "normal"
+            bands[key][band] += 1
         if data.get("target_limit_reasons") is None:
             counts["unknown_limits"] += 1
             continue
@@ -131,7 +150,7 @@ def summarize(path, events, score, contacts):
                 reason=motion.get("reason") or result.get("rejection_reason"), detail=motion.get("detail"),
                 contact=contact, accepted=counts["accepted"], rejected=counts["rejected"],
                 submitted=counts["arm_submitted"], missing_limit_info=counts["unknown_limits"],
-                receipt_peaks=peaks, clipped=len(edits), reason_counts=reasons, edits=edits)
+                receipt_peaks=peaks, receipt_bands=bands, clipped=len(edits), reason_counts=reasons, edits=edits)
 
 
 def main():

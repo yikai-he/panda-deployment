@@ -72,3 +72,18 @@ def test_compatibility_entry_points(name, tmp_path):
         return subprocess.check_output([*command, str(path), "--help"], cwd=tmp_path, text=True)
 
     assert help_text(alias) == help_text(canonical)
+
+
+@pytest.mark.skipif(not (ROOT / ".git").exists(), reason="requires a Git checkout")
+def test_lab_export(tmp_path):
+    archive = subprocess.check_output(["tools/package_lab.sh", tmp_path], cwd=ROOT, text=True).strip()
+    subprocess.run(["tar", "-xzf", ROOT / archive, "-C", tmp_path], check=True)
+    package, = (path for path in tmp_path.iterdir() if path.is_dir())
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    assert (package / "LAB_COMMIT").read_text().strip() == commit
+    for excluded in ("tests", "tools", "legacy", "offline_experiments", "configs/local", "configs/legacy"):
+        assert not (package / excluded).exists()
+    assert all(path.exists() for path in package.rglob("*") if path.is_symlink())
+    assert len(list(package.glob("experts/*/best.pt"))) == 6
+    for command in (["lab"], ["panda_controller"], ["panda_reset", "--dry-run"]):
+        subprocess.run(["./scripts/" + command[0], *command[1:], "--help"], cwd=package, check=True)

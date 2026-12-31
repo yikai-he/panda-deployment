@@ -2,6 +2,8 @@
 
 **[日常启动与停止](docs/DAILY_STARTUP.md)** · [配置索引](configs/README.md) · [首次配置](docs/LAB_SETUP_CN.md) · [实机操作与停机](docs/REAL_DEPLOYMENT_CN.md) · [任务手册](docs/LAB_TASKS_CN.md)
 
+仅需实机文件时，可用 [P21 轻量部署包](docs/GITHUB_SYNC.md#轻量部署包) 在独立目录部署。
+
 4090 负责 L515 感知和 8 Hz 策略推理，Opti 负责本地授权和实机监督。七个任务支持离线检查，其中六个提供实机入口。SAC Expert 与确定性 BC 共用 39 维观测和同一套部署工具。
 
 **双机同步更新**　任务系列统一称为 Lab。ROS 策略标识和内置配置路径已去掉 Lab 版本号，例如 `panda-reach-lab` 和 `builtin://lab/reach`。Opti 和 4090 必须切换到同一提交并重启相关进程。旧标识不能直接驱动新版控制器。训练契约和具体模型版本保持原值，见[同步说明](docs/GITHUB_SYNC.md)。

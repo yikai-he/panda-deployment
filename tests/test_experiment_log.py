@@ -224,3 +224,11 @@ def test_new_reach_summary_never_reopens_frames(tmp_path, monkeypatch, value):
     monkeypatch.setattr(type(path), "open", checked_open)
     log.print_summary(tmp_path)
     assert ("15.00 mm" in (tmp_path / "summary.txt").read_text()) == (value is not None)
+
+
+def test_package_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(log, "ROOT", tmp_path)
+    (tmp_path / "LAB_COMMIT").write_text("a" * 40 + "\n")
+    info = log.metadata("reach", "native_sac", None, {})
+    assert info["git_commit"] == "a" * 40
+    assert "git_dirty" not in info

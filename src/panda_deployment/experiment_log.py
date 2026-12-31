@@ -54,6 +54,11 @@ def metadata(task, source, checkpoint, files, *, experiment=None, stage=None, se
             info.update(git_commit=git("rev-parse", "HEAD"), git_dirty=bool(git("status", "--porcelain")))
         except (OSError, subprocess.SubprocessError):
             pass
+    elif (ROOT / "LAB_COMMIT").is_file():
+        # An exported snapshot identifies its source, not local modifications.
+        revision = (ROOT / "LAB_COMMIT").read_text().strip()
+        if len(revision) in (40, 64) and all(c in "0123456789abcdef" for c in revision):
+            info["git_commit"] = revision
     return info
 
 

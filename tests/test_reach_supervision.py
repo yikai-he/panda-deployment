@@ -18,7 +18,7 @@ from helpers.replay import summaries
 from scripts import panda_hardware_controller as hc
 
 
-def test_reach_active_target_excess_keeps_original_stop(tmp_path, monkeypatch):
+def test_reach_active_target_excess_warns(tmp_path, monkeypatch):
     rows = summaries(monkeypatch)
     robot = FakeRobot()
     limits = load(tmp_path, dict(BASE, approved_dynamics=APPROVED))
@@ -34,11 +34,12 @@ def test_reach_active_target_excess_keeps_original_stop(tmp_path, monkeypatch):
                                 (.28, .125, .5), (0., 0., 0., 1.))
     c.diagnostics.request(1, c.command.target_ee_position_base_m)
     c.diagnostics.accept(hc.time.monotonic_ns(), False)
+    c.joined = True
     c.supervise(policy_task=hc.LAB_REACH_TASK)
+    assert c.status == "moving" and c.fault_reason is None
+    c._summary("moving", "stop_requested")
     row, = rows
-    assert c.status == "fault" and c.fault_reason == "motion_supervision_failed"
-    assert row["termination_category"] == "active_target_error"
-    assert row["primary_failure_reason"] == "measured EE exceeded the motion bounds"
+    assert row["warning_summary"]["target_over_limit_m"]["maximum_value"] == pytest.approx(.03)
     assert row["active_geometry"]["measured_to_target_ee_m"] == pytest.approx(.03)
     assert row["measured_to_commanded_ee_m"] == 0
 
@@ -112,8 +113,7 @@ def test_reach_only_config_needs_no_single_move_budget(tmp_path):
     assert limits.translation_budget_m is None
     m = (.25, .125, .5)
     check_reach_target(m, m, (.35, .125, .5), limits)
-    with pytest.raises(ValueError, match="tracking_error_limit"):
-        check_reach_target(m, (.275, .125, .5), (.35, .125, .5), limits)
+    check_reach_target(m, (.275, .125, .5), (.35, .125, .5), limits)
     with pytest.raises(ValueError, match="position_limits"):
         load(tmp_path, config)
     with pytest.raises(ValueError, match="required for bounded motion"):
@@ -185,7 +185,7 @@ def test_scene_51_reversal_alert_is_persistent_not_chattering():
     assert 1 <= events.count("goal_reversals") <= 5
 
 
-def test_lab_reach_speed_warning_recovery_and_stop():
+def test_lab_reach_speed_warning_recovery_and_overrun():
     from types import SimpleNamespace
     from panda_deployment.diagnostics import configuration_summary
 
@@ -214,6 +214,9 @@ def test_lab_reach_speed_warning_recovery_and_stop():
               if call.args[0].get("warning_code") == "measured_ee_speed_m_s"]
     assert [(e["severity"], e["event"]) for e in events] == [("WARNING","onset"), ("INFO","recovered")]
     assert events[0]["value"] == pytest.approx(math.hypot(.029, .029))
+    c.joined = False
+    c.robot.poll_motion = Mock(return_value=False)
     observe(.057,.057)
     c.supervise(policy_task=hc.LAB_REACH_TASK)
-    c.stop.assert_called_once_with("motion_supervision_failed")
+    c.stop.assert_not_called()
+    assert "speed_over_limit_m_s" in c.diagnostics.warnings.stats

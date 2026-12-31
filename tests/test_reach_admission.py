@@ -137,7 +137,7 @@ def test_start_requires_reviewed_task_workspace_and_rest(rig):
     assert ctrl.arm(policy=LAB_REACH_TASK) is None
 
 
-def test_reversal_still_stops_at_target_limit(tmp_path):
+def test_offline_envelope_reports_reversal_at_target_limit(tmp_path):
     limits = load(tmp_path, dict(BASE, approved_dynamics=APPROVED,
                                 position_limits=dict(BASE["position_limits"], target_error_limit_m=.045)))
     d = EpisodeDiagnostics()
@@ -286,7 +286,7 @@ def test_dynamic_tasks_require_open_feedback_and_correct_wrist(rig):
 @pytest.mark.parametrize("stream,degrees,allowed", [
     (True, 1.5, True), (True, 3., True), (True, 3.001, False), (False, 1.5, False),
 ])
-def test_lab_stream_orientation(task, stream, degrees, allowed):
+def test_offline_envelope_stream_orientation(task, stream, degrees, allowed):
     limits = fm.Limits.lab_task(task)
     def pose(deg):
         half = math.radians(deg) / 2
@@ -312,3 +312,32 @@ def test_retired_policies_and_read_only_modes_cannot_arm(mode, policy):
     assert ctrl.arm(policy=policy) == "lab_task_required"
     assert ctrl.status == "disarmed"
     assert not robot.mock_calls
+
+
+def test_lab_first_submission_with_contact_speed_and_tracking_warnings(rig):
+    from panda_deployment.control_protocol import COMMAND_TTL_NS, RobotCommand
+
+    robot = rig.robot
+    robot.poll_motion.return_value = True
+    ctrl = hc.Controller(rig.sdk, robot, fm.Limits.lab_reach(), Mock(), mode=hc.ExecutionMode.TASK)
+    ctrl.gripper_sample = dict(host_observed_monotonic_ns=time.monotonic_ns(),
+                               registers=dict(gACT=1, gSTA=3, gFLT=0, gGTO=1, gOBJ=3, gPR=255, gPO=255))
+    for i in range(4):
+        # 2 mm / 20 ms, 46 mm commanded offset. Stationarity feedback stays independent.
+        robot.state = frame(i, angle=0, dx=.002*i, O_T_EE_c=frame(i, 0, .002*i+.046).O_T_EE)
+        robot.state.cartesian_contact[2] = 1
+        ctrl.read()
+        if i == 1:
+            ctrl.raw.cartesian_collision[2] = 1
+            assert "cartesian_collision" in ctrl.arm(policy=LAB_REACH_TASK)
+            robot.move.assert_not_called()
+            ctrl.raw.cartesian_collision[2] = 0
+            assert ctrl.arm(policy=LAB_REACH_TASK) is None
+        elif i > 1:
+            ctrl.supervise(policy_task=LAB_REACH_TASK)
+    assert {"speed_over_limit_m_s", "tracking_over_limit_m", "cartesian_contact"} <= set(ctrl.diagnostics.warnings.stats)
+    target = (.45, *fm.LAB_HOME_EE[1:])
+    cmd = RobotCommand(ctrl.session_id, 1, time.time_ns(), COMMAND_TTL_NS, target, (0., 0., 0., 1.))
+    receipt = ctrl.submit(cmd, lambda: False, policy_task=LAB_REACH_TASK)
+    assert receipt.accepted, receipt.reason
+    robot.move.assert_called_once()

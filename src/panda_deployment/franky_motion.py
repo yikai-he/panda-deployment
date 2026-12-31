@@ -445,8 +445,6 @@ def check_segment_workspace(actual, commanded, target, limits, delta):
 
 def check_reach_target(actual, commanded, target, limits):
     """Streaming Reach requests are absolute waypoints, not bounded single moves."""
-    if math.dist(actual, commanded) > limits.tracking_error_limit_m:
-        raise ValueError("tracking_error_limit")
     check_segment_workspace(actual, commanded, target, limits, translation_delta(target, commanded))
 
 
@@ -468,14 +466,18 @@ def check_sample_timing(sample, previous, limits):
         raise RuntimeError(f"Cartesian velocity estimate unavailable: {sample.velocity_unavailable_reason}")
 
 
-def check_robot_interlocks(sample, raw, limits, *, active=False, joint=False):
+def check_robot_interlocks(sample, raw, limits, *, active=False, joint=False, lab_stream=False):
     if sample.current_errors != () or sample.robot_mode not in (("Idle", "Move") if active else ("Idle",)):
         raise RuntimeError("robot mode or errors prevent this motion "
                            f"(mode={sample.robot_mode}, errors={sample.current_errors})")
-    for field, count in (("joint_contact", 7), ("cartesian_contact", 6),
-                         ("joint_collision", 7), ("cartesian_collision", 6)):
-        if any(finite_vector(getattr(raw, field, None), count, field)):
-            raise RuntimeError(f"robot reported {field}")
+    contacts = {}
+    for field, count in (("joint_collision", 7), ("cartesian_collision", 6),
+                         ("joint_contact", 7), ("cartesian_contact", 6)):
+        flags = finite_vector(getattr(raw, field, None), count, field)
+        if any(flags):
+            if not lab_stream or not field.endswith("_contact"):
+                raise RuntimeError(f"robot reported {field}")
+            contacts[field] = [i for i, flag in enumerate(flags, 1) if flag]
     if not limits.contains(sample.ee_position_base_m):
         raise RuntimeError("actual EE is outside the approved workspace")
     if limits.tcp_workspace is not None:
@@ -484,6 +486,7 @@ def check_robot_interlocks(sample, raw, limits, *, active=False, joint=False):
         if not limits.contains(command):
             raise RuntimeError("commanded EE is outside the approved workspace")
         limits.check_tcp(command, orientation, "commanded")
+    return contacts
 
 
 def check_motion_safety(sample, raw, limits, *, active=False, joint=False):

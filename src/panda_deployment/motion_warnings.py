@@ -61,7 +61,7 @@ class ReachWarnings:
         self.target = self.last_anchor = self.last_goal_distance = None
         self.next_sample = 0
 
-    def check(self, code, now, active, value):
+    def check(self, code, now, active, value, **context):
         s = self.stats.get(code)
         if not active:
             if s and not s["recovered"]:
@@ -71,6 +71,7 @@ class ReachWarnings:
         if s is None:
             s = self.stats[code] = dict(first_seen_ns=now, last_seen_ns=now, occurrence_count=0,
                                         maximum_value=value, duration_s=0., recovered=True)
+        s.update(context)
         new = s["recovered"]
         if not new:
             s["duration_s"] += (now - s["last_seen_ns"]) / 1e9
@@ -78,7 +79,7 @@ class ReachWarnings:
                  occurrence_count=s["occurrence_count"] + 1, recovered=False, recovered_ns=None)
         if new or now - s["last_log_ns"] >= REMINDER_NS:
             s["last_log_ns"] = now
-            self.emit("WARNING", "onset" if new else "persistent", warning_code=code, now_ns=now, value=value)
+            self.emit("WARNING", "onset" if new else "persistent", warning_code=code, now_ns=now, value=value, **context)
 
     def speed(self, sample, threshold):
         velocity = sample.estimated_cartesian_velocity_base

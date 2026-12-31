@@ -210,6 +210,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
         if (case == "contact" and len(receipts) == 2) or (
                 case == "hammer_echo_contact" and receipts and clock.ns - receipts[0][1] >= 160_000_000):
             raw.cartesian_contact[0] = 1
+            raw.cartesian_collision[0] = 1
             raw.O_F_ext_hat_K = [-21, 0, 0, 0, 0, 0]
         return raw
     type(robot).state = property(state)
@@ -475,7 +476,7 @@ def test_production_loop(case, reason, rig, monkeypatch, tmp_path, direct):
     if case in ("manual", "contact", "pause_cancel_braking", "pause_cancel_timeout"):
         rig.sdk.FinalBrake.assert_not_called()
     if case == "contact":
-        assert "contact" in results[-1].detail
+        assert "collision" in results[-1].detail
     if case == "pause_cancel_braking":
         assert len(switches) == 1 and robot.join_motion.call_count == 1
     if case == "pause_cancel_timeout":

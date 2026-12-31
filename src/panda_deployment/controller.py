@@ -17,7 +17,7 @@ from .control_protocol import (
 )
 from .diagnostics import EpisodeDiagnostics, log_motion_event
 from .franky_motion import (
-    Limits, POLL_S, STOP_WAIT_S, cartesian_motion, check_motion_envelope, check_motion_safety,
+    Limits, POLL_S, STOP_WAIT_S, cartesian_motion,
     check_reach_target, check_robot_interlocks, check_sample_timing, check_translation,
     commanded_pose, ee_distances, planner_at_rest, stationary_issue,
     stop_motion, validate_cartesian_target,
@@ -224,10 +224,10 @@ class Controller:
             return "fresh_state_and_velocity_required"
         try:
             check_sample_timing(self.sample, None, self.limits)
-            check_motion_safety(self.sample, self.raw, self.limits)
+            check_robot_interlocks(self.sample, self.raw, self.limits, lab_stream=self.streaming)
             if policy in LAB_POLICY_IDS.values():
                 validate_lab_start(self.limits)
-                _, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START)
+                _, quat = check_pose(self.sample, self.raw, self.limits, LAB_TASK_START, lab_stream=self.streaming)
                 expected = start_xyzw(TASK_BY_POLICY[policy])
                 if needs_wrist(self.sample, quat, expected):
                     return "lab_reach_not_at_home"
@@ -454,22 +454,17 @@ class Controller:
             self.submitted_target_ee_base_m = None
             self.log.warning("Perception pause confirmed, awaiting fresh observations")
 
-    def _supervise_active(self):
-        actual = self.sample.ee_position_base_m
-        check_motion_safety(self.sample, self.raw, self.limits, active=not self.joined)
+    def _check_lab_sample(self, sample, *, active, armed=False, trends=False):
+        contacts = check_robot_interlocks(sample, self.raw, self.limits, active=active, lab_stream=True)
         commanded, _ = commanded_pose(self.raw)
-        tracking_error = math.dist(actual, commanded)
-        if tracking_error > self.limits.tracking_error_limit_m:
-            self.log.warning("Lab measured-to-commanded EE tracking error %.6g exceeds %.6g m",
-                             tracking_error, self.limits.tracking_error_limit_m)
-            self.diagnostics.fail("tracking_error_limit", "measured_to_commanded_ee_m > tracking_error_limit_m")
-            self.stop("tracking_error_limit")
-            return
-        target = self.command.target_ee_position_base_m
-        # Capture the offending sample even if the existing envelope check stops the stream.
-        self.diagnostics.reversal_sample(math.dist(actual, target))
-        active_distance = check_motion_envelope(self.sample, self.start, target, self.limits, stream=True)
+        self.diagnostics.lab_warnings(
+            sample, commanded, self.limits, contacts, origin=self.arm_position if armed else None,
+            start=None if armed else self.start,
+            target=None if armed or self.command is None else self.command.target_ee_position_base_m,
+            trends=trends)
 
+    def _supervise_active(self):
+        self._check_lab_sample(self.sample, active=not self.joined, trends=self.pause_started is None)
         if self.pause_started is not None:
             self._supervise_pause()
             return
@@ -477,8 +472,6 @@ class Controller:
             self.poll_motion()
             if self.joined:
                 raise RuntimeError("Franky ended the streaming motion unexpectedly")
-        self.diagnostics.observe_motion(self.sample.host_observed_monotonic_ns, tracking_error,
-                                        active_distance, target, self.limits)
 
     def supervise(self, *, policy_task=None):
         if self.status not in ("armed", "moving"):
@@ -496,19 +489,10 @@ class Controller:
             self.stop(fault)
             return
         try:
-            actual = self.sample.ee_position_base_m
-            stream = self.streaming
             if self.status == "armed":
-                if self.limits.measured_ee_speed_warning_m_s is not None:
-                    check_motion_safety(self.sample, self.raw, self.limits, active=not stream)
-                else:
-                    check_robot_interlocks(self.sample, self.raw, self.limits, active=not stream)
+                self._check_lab_sample(self.sample, active=False, armed=True)
                 if policy_task in LAB_POLICY_IDS.values():
                     self._record_rest()
-                if math.dist(actual, self.arm_position) > self.limits.initial_displacement_limit_m:
-                    self.diagnostics.fail("tracking_error_limit", "authorized origin drift exceeds initial_displacement_limit_m",
-                                          category="authorization_drift")
-                    self.stop("tracking_error_limit")
                 return
 
             self._supervise_active()
@@ -554,15 +538,9 @@ class Controller:
     def _brake_sample(self, previous, *, waiting_for_gripper=False):
         sample = self.reader.read_state()
         check_sample_timing(sample, previous, self.limits)
-        check_motion_safety(sample, self.raw, self.limits, active=True)
+        self._check_lab_sample(sample, active=True)
         if waiting_for_gripper and (sample.robot_mode != "Idle" or stationary_issue(sample.joint_velocities_rad_s)):
             raise RuntimeError("arm lost stationary confirmation during final gripper wait")
-        commanded, _ = commanded_pose(self.raw)
-        if math.dist(sample.ee_position_base_m, commanded) > self.limits.tracking_error_limit_m:
-            phase = "final gripper wait" if waiting_for_gripper else "final stop"
-            raise RuntimeError(f"tracking error during {phase}")
-        check_motion_envelope(sample, self.start, self.command.target_ee_position_base_m,
-                              self.limits, stream=True)
         return sample
 
     def _interrupt_motion(self, fault, *, window_check=None):
@@ -648,7 +626,7 @@ class Controller:
                     else:
                         sample = self.reader.read_state()
                         check_sample_timing(sample, None, self.limits)
-                        check_robot_interlocks(sample, self.raw, self.limits, active=True)
+                        self._check_lab_sample(sample, active=True)
                     if (sample.robot_time_ms > previous_ms and sample.robot_mode == "Idle"
                             and stationary_issue(sample.joint_velocities_rad_s) is None):
                         confirmed = not interrupt_failed

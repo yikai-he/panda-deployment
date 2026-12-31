@@ -37,63 +37,76 @@ def synthetic_poll(task, case):
     return ctrl
 
 
-@pytest.mark.parametrize("task", HOME_TASKS)
-@pytest.mark.parametrize("case,field,comparison,detail", [
-    ("speed", "measured_ee_speed_limit_m_s", .082, "estimated linear speed"),
-    ("tracking", "tracking_error_limit_m", .047, "measured_to_commanded"),
-    ("target", "target_error_limit_m", .047, "motion bounds"),
-    ("rotation", "stream_orientation_limit_rad", math.radians(3.2), "orientation deviation"),
-    ("drift", "initial_displacement_limit_m", .047, "authorized origin drift"),
-])
-def test_isolated_supervision_decision(task, case, field, comparison, detail):
-    baseline = synthetic_poll(task, case)
-    baseline.supervise(policy_task=LAB_POLICY_IDS[task])
-    baseline.stop.assert_called_once()
-    assert detail in baseline.diagnostics.failure[1]
+WARNINGS = [
+    ("speed", "speed_over_limit_m_s", .081),
+    ("tracking", "tracking_over_limit_m", .046),
+    ("target", "target_over_limit_m", .046),
+    ("rotation", "rotation_over_limit_deg", 3.1),
+    ("drift", "origin_drift_m", .046),
+]
 
-    # Shift one comparison boundary only on a second fake controller. This models
-    # the stop decision, not warning delivery or any subsequent physical trajectory.
-    other = synthetic_poll(task, case)
-    other.limits = replace(other.limits, **{field: comparison})
-    other.supervise(policy_task=LAB_POLICY_IDS[task])
-    other.stop.assert_not_called()
-    assert other.diagnostics.failure is None
+
+@pytest.mark.parametrize("task", HOME_TASKS)
+@pytest.mark.parametrize("case,code,value", WARNINGS)
+def test_lab_overruns_warn_without_stopping(task, case, code, value):
+    ctrl = synthetic_poll(task, case)
+    ctrl.diagnostics.events = Mock()
+    ctrl.supervise(policy_task=LAB_POLICY_IDS[task])
+    ctrl.stop.assert_not_called()
+    assert ctrl.diagnostics.failure is None
+    assert ctrl.status == ("armed" if case == "drift" else "moving")
+    warning, = [c.args[0] for c in ctrl.diagnostics.events.send.call_args_list
+                if c.args[0].get("warning_code") == code]
+    assert warning["severity"] == "WARNING"
+    assert warning["value"] == pytest.approx(value)
+    assert warning["value"] > warning["threshold"]
     if case == "tracking":
-        # The next submission still uses the original admission check.
-        with pytest.raises(ValueError, match="tracking_error_limit"):
-            check_reach_target(other.sample.ee_position_base_m, commanded_pose(other.raw)[0],
-                               other.command.target_ee_position_base_m, baseline.limits)
+        check_reach_target(ctrl.sample.ee_position_base_m, commanded_pose(ctrl.raw)[0],
+                           ctrl.command.target_ee_position_base_m, ctrl.limits)
+
+
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_contacts_warn_and_recover(task):
+    ctrl = synthetic_poll(task, "normal")
+    ctrl.raw.cartesian_contact[2] = 2
+    ctrl.raw.joint_contact[6] = 1
+    ctrl.supervise()
+    stats = ctrl.diagnostics.warnings.stats
+    assert stats["cartesian_contact"]["axes"] == [3]
+    assert stats["joint_contact"]["axes"] == [7]
+    ctrl.raw.cartesian_contact[2] = ctrl.raw.joint_contact[6] = 0
+    ctrl.supervise()
+    assert stats["cartesian_contact"]["recovered"] and stats["joint_contact"]["recovered"]
+    ctrl.stop.assert_not_called()
 
 
 @pytest.mark.parametrize("fault,detail", [
     ("outside", "outside the approved workspace"), ("error", "cartesian_reflex"),
-    ("contact", "cartesian_contact"), ("collision", "joint_collision"),
+    ("cartesian_collision", "cartesian_collision"), ("joint_collision", "joint_collision"),
+    ("missing", "joint_contact"),
 ])
-def test_independent_interlocks_during_speed_excursion(fault, detail):
+def test_interlocks_take_priority_over_contact_and_speed(fault, detail):
     ctrl = synthetic_poll("hammer", "speed")
-    ctrl.limits = replace(ctrl.limits, measured_ee_speed_limit_m_s=.082)
+    ctrl.raw.cartesian_contact[2] = 1
     if fault == "outside":
         ctrl.sample = replace(ctrl.sample, ee_position_base_m=(1., 0., .15))
     elif fault == "error":
         ctrl.sample = replace(ctrl.sample, current_errors=("cartesian_reflex",))
-    elif fault == "contact":
-        ctrl.raw.cartesian_contact[2] = 1
+    elif fault == "missing":
+        ctrl.raw.joint_contact = None
     else:
-        ctrl.raw.joint_collision[0] = 1
+        getattr(ctrl.raw, fault)[0] = 1
     ctrl.supervise()
     ctrl.stop.assert_called_once_with("motion_supervision_failed")
     assert detail in ctrl.diagnostics.failure[1]
 
 
-@pytest.mark.parametrize("case,detail", [
-    ("speed", "estimated linear speed"), ("tracking", "tracking error during final stop"),
-    ("target", "motion bounds"), ("rotation", "orientation deviation"),
-])
-def test_final_brake_rechecks_original_limits(case, detail):
+@pytest.mark.parametrize("case,code,value", WARNINGS[:-1])
+def test_final_brake_records_overruns(case, code, value):
     ctrl = synthetic_poll("hammer", case)
     ctrl.reader = SimpleNamespace(read_state=lambda: ctrl.sample)
-    with pytest.raises((RuntimeError, ValueError), match=detail):
-        ctrl._brake_sample(ctrl.start)
+    assert ctrl._brake_sample(ctrl.start) is ctrl.sample
+    assert ctrl.diagnostics.warnings.stats[code]["maximum_value"] == pytest.approx(value)
 
 
 @pytest.mark.parametrize("task", HOME_TASKS)
@@ -139,8 +152,8 @@ def test_diagnostic_failures_leave_valid_measurement_and_stop_checks_intact():
 def test_gripper_wait_requires_stationary_arm_before_tracking_check():
     ctrl = synthetic_poll("hammer", "tracking")
     ctrl.reader = SimpleNamespace(read_state=lambda: ctrl.sample)
-    with pytest.raises(RuntimeError, match="tracking error during final gripper wait"):
-        ctrl._brake_sample(ctrl.start, waiting_for_gripper=True)
+    ctrl._brake_sample(ctrl.start, waiting_for_gripper=True)
+    assert "tracking_over_limit_m" in ctrl.diagnostics.warnings.stats
     ctrl.sample = replace(ctrl.sample, robot_mode="Move")
     with pytest.raises(RuntimeError, match="arm lost stationary confirmation during final gripper wait"):
         ctrl._brake_sample(ctrl.start, waiting_for_gripper=True)

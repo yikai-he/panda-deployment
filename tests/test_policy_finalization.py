@@ -102,11 +102,13 @@ def test_last_window(case, rig, monkeypatch):
     else:
         pytest.fail("unbounded replay")
     row, = rows
-    assert row["accepted_action_count"] == (1 if case == "target_limit" else n)
+    assert row["accepted_action_count"] == n
     assert not row["reach_lifecycle"]["finite_finalization_started"]
     assert all(not c.kwargs["return_when_finished"] for c in rig.sdk.CartesianMotion.call_args_list)
     assert publish.call_count == 1
-    if case in ("forward","original_poll","reverse","zero","idle"):
+    if case in ("forward","original_poll","reverse","zero","idle","target_limit","contact"):
+        if case in ("target_limit", "contact"):
+            assert ("target_over_limit_m" if case == "target_limit" else "cartesian_contact") in row["warning_summary"]
         assert outcome(event,row) == ("horizon",None)
         assert outcome(event,row,inside=True,blocked=True) == ("horizon",False)
         assert outcome(event,row,inside=True,blocked=False) == ("horizon",True)
@@ -128,10 +130,8 @@ def test_last_window(case, rig, monkeypatch):
             assert row["stop_confirmed"] is False
         if case == "join_failed":
             robot.stop.assert_called_once()
-        if case == "target_limit":
-            assert row["termination_category"] == "active_target_error"
-        assert row["primary_failure_code"] == dict(target_limit="motion_supervision_failed", deadline="motion_completion_timeout",
-            contact="motion_supervision_failed", join_failed="controlled_stop_failed",
+        assert row["primary_failure_code"] == dict(deadline="motion_completion_timeout",
+            join_failed="controlled_stop_failed",
             not_stationary="controlled_stop_not_stationary",grip_failed="robotiq_stop_unconfirmed")[case]
 
 

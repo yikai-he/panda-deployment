@@ -87,14 +87,14 @@ def home_motion(sdk, limits):
         relative_dynamics_factor=sdk.RelativeDynamicsFactor(*factors(limits)), return_when_finished=True)
 
 
-def check_pose(sample, raw, limits, pose_limits: HomePoseLimits, *, joint=False):
+def check_pose(sample, raw, limits, pose_limits: HomePoseLimits, *, joint=False, lab_stream=False):
     frame = finite_vector(raw.F_T_EE, 16, "F_T_EE")
     if any(abs(a - b) > 1e-5 for a, b in zip(frame, MA_F_T_EE)):
         raise RuntimeError("F_T_EE differs from old MA tool frame")
     command, orientation = reference_pose(raw, joint=joint)
     if not limits.contains(command):
         raise RuntimeError("commanded EE outside Cartesian Home workspace")
-    if math.dist(sample.ee_position_base_m, command) > limits.tracking_error_limit_m:
+    if not lab_stream and math.dist(sample.ee_position_base_m, command) > limits.tracking_error_limit_m:
         raise RuntimeError("Cartesian Home tracking error")
     if orientation_error(sample.ee_quaternion_base_xyzw, orientation) > ORIENTATION_TOLERANCE_RAD:
         raise RuntimeError("commanded and measured EE orientations disagree")

@@ -11,7 +11,7 @@ from .perception.transforms import transform_point
 from .motion_warnings import NEAR_FRACTION, ReachWarnings
 from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, HARDWARE_POLICIES, LAB_REACH_RADIUS_M, STREAM_POLICIES
 from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ
-from .franky_motion import ActiveTargetError, ee_distances, translation_delta
+from .franky_motion import ActiveTargetError, ee_distances, orientation_error, translation_delta
 
 if TYPE_CHECKING:
     from .action_adapter import Candidate
@@ -292,12 +292,40 @@ class EpisodeDiagnostics:
                                   registers=sample.get("registers"), width_m=width, problem=sample.get("problem"))
         self.event("WARNING" if width is None else "INFO", "robotiq_opening", **self.opening_event)
 
-    def observe_motion(self, now, tracking, remaining, target, limits):
-        if self.open and self.warnings:
-            try:
-                self.warnings.motion(now, tracking, remaining, target, limits)
-            except Exception:
-                self.diagnostic_errors += 1
+    def lab_warnings(self, sample, commanded, limits, contacts, *, origin=None, start=None, target=None, trends=False):
+        """Telemetry only. The caller has already enforced robot and workspace interlocks."""
+        if not self.open or not self.warnings:
+            return
+        try:
+            now = sample.host_observed_monotonic_ns
+            check = self.warnings.check
+            for field in ("joint_contact", "cartesian_contact"):
+                axes = contacts.get(field, [])
+                check(field, now, bool(axes), len(axes), axes=axes)
+            velocity = sample.estimated_cartesian_velocity_base
+            if velocity is not None:
+                speed = math.hypot(*velocity.linear_m_s)
+                check("speed_over_limit_m_s", now, speed > limits.max_speed, speed, threshold=limits.max_speed)
+            actual = sample.ee_position_base_m
+            tracking = math.dist(actual, commanded)
+            check("tracking_over_limit_m", now, tracking > limits.tracking_error_limit_m, tracking,
+                  threshold=limits.tracking_error_limit_m)
+            if origin is not None:
+                drift = math.dist(actual, origin)
+                check("origin_drift_m", now, drift > limits.initial_displacement_limit_m, drift,
+                      threshold=limits.initial_displacement_limit_m)
+            if start is not None and target is not None:
+                angle = orientation_error(sample.ee_quaternion_base_xyzw, start.ee_quaternion_base_xyzw)
+                check("rotation_over_limit_deg", now, angle > limits.stream_orientation_limit_rad + 1e-12,
+                      math.degrees(angle), threshold=math.degrees(limits.stream_orientation_limit_rad))
+                remaining = math.dist(actual, target)
+                check("target_over_limit_m", now, remaining > limits.target_error_limit_m, remaining,
+                      threshold=limits.target_error_limit_m)
+                if trends:
+                    self.reversal_sample(remaining)
+                    self.warnings.motion(now, tracking, remaining, target, limits)
+        except Exception:
+            self.diagnostic_errors += 1
 
     def reversal_sample(self, remaining):
         if self.reversing:

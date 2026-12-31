@@ -160,7 +160,7 @@ try:
     policy = None
     if mode != "perception":
         from legacy.inference import PolicyInputs, RosPolicyState
-        from panda_deployment.policy import TASK
+        from panda_deployment.lab_policy import TASK
 
         selected = Path(policy_file).resolve()
         if camera == "l515" and d455_policy and selected == Path(d455_policy).resolve():

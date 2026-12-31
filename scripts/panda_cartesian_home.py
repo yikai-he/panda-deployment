@@ -15,7 +15,7 @@ from dataclasses import asdict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from panda_deployment.cartesian_home import (
-    DIRECT_HOME_START_LIMIT_DEG, HOME, HomeTrace, LAB_TASK_START, XYZW, home_orientation, factors, home_motion, run_home,
+    WristTransfer, DIRECT_HOME_START_LIMIT_DEG, HOME, HomeTrace, LAB_TASK_START, XYZW, home_orientation, factors, home_motion, run_home,
 )
 from panda_deployment.franky_motion import Limits, open_robot
 from panda_deployment.franky_sdk import check_sdk
@@ -144,10 +144,8 @@ def main(argv=None):
                    route=dict(**asdict(route), start_orientation_limit_deg=DIRECT_HOME_START_LIMIT_DEG,
                               workspace_min_base_m=limits.workspace_min,
                               workspace_max_base_m=limits.workspace_max))
-    if args.check_sdk or args.auto_init:
-        if not check_sdk()["matches_target_python_abi_and_versions"]:
-            raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
-        import franky
+
+    def check_constructors(franky):
         for field in ("F_T_EE", "O_T_EE_c", "O_ddP_EE_c", "joint_contact", "joint_collision",
                       "cartesian_contact", "cartesian_collision"):
             if not hasattr(franky.RobotState, field):
@@ -159,13 +157,19 @@ def main(argv=None):
             install_brake(franky, limits)
             preview["final_brake_checked"] = True
             preview["stream_orientation_limit_deg"] = round(math.degrees(limits.stream_orientation_limit_rad), 6)
-        from panda_deployment.task_wrist import WristTransfer
         # Exercise the actual binding and read back a synthetic absolute pose.
-        # This object is discarded in this SDK-only process.
         q = (0., 0., 0., -2., 0., 2., .7)
         WristTransfer(q, (*q[:6], .6), (0., 0., 0., 1.), q, route.wrist_factor).motion(franky)
         preview["sdk_constructors_checked"] = True
-    print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
+        print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
+
+    if args.check_sdk:
+        if not check_sdk()["matches_target_python_abi_and_versions"]:
+            raise RuntimeError("requires CPython 3.8, franky-panda 0.9.1 and libfranka 0.9.2")
+        import franky
+        check_constructors(franky)
+    elif not args.auto_init:
+        print(json.dumps(preview, indent=2, allow_nan=False), flush=True)
     if not live:
         return 0
     address = os.environ.get("PANDA_ROBOT_ADDRESS", "").strip()
@@ -188,7 +192,9 @@ def main(argv=None):
             dict(severity=level, event=event, **data)), home=True)
         with gripper_guard(args.task, wrist_zero=args.wrist_zero,
                            before_init=args.auto_init) as monitor:
-            sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True)
+            # The pinned SDK rejects a second load. Probe the verified module before FCI opens.
+            sdk, robot = open_robot(limits, address, reviewed_task=args.task, home_only=True,
+                                    before_connect=check_constructors if args.auto_init else None)
             if args.auto_init:
                 recover_startup(robot, monitor)
                 emit("startup_recovery_complete")

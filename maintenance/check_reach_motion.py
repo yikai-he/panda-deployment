@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from panda_deployment.cartesian_home import HOME, LAB_TASK_START
 from panda_deployment.control_protocol import LAB_REACH_TASK
 from panda_deployment.franky_motion import Limits, POLL_S
-from panda_deployment.policy import TRAINING_TARGET_MIN_M, task_control
+from panda_deployment.action_adapter import TRAINING_TARGET_MIN_M, task_control
 
 
 def check(limits, steps):

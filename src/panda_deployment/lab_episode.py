@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from .action_adapter import PadCalibration
+from .action_adapter import LAB_WORLD_FROM_BASE, PadCalibration
 from .control_protocol import HARDWARE_STATE_TOPIC
 from .lab_site import episode_settings, ipc_directory, read
 from .policy_state import RosPolicyState
@@ -12,7 +12,7 @@ from .perception.interfaces import TrackingStatus
 
 from .lab_tasks import CONTROL, DYNAMIC_TASKS, GoalStreak, HorizonMetrics, resolve_task, task_path
 from .perception.task_observation import TaskObservationBuilder, vector3
-from .policy import LAB_WORLD_FROM_BASE, checked_observation
+from .lab_policy import checked_observation
 from .tasks import REGISTRY, hammer, push, window
 
 

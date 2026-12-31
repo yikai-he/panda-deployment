@@ -71,7 +71,7 @@
 
 上述变化仅适用于 Lab 策略流。Home、转腕、夹爪反馈、原生制动规划限制与停稳确认保持原规则。末步制动和夹爪等待共用状态检查，等待夹爪时另要求 Idle 且关节静止。
 
-源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [策略坐标](../src/panda_deployment/policy.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/diagnostics.py)
+源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/diagnostics.py)
 
 ## 4. 转腕与夹爪
 
@@ -88,7 +88,7 @@
 | 中间位置 | 仅准备起点可用。需 gPR=gPO、gCU=0、已完成无故障，3 < gPO < 闭爪值−3。允许保持开度回位，不能用作策略起点 |
 | 夹爪发令与停机 | 默认 rSP=255、rFR=5，数值为寄存器字节。动态任务支持[单独设置](../configs/README.md#按任务设置夹爪)，软件上限不变。独立准备动作 5 s 超时。流式发送间隔 125 ms，回显仅作诊断，超过一周期记 INFO，未被替换的目标 500 ms 未回显或回显丢失记 WARNING。动态末步反馈到位或允许的闭合接触须在末次消息后 500 ms 内确认，张开接触失败。Button 属于固定闭爪，不走动态末步分支 |
 
-源码：[转腕](../src/panda_deployment/task_wrist.py) · [端点准备](../scripts/panda_gripper_init.py) · [夹爪反馈](../src/panda_deployment/gripper.py)
+源码：[转腕](../src/panda_deployment/cartesian_home.py) · [端点准备](../scripts/panda_gripper_init.py) · [夹爪反馈](../src/panda_deployment/gripper.py)
 
 ## 5. 感知、静态摆放与任务评分
 

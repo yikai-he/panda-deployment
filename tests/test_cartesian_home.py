@@ -273,27 +273,37 @@ def test_zero_wrapper_lab_profile(capsys):
         cli.main(["--task", "button", "--wrist-zero", "--prepare-controller"])
 
 
-@pytest.mark.parametrize("recovered", [True, False])
+@pytest.mark.parametrize("recovered", [True, False, None])
 def test_reviewed_start_reuses_recovered_robot_for_home(rig, monkeypatch, tmp_path, recovered):
     from contextlib import nullcontext
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
     monkeypatch.setenv("PANDA_ROBOT_ADDRESS", "mock")
     monkeypatch.setattr(cli, "XYZ_SOCKET", tmp_path / "controller.sock")
-    monkeypatch.setattr(cli, "check_sdk", lambda: {"matches_target_python_abi_and_versions": True})
+    check = Mock(return_value={"matches_target_python_abi_and_versions": True})
+    monkeypatch.setattr("panda_deployment.franky_motion.check_sdk", check)
+    monkeypatch.setattr(cli, "check_sdk", check)
     monkeypatch.setitem(cli.sys.modules, "franky", rig.sdk)
-    monkeypatch.setattr("panda_deployment.franky_sdk.install_brake", Mock())
+    install = Mock(side_effect=RuntimeError("brake mismatch") if recovered is None else None)
+    monkeypatch.setattr("panda_deployment.franky_sdk.install_brake", install)
     rig.sdk.RobotState = frame(0)
     waypoint_mock(rig.sdk)
     rig.robot.state = frame(0)
     rig.robot.recover_from_errors.return_value = recovered
     monitor = Mock()
     monkeypatch.setattr(cli, "gripper_guard", lambda *a, **kw: nullcontext(monitor))
-    connect = Mock(return_value=(rig.sdk, rig.robot))
-    monkeypatch.setattr(cli, "open_robot", connect)
+    rig.sdk.Robot = Mock(return_value=rig.robot)
+    rig.sdk.RealtimeConfig = SimpleNamespace(Enforce="enforce")
     home_move = Mock()
     monkeypatch.setattr(cli, "run_home", home_move)
     args = ["--task", "reach", "--prepare-controller", "--reviewed-home",
             "--confirm-fci-and-collision-settings", "--auto-init"]
+    if recovered is None:
+        with pytest.raises(RuntimeError, match="brake mismatch"):
+            cli.main(args)
+        check.assert_called_once()
+        rig.sdk.Robot.assert_not_called()
+        home_move.assert_not_called()
+        return
     if recovered:
         assert cli.main(args) == 0
         home_move.assert_called_once()
@@ -303,5 +313,7 @@ def test_reviewed_start_reuses_recovered_robot_for_home(rig, monkeypatch, tmp_pa
         with pytest.raises(RuntimeError, match="recovery failed"):
             cli.main(args)
         home_move.assert_not_called()
-    connect.assert_called_once()
+    check.assert_called_once()
+    install.assert_called_once()
+    rig.sdk.Robot.assert_called_once()
     rig.robot.recover_from_errors.assert_called_once_with()

@@ -17,7 +17,7 @@ from panda_deployment.lab_tasks import bundled_checkpoint, CLOSED_OFFSET
 from panda_deployment.perception.symmetry import BOX_ROTATIONS, upright_rotation
 from panda_deployment.lab_site import site_environment
 from panda_deployment.lab_policy import LabPolicy
-from panda_deployment.policy import LAB_WORLD_FROM_BASE
+from panda_deployment.action_adapter import LAB_WORLD_FROM_BASE
 from panda_deployment.policy_state import RosPolicyState
 from panda_deployment.robot_state import HARDWARE_STATE_TOPIC
 from panda_deployment.perception.transforms import rotation_xyzw, validate_transform

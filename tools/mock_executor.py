@@ -3,7 +3,7 @@ import numpy as np
 
 from panda_deployment.lab_tasks import CONTROL, DYNAMIC_TASKS
 from panda_deployment.perception.task_observation import vector3
-from panda_deployment.policy import checked_action
+from panda_deployment.action_adapter import checked_action
 
 
 class MockExecutor:

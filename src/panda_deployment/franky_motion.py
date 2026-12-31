@@ -686,7 +686,7 @@ def stop_motion(robot, emit, *, sdk, smooth=False, attempts=2, joint=False,
     return False, failure
 
 
-def open_robot(limits, address, *, reviewed_task=None, home_only=False):
+def open_robot(limits, address, *, reviewed_task=None, home_only=False, before_connect=None):
     if limits.configuration_source != "hardware_explicit":
         raise ValueError("offline limits cannot open a hardware connection")
     from .lab_tasks import HOME_TASKS
@@ -698,6 +698,8 @@ def open_robot(limits, address, *, reviewed_task=None, home_only=False):
     if not home_only:
         from .franky_sdk import install_brake
         install_brake(franky, limits)
+    if before_connect is not None:
+        before_connect(franky)
     return franky, franky.Robot(
         address, default_torque_threshold=limits.torque_threshold,
         default_force_threshold=limits.force_threshold,

@@ -19,7 +19,7 @@ from panda_deployment.franky_motion import Limits
 from panda_deployment.lab_tasks import CLOSED_OFFSET
 for task in ("reach", "button"):
     assert Limits.lab_task(task).tcp_offset_ee_m == CLOSED_OFFSET""",
-     ("numpy", "panda_deployment.policy")),
+     ("numpy", "panda_deployment.action_adapter", "panda_deployment.lab_policy")),
     ("""sys.path.insert(0, "src")
 from panda_deployment.tasks import REGISTRY, registration_resolver
 from panda_deployment.tasks.window import placement, first_prediction

@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..lab_tasks import resolve_task
-from ..policy import LAB_WORLD_FROM_BASE
+from ..action_adapter import LAB_WORLD_FROM_BASE
 from .symmetry import BOX_ROTATIONS, YAW_ORDER, nearest_yaw, upright_rotation
 from .interfaces import TrackingStatus
 from .transforms import rotation_xyzw, transform_point, validate_transform

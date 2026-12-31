@@ -12,11 +12,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from panda_deployment.state_review import capture, summarize
-from panda_deployment.cartesian_home import HOME, LAB_START_JOINT_RAD_S, LAB_TASK_START, check_pose, home_orientation, needs_wrist
+from panda_deployment.cartesian_home import HOME, LAB_START_JOINT_RAD_S, LAB_TASK_START, WristTransfer, check_pose, home_orientation, needs_wrist
 from panda_deployment.controller import Controller, ExecutionMode, load_lab_controller
 from panda_deployment.franky_motion import check_motion_safety, orientation_error, planner_at_rest, stationary_issue
 from panda_deployment.franky_sdk import check_sdk
-from panda_deployment.task_wrist import WristTransfer
 
 
 def recording(data, *, live=False):

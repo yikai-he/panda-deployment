@@ -17,7 +17,7 @@ from panda_deployment.lab_tasks import TASKS
 from panda_deployment.control_protocol import ActionPreview, LAB_REACH_TASK, REACH_TASK, decode, encode
 from panda_deployment.diagnostics import EpisodeDiagnostics, configuration_summary
 from panda_deployment.lab_policy import reach_environment, verify_artifact_contract
-from panda_deployment.policy import task_control
+from panda_deployment.action_adapter import check_lab_reach_frames, task_control
 from scripts import panda_hardware_controller as hc
 
 from helpers.cartesian import frame
@@ -29,7 +29,6 @@ CONFIG = ROOT / "configs/policy_reach_lab.example.yaml"
 
 
 def test_closed_pad_midpoint_home_and_target():
-    from panda_deployment.policy import check_lab_reach_frames
     config = yaml.safe_load(CONFIG.read_text())
     check_lab_reach_frames(config)
     config["robot_state"]["tcp_offset_ee_m"] = [0, 0, -.0792245]

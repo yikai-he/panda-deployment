@@ -13,7 +13,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
-from panda_deployment.policy import LAB_GRIPPER_ACTION
+from panda_deployment.action_adapter import ActionAdapter, LAB_GRIPPER_ACTION, task_control
 from panda_deployment.control_protocol import (
     ACTION_PREVIEW_TOPIC, ACTION_PREVIEW_RESULT_TOPIC, HARDWARE_RESULT_TOPIC, HARDWARE_STATE_TOPIC,
     LAB_REACH_TASK, ActionPreview, MotionResult, RobotState, decode, encode,
@@ -43,7 +43,6 @@ PROFILES = {
 
 class SpeedTest:
     def __init__(self, steps):
-        from panda_deployment.action_adapter import ActionAdapter
 
         self.adapter = ActionAdapter.lab_reach()
         self.scale = self.adapter.control.xyz_scale_m
@@ -133,7 +132,6 @@ def analyze(path):
 
 
 def stream(ros, string, actions, log, cancel):
-    from panda_deployment.policy import task_control
     period = task_control(LAB_REACH_TASK).period_ns / 1e9
     states, replies, results = deque(maxlen=1), deque(maxlen=8), deque(maxlen=8)
     endpoints = []
@@ -316,7 +314,6 @@ def main(argv=None):
         if args.analyze is not None:
             analyze(args.analyze)
             return 0
-        from panda_deployment.policy import task_control
         control = task_control(LAB_REACH_TASK)
         axis = args.axis or "x"
         if args.speed_test and (args.zero or args.axis):

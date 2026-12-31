@@ -91,7 +91,7 @@ def placement(task, start, target, offset_z):
 def first_prediction(setup, model):
     """Static first observation, with literal zeros for window orientation."""
     import numpy as np
-    from ..policy import LAB_WORLD_FROM_BASE
+    from ..action_adapter import LAB_WORLD_FROM_BASE
     from ..perception.task_observation import vector3
 
     world = np.asarray(LAB_WORLD_FROM_BASE)

@@ -10,7 +10,7 @@
 
 ## 1. 上线前的三个问题
 
-1. **模型契约不匹配。** [部署端](../../src/panda_deployment/policy.py#L43-L89)与旧权重（`../../artifacts/panda-reach-red-cube-1040384/manifest.json#L9`）使用 0.100 m、8 Hz、measured。本文 0.020 m 是待评估的新契约。同一归一化动作送入旧适配器会产生五倍请求。应按模型独立匹配 manifest、适配器、观测和动作尺度，保留旧模型语义。
+1. **模型契约不匹配。** [部署端](../../src/panda_deployment/action_adapter.py#L43-L89)与旧权重（`../../artifacts/panda-reach-red-cube-1040384/manifest.json#L9`）使用 0.100 m、8 Hz、measured。本文 0.020 m 是待评估的新契约。同一归一化动作送入旧适配器会产生五倍请求。应按模型独立匹配 manifest、适配器、观测和动作尺度，保留旧模型语义。
 2. **工作区先于规划生效。** 用户上次贴出的任务配置 EE 最低 Z 为 200 mm，[MA Home](../../src/panda_deployment/cartesian_home.py#L14) 的 EE 为 149 mm。若沿用该配置，起点就会被拦截。Home 专用工作区不代表任务工作区。下文只比较平移响应，假设在合法内部位置，不代表实际准入。
 3. **启动和更新要分开。** [流式授权](../../scripts/panda_hardware_controller.py#L272-L301)检查新鲜状态、速度、Idle、接触、工作区和已有运动；[首次流式提交](../../src/panda_deployment/franky_motion.py#L405-L421)跳过严格 planner_at_rest，不能由此证明指令导数为零。建议在新控制会话起点核对实测与指令位姿、静止和指令导数。连续更新则保留运动状态。不要用固定非零初速度补偿响应慢。
 

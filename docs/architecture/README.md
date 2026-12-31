@@ -78,3 +78,10 @@ The standalone state reader packages a JSON manifest of runtime library hashes. 
 | Wrist trace during Home | `home_trace` | `cartesian_home.HomeTrace` |
 
 The Hammer descent screen uses only the Python standard library so offline Hammer replay can run without ROS, NumPy or Franky. The Opti contact writer computes peaks and formats the threshold report in its background thread. The ROS topic and the `threshold_report` and `hammer_shadow` JSON fields retain their names. Episode accounting stays in `diagnostics`. The 4090 reads reports and writes trial summaries through `experiment_log`.
+
+## P26 Home and policy imports
+
+- `task_wrist.WristTransfer` moved to `cartesian_home.WristTransfer`. Opti prepares the wrist at Home. The GPU uses `lab_initialization` for camera observations and goal setup.
+- The previous `policy` module's frame constants, action checks and timing now live in `action_adapter`. Use `lab_policy` for observation validation, mean inference and model loading.
+- During automatic Home, `open_robot` verifies the SDK once after the gripper guard starts. The Home checks use that module to probe motion constructors and the brake before opening FCI. A failed check prevents connection. The separate `--check-sdk` process only probes constructors.
+- SDK verification stays independent of NumPy and state decoding. The standalone SDK inspection archive contains `franky_sdk.py` and the package initializer. Measured state decoding uses `franky_readonly.py`.

@@ -7,13 +7,34 @@ from pathlib import Path
 
 import numpy as np
 
-from .action_adapter import lab_action_preview, lab_masked_action
+from .action_adapter import (
+    LAB_GRIPPER_ACTION, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M,
+    checked_action, lab_action_preview, lab_masked_action, task_control,
+)
 from .control_protocol import LAB_REACH_TASK, PUSH_TASK, REACH_TASK, REACH_TASKS
 from .lab_tasks import bundled_checkpoint, CONTROL, ROOT, check_training, resolve_task, validate_contract
-from .policy import (
-    LAYERS, TASK, TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M,
-    checked_action, checked_observation, evaluate_mean, task_control,
-)
+
+TASK = PUSH_TASK
+LAYERS = (39, 256, 256, 4)
+
+
+def checked_observation(observation: np.ndarray) -> np.ndarray:
+    if observation.shape != (39,) or observation.dtype != np.float32 or not np.isfinite(observation).all():
+        raise ValueError("expected a finite float32 observation of shape (39,)")
+    return observation
+
+
+def evaluate_mean(torch, layers: list, observation: np.ndarray, task=None) -> np.ndarray:
+    with torch.inference_mode():
+        value = torch.from_numpy(checked_observation(observation))
+        for weight, bias in layers[:-1]:
+            value = torch.relu(torch.nn.functional.linear(value, weight, bias))
+        value = torch.nn.functional.linear(value, *layers[-1])
+        action = checked_action(torch.tanh(value).numpy())
+        if task == LAB_REACH_TASK:
+            action[3] = LAB_GRIPPER_ACTION  # Native Lab Actor.execute masks the fourth output.
+        return action
+
 
 BC_KIND = "general_policy_multi_head_mse_v1"
 

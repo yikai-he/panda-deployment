@@ -95,7 +95,7 @@ def test_single_close_and_orientation_flip(tmp_path, invalid, review):
 def test_review_with_bundled_expert(tmp_path, monkeypatch, name):
     pytest.importorskip("torch")
     from scripts import window_review
-    from panda_deployment.policy import LAB_WORLD_FROM_BASE
+    from panda_deployment.action_adapter import LAB_WORLD_FROM_BASE
 
     opening = name == "window_open"
     start = np.array([.525,.091,.18]) if opening else OPEN

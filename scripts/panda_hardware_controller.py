@@ -51,7 +51,7 @@ def load_preview_adapter(path, *, state_only=False):
     import numpy as np
     import yaml
 
-    from panda_deployment.action_adapter import ActionAdapter
+    from panda_deployment.action_adapter import ActionAdapter, check_lab_reach_frames
 
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if "lab_preview_task" in config:
@@ -63,7 +63,6 @@ def load_preview_adapter(path, *, state_only=False):
     if config.get("task") in LAB_POLICY_IDS.values() and config["task"] != LAB_REACH_TASK:
         raise ValueError("Use lab_preview_task for a non-Reach Lab preview")
     if config.get("task") == LAB_REACH_TASK:
-        from panda_deployment.policy import check_lab_reach_frames
         check_lab_reach_frames(config)
     state = config["robot_state"]
     if (state["source"] != "ros1" or state["frame"] != "robot_base" or state["tcp_reference"] != "ee_proxy"

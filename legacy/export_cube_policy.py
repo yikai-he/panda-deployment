@@ -17,8 +17,8 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from panda_deployment.control_protocol import LAB_REACH_TASK
 from panda_deployment.perception.transforms import rotation_xyzw
-from panda_deployment.policy import evaluate_mean
 from panda_deployment.lab_policy import (
+    evaluate_mean,
     CONTROLLER,
     FORMAT,
     PARITY_TOLERANCE,

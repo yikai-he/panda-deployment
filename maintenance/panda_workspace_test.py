@@ -13,7 +13,7 @@ from maintenance import panda_motion_test as motion
 from panda_deployment.action_adapter import ActionAdapter
 from panda_deployment.cartesian_home import HOME, XYZW, MA_START
 from panda_deployment.franky_motion import Limits, orientation_error, stationary_issue
-from panda_deployment.policy import TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M
+from panda_deployment.action_adapter import TRAINING_TARGET_MIN_M, TRAINING_TARGET_MAX_M
 
 FACES = {"front": (0, 1), "back": (0, -1), "left": (1, 1),
          "right": (1, -1), "up": (2, 1), "down": (2, -1)}

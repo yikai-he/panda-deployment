@@ -75,7 +75,7 @@ p_B_TCP  = p_B_EE + R_B_EE × p_EE_TCP
 
 | 变换 | 旋转和平移 | 来源与可信范围 |
 |---|---|---|
-| W←B | 固定 Rz(+π/2)，平移 (0,0.16,0) m，即 (−y,x+0.16,z) | 仿真 BASE，L/agents/panda_robotiq.py:36–42，L/envs/tabletop.py:153。部署模板 configs/policy_reach_cube_ros_smoke.yaml:7–11 相同，现场 UNKNOWN |
+| W←B | 固定 Rz(+π/2)，平移 (0,0.16,0) m，即 (−y,x+0.16,z) | 仿真 BASE，L/agents/panda_robotiq.py:36–42，L/envs/tabletop.py:153。部署模板 legacy/configs/policy_reach_cube_ros_smoke.yaml:7–11 相同，现场 UNKNOWN |
 | B←F | 随七关节变化，含旋转、平移 | 上节标称 FK |
 | F←EE | 可含旋转与平移，固定工具配置下保持不变 | Panda Hand 名称不足以确定实际数值。需读 F_T_EE、F_T_NE、NE_T_EE。EE 原点是所配置运动端点在 F 下的平移列 |
 | B←EE | 随机械臂运动 | O_T_EE 是实测配置端点，O_T_EE_c 是指令端点，均非直接的 Robotiq 指垫位置 |
@@ -100,7 +100,7 @@ p_B_TCP  = p_B_EE + R_B_EE × p_EE_TCP
 
 **未发现同一路径重复加偏移或把 EE 局部偏移直接加到 Base。** Observation 与 Adapter 分别从独立原始 EE 样本计算，目标侧用逆运算。在姿态不变、无裁剪且相同固定偏移时，纯增量前后可抵消，但仍影响策略所见位置和到达判断。Reset 本身只定义 EE，未补偿或验收 TCP。EE 工作空间也不能证明夹爪包络合规。若现场 EE 已在夹持中心，额外非零偏移可能重复补偿，需现场排除。
 
-模板 configs/policy_reach_cube_ros_smoke.yaml:16–25 的 (0,0,−0.099) m 标为历史估计。旧仓库 `action_execution_no_pc_robotiq2f_longhorizon_yikai.py:43–54` 用 Base Z 加 0.10 m 构造特定绝对目标，不能作为任意姿态的工具标定。现场私有值、实际安装轴向和 EE 原点均未知，所以不输出假定的硬件 TCP 数值。
+模板 legacy/configs/policy_reach_cube_ros_smoke.yaml:16–25 的 (0,0,−0.099) m 标为历史估计。旧仓库 `action_execution_no_pc_robotiq2f_longhorizon_yikai.py:43–54` 用 Base Z 加 0.10 m 构造特定绝对目标，不能作为任意姿态的工具标定。现场私有值、实际安装轴向和 EE 原点均未知，所以不输出假定的硬件 TCP 数值。
 
 ## 5. 开度与动态 TCP
 
@@ -148,7 +148,7 @@ R、U 的 F 姿态均约为 (0.707107,0.707107,0,0)，P 均约为 (0.707107,−0
 
 ## 7. 实机现状与统一 Home 设计
 
-当前 Fixed 与 Dynamic 共用 EE 终点。Dynamic 按当前位置、净空平面和终点分段，依赖现场可执行验证器。两模板没有可执行的现场目标，见 configs/episode_reset.example.json:2–11、configs/episode_reset_dynamic.example.json:2–19、D/episode_reset.py:64–117,133–180。Reset 可脱离 SAC 进程和 FoundationPose，但启动仍绑定 action-xyz/action-task、Policy YAML 和 Robotiq，见 H:97–119,1068–1079,1825–1850。
+当前 Fixed 与 Dynamic 共用 EE 终点。Dynamic 按当前位置、净空平面和终点分段，依赖现场可执行验证器。两模板没有可执行的现场目标，见 maintenance/configs/episode_reset.example.json:2–11、maintenance/configs/episode_reset_dynamic.example.json:2–19、D/episode_reset.py:64–117,133–180。Reset 可脱离 SAC 进程和 FoundationPose，但启动仍绑定 action-xyz/action-task、Policy YAML 和 Robotiq，见 H:97–119,1068–1079,1825–1850。
 
 下面仅为文档结构，null 表示待批准或标定，不能解释为零或跳过检查。
 

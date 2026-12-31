@@ -58,7 +58,7 @@ def test_live_cli_writes_first_frame_with_mock_camera_and_models(tmp_path, monke
         pytest.fail("headless perception rendered an image")
 
     monkeypatch.setattr(live_perception, "draw_live_pose_view", unexpected_render)
-    config = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
+    config = Path(__file__).resolve().parents[1] / "legacy" / "configs" / "perception.yaml"
     frame = RGBDFrame(
         np.zeros((10, 10, 3), np.uint8), np.ones((10, 10), np.float32),
         np.array([[100, 0, 5], [0, 100, 5], [0, 0, 1]], np.float32),
@@ -89,7 +89,7 @@ def test_live_cli_serializes_no_frame_timeout_and_stops_source(tmp_path, monkeyp
     monkeypatch.setattr(live_perception, "load_backend", lambda *_args: camera)
     monkeypatch.setattr(runtime, "YoloSegmenter", MockSegmenter)
     monkeypatch.setattr(runtime, "FoundationPoseEstimator", MockEstimator)
-    template = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
+    template = Path(__file__).resolve().parents[1] / "legacy" / "configs" / "perception.yaml"
     config = yaml.safe_load(template.read_text())
     config["live"]["source"]["no_frame_timeout_s"] = 0.05
     config_path = tmp_path / "perception.yaml"
@@ -121,7 +121,7 @@ class PreviewCamera(SilentCamera):
 
 @pytest.fixture
 def preview_cli(tmp_path, monkeypatch):
-    template = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
+    template = Path(__file__).resolve().parents[1] / "legacy" / "configs" / "perception.yaml"
     config = yaml.safe_load(template.read_text())
     config["live"]["source"]["no_frame_timeout_s"] = 0.5
     config_path = tmp_path / "perception.yaml"
@@ -232,7 +232,7 @@ def test_preview_reports_headless_opencv_before_opening_camera(tmp_path, monkeyp
     monkeypatch.setattr(live_perception, "load_backend", lambda *_: camera)
     monkeypatch.setattr(cv2, "getBuildInformation", lambda: "  GUI: NONE\n")
     monkeypatch.setitem(sys.modules, "trimesh", SimpleNamespace())
-    config = Path(__file__).resolve().parents[1] / "configs" / "legacy" / "perception.yaml"
+    config = Path(__file__).resolve().parents[1] / "legacy" / "configs" / "perception.yaml"
     assert live_perception.main([
         "--config", str(config), "--backend", "mock:camera", "--output", str(tmp_path), "--show",
     ]) == 1
@@ -297,7 +297,7 @@ def test_recording_roundtrips_all_processed_frames_even_when_preview_skips(previ
     else:
         args = [arg for arg in args if arg != "--show"]
 
-    policy_config = Path(__file__).resolve().parents[1] / "configs" / "policy_push_cube_smoke.yaml"
+    policy_config = Path(__file__).resolve().parents[1] / "legacy" / "configs" / "policy_push_cube_smoke.yaml"
     policy_options = yaml.safe_load(policy_config.read_text())
     policy_options["calibration"]["camera_frame"] = "camera"
     policy_options["max_frame_age_s"] = 5
@@ -438,7 +438,7 @@ def test_ros_policy_hud_and_video_share_state_and_action(preview_cli, tmp_path, 
     ))
     ipc = tmp_path / "ipc"
     ipc.mkdir(mode=0o700)
-    template = Path(__file__).resolve().parents[1] / "configs" / "policy_push_cube_ros_smoke.yaml"
+    template = Path(__file__).resolve().parents[1] / "legacy" / "configs" / "policy_push_cube_ros_smoke.yaml"
     policy_config = yaml.safe_load(template.read_text())
     policy_config["calibration"]["camera_frame"] = "camera"
     policy_config["max_frame_age_s"] = 2

@@ -15,8 +15,8 @@
 | reach | 方块 | 闭合 | 支持 |
 | push_cuboid | 长方体 | 张开 | 支持 |
 | button | 按钮帽 | 固定闭合，Base +X | 支持 |
-| [window_open](docs/WINDOW_OPEN_CN.md) | 红标换算把手中心 | 张开，Jaw90 | 待现场验证 |
-| [window_close](docs/WINDOW_CLOSE_CN.md) | 红标换算把手中心 | 张开，Jaw90 | 待现场验证 |
+| [window_open](docs/TASK_SETUP_CN.md#window-open) | 红标换算把手中心 | 张开，Jaw90 | 待现场验证 |
+| [window_close](docs/TASK_SETUP_CN.md#window-close) | 红标换算把手中心 | 张开，Jaw90 | 待现场验证 |
 | hammer | 整锤与钉盘 | 张开 | 支持 |
 | push_cube | 方块 | 闭合 | 仅离线 |
 
@@ -93,9 +93,10 @@ PANDA_GPU_REGRESSION=0 python3 -m pytest -ra
 | 操作 | 文档 |
 |---|---|
 | 换机或更新版本 | [双机同步与私有文件](docs/GITHUB_SYNC.md) · [模型文件与来源](models/README.md) |
+| 摆放与现场复核 | [Reach、Button、开窗和关窗](docs/TASK_SETUP_CN.md) · [任务手册](docs/LAB_TASKS_CN.md) |
 | 复核 L515 外参、TCP、限位 | [标定和预检](docs/LAB_SETUP_CN.md) |
 | 检查 YOLO、FoundationPose、回放、Mock 和成功判据 | [感知与诊断](docs/LAB_PERCEPTION_CN.md) |
-| 连接 ROS、只读预览、授权和停止 | [控制器与 ROS](docs/PANDA_HARDWARE_ROS.md) · [Franky 只读检查](docs/FRANKY_READONLY.md) |
-| 控制与停机 | [控制参数](docs/CONTROLLER_CONFIGURATION_CN.md) · [Cartesian Home](docs/CARTESIAN_HOME_CN.md) · [末步停车审计](docs/FINAL_STOP_AUDIT_CN.md) |
-| 历史资料 | [阶段报告与旧测试](offline_experiments/README.md) · [旧版感知和推理](legacy/README.md) · [旧配置模板](configs/legacy/) |
+| 连接 ROS、只读预览、授权和停止 | [控制器与 ROS](docs/REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查) · [Franky 只读检查](docs/FRANKY_READONLY.md) |
+| 控制与停机 | [控制参数](docs/CONTROLLER_CONFIGURATION_CN.md) · [Cartesian Home](docs/CONTROLLER_CONFIGURATION_CN.md#cartesian-home-与转腕) · [末步停车审计](docs/FINAL_STOP_AUDIT_CN.md) |
+| 历史资料 | [阶段报告与旧测试](offline_experiments/README.md) · [旧版感知和推理](legacy/README.md) · [旧配置模板](legacy/configs/) |
 | 理解数据流或追溯历史 | [当前架构](docs/architecture/README.md) |

@@ -88,7 +88,7 @@ import os
 from pathlib import Path
 import yaml
 
-cfg = yaml.safe_load(Path("configs/policy_push_cube_smoke.yaml").read_text())
+cfg = yaml.safe_load(Path("legacy/configs/policy_push_cube_smoke.yaml").read_text())
 cfg["artifact"] = os.environ["POLICY_ARTIFACT"]
 cfg["robot_state"].update(tcp_m=[0.0, 0.60, 0.20], gripper_opening_ratio=0.60)
 cfg["goal"]["position_m"] = [0.0, 0.80, 0.02]
@@ -145,7 +145,7 @@ PYLOG
 初次对照可用录制回放，再使用现有在线验收函数。
 
 ```bash
-KF_CFG=configs/legacy/state_estimation_shadow.yaml
+KF_CFG=legacy/configs/state_estimation_shadow.yaml
 python tools/validate_lab_perception.py --config "$LIVE_CFG" --input "$EPISODE" \
   --output-root "$LAB_ROOT/results" --state-estimation-config "$KF_CFG"
 bash legacy/start_live_policy.sh --mode perception --max-frames 200 --state-estimation-config "$KF_CFG"

@@ -10,5 +10,5 @@
 git show bb80a4b:docs/SAC_MOCK_ROS.md
 ```
 
-当前版本的控制电脑只使用[硬件 Controller Launch](../../docs/PANDA_HARDWARE_ROS.md)。已安装的历史
+当前版本的控制电脑只使用[硬件 Controller Launch](../../docs/REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查)。已安装的历史
 Mock 入口可随对应版本的工作树继续用于历史验收。两者各有独立的 Topic 和运行说明。

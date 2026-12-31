@@ -1,5 +1,5 @@
 # Explicit diagnostic inputs in the simulation's world coordinates, metres.
-artifact: ../artifacts/panda-push-cube-1000448
+artifact: ../../artifacts/panda-push-cube-1000448
 task: panda-push-cube-v3
 max_frame_age_s: 0.20
 calibration:

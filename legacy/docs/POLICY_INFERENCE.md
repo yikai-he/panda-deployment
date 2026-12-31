@@ -26,7 +26,7 @@ T_policy_world_object =
 仿真 base 在 world 的位置为 `[0,0.16,0]` m、绕 +Z 转 +90°。
 模板中的相机外参是显式测试单位阵，标记 `uncalibrated`。校正 RGB-D 的
 `camera_frame` 必须与对应的外参定义一致。正式外参可替换配置矩阵和标定说明。
- [烟测配置](../../configs/policy_push_cube_smoke.yaml)
+ [烟测配置](../../legacy/configs/policy_push_cube_smoke.yaml)
 
 | 索引 | 内容 |
 |---|---|
@@ -92,7 +92,7 @@ Reader 断开、重启及无效状态会清除策略步历史。离线回放继�
 ## Reach Cube
 
 The ManiSkill red-cube actor uses task `panda-reach-v3` and object variant
-`red-cube`. Select it with [the Reach ROS profile](../../configs/policy_reach_cube_ros_smoke.yaml).
+`red-cube`. Select it with [the Reach ROS profile](../../legacy/configs/policy_reach_cube_ros_smoke.yaml).
 The same red-cube pose and 39D input layout are used. Reach samples the previous observation
 on its 8 Hz decision clock and takes an independent 3D TCP goal.
 

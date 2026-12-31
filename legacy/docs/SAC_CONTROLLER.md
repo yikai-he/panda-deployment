@@ -6,7 +6,7 @@
 
 离线回放读取日志并生成候选数据。日常感知和 Policy 入口继续输出
 `inference_only`。真机的本机 ROS 单次验收使用
-[独立 Franky Controller](../../docs/PANDA_HARDWARE_ROS.md)。
+[独立 Franky Controller](../../docs/REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查)。
 
 ## 动作来源与坐标
 
@@ -25,12 +25,12 @@ Robotiq 候选目标使用 `round(255 × (clip(action[3], -1, 1) + 1) / 2)`，�
 
 显式启用 `action-xyz` 后，控制电脑用本地授权接纳一条新 Action。执行累计目标在
 首次授权执行时从实测 TCP 起算，并在确认运动完成后更新。第四维仍仅作为候选值。
-[单步 XYZ 执行](../../docs/PANDA_HARDWARE_ROS.md#启动与授权)
+[单步 XYZ 执行](../../docs/DAILY_STARTUP.md#3-准备控制器)
 
 `action-task` 接纳一次本地授权的有限 4D 序列。控制端默认以 8 Hz 为上限选取最新有效
 Action，按 Franky 规划速度约束 XYZ 增量，异步更新累计绝对 TCP 目标。夹爪独立以最高
 8 Hz 更新。步数耗尽后执行受控停止，回执分别记录目标提交和实际跟踪误差。
-[4D SAC 任务](../../docs/PANDA_HARDWARE_ROS.md#启动与授权)
+[4D SAC 任务](../../docs/DAILY_STARTUP.md#3-准备控制器)
 
 Adapter 先预览目标，接纳该步后才更新累计值。回放用该连续段的首个观测 TCP 或
 明确标记的 EE proxy 初始化目标，后续动作积到上一目标。记录的 `T_policy_world_base`
@@ -43,7 +43,7 @@ EE 测量和 `T_ee_tcp` 时，Adapter 可按首次测量的保持姿态算出独
 
 硬件 Controller 通过 `std_msgs/String` 使用版本化 JSON。会话、指令序号、源时间和有效
 时长用于匹配、去重和拒绝过期指令。硬件接口接受 Robot Base 下的绝对 EE 位置目标，
-同时提供独立的接纳回执和运动结果。协议和现场流程见[硬件指南](../../docs/PANDA_HARDWARE_ROS.md)。
+同时提供独立的接纳回执和运动结果。协议和现场流程见[硬件指南](../../docs/REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查)。
 
 ## 离线调度
 

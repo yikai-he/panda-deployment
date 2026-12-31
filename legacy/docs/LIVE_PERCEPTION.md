@@ -163,7 +163,7 @@ also used by the CPU camera mocks.
 
 ## Shadow position diagnostics
 
-Add `--state-estimation-config configs/legacy/state_estimation_shadow.yaml` to a live
+Add `--state-estimation-config legacy/configs/state_estimation_shadow.yaml` to a live
 command to record camera-frame position and velocity in `state_estimation.jsonl`.
 It uses the host monotonic acquisition timestamp and records one row per
 processed frame, including frames rejected by perception. Entire intervals with

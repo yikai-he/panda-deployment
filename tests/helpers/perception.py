@@ -9,7 +9,7 @@ from panda_deployment.lab_policy import LabPolicy
 from panda_deployment.perception.interfaces import ObjectPoseEstimate, RGBDFrame, TrackingStatus
 from scripts import lab_perception as cli
 
-TEMPLATE = Path(__file__).resolve().parents[2] / "configs" / "policy_push_cube_smoke.yaml"
+TEMPLATE = Path(__file__).resolve().parents[2] / "legacy" / "configs" / "policy_push_cube_smoke.yaml"
 
 
 def T(x=0):

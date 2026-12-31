@@ -32,8 +32,9 @@ def lab(tmp_path):
         shutil.copyfile(ROOT / source / name, scripts / name)
     (project / "src").symlink_to(ROOT / "src", target_is_directory=True)
     (project / "configs" / "local").mkdir(parents=True)
-    for source in (ROOT / "configs").glob("policy_push_cube*_smoke.yaml"):
-        shutil.copyfile(source, project / "configs" / source.name)
+    (project / "legacy/configs").mkdir(parents=True)
+    for source in (ROOT / "legacy/configs").glob("policy_push_cube*_smoke.yaml"):
+        shutil.copyfile(source, project / "legacy/configs" / source.name)
     for path in ("manifest.json", "model.npz", "parity.npz"):
         asset = project / "artifacts" / "panda-push-cube-1000448" / path
         asset.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +79,6 @@ import mycpp
             export PYTHONPATH=/mock-ros/dist-packages
         }}
     """)
-    (project / "legacy").mkdir()
     for name in ("__init__.py", "inference.py"):
         shutil.copyfile(ROOT / "legacy" / name, project / "legacy" / name)
     (project / "legacy/live_perception.py").write_text("""
@@ -215,7 +215,7 @@ class Subscriber:
     config = project / "configs" / "local" / "lab.env"
     values = {"LAB_ROOT": tmp_path, "CONDA_SH": conda_sh, "CONDA_ENV": "metaworld", "ROS_SETUP": ros_setup,
               "ROS_MASTER_URI": "http://127.0.0.1:9/", "ROS_IP": "127.0.0.1", "ROS_STATE_DIR": ipc,
-              "LIVE_CFG": live, "POLICY_CFG": project / "configs" / "policy_push_cube_smoke.yaml",
+              "LIVE_CFG": live, "POLICY_CFG": project / "legacy" / "configs" / "policy_push_cube_smoke.yaml",
               "FOUNDATIONPOSE_REPO": fp, "FP_CPP_BUILD": cpp_build,
               "CAMERA_SERIAL": "123456789012", "VIDEO_FPS": 20}
     config.write_text("".join(f"{key}={shlex.quote(str(value))}\n" for key, value in values.items()))
@@ -490,7 +490,7 @@ def test_ros_mode_duplicate_stale_stop_and_restart(lab):
         manual_file = Path(lab.values["POLICY_CFG"])
         expected = yaml.safe_load(manual_file.read_text())
         expected["artifact"] = str((manual_file.parent / expected["artifact"]).resolve())
-        template = yaml.safe_load((lab.project / "configs" / "policy_push_cube_ros_smoke.yaml").read_text())
+        template = yaml.safe_load((lab.project / "legacy" / "configs" / "policy_push_cube_ros_smoke.yaml").read_text())
         expected["robot_state"] = {**template["robot_state"], "ipc_directory": str(lab.ipc)}
         assert yaml.safe_load((output / "policy_config.yaml").read_text()) == expected
         assert options["show"] and options["save_visualization"]
@@ -548,8 +548,8 @@ def test_ros_launcher_selects_explicit_reach_profile(lab, canonicalize):
     measured = RobotMeasurement(1, (0.25, 0.125, 0.5), (0, 0, 0, 1), (0,) * 7, (0,) * 7,
                                 (0,) * 6, 0.04, robot_mode="Idle")
     (lab.ros / "hardware_state").write_text(encode(RobotState("test", 1, 1, "disarmed", True, measured)))
-    template = ROOT / "configs" / "policy_reach_cube_ros_smoke.yaml"
-    policy_path = lab.project / "configs" / template.name
+    template = ROOT / "legacy" / "configs" / "policy_reach_cube_ros_smoke.yaml"
+    policy_path = lab.project / "legacy" / "configs" / template.name
     policy = yaml.safe_load(template.read_text())
     assert policy["canonicalize_cube_orientation"] is False
     policy["canonicalize_cube_orientation"] = canonicalize

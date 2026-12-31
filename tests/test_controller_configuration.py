@@ -254,7 +254,7 @@ def test_hardware_never_reads_defaults(tmp_path, monkeypatch, nested):
 @pytest.mark.parametrize("options", [{}, {"first_move": True},
                                     {"reach_only": True, "require_approved_dynamics": True}])
 def test_offline_and_template_rejected_as_hardware(tmp_path, options):
-    example = fm.SIMULATION_DEFAULT.parents[1] / "panda_cartesian_move.example.json"
+    example = fm.SIMULATION_DEFAULT.parents[2] / "maintenance/configs/panda_cartesian_move.example.json"
     copied = tmp_path / "site.json"
     copied.write_bytes(fm.SIMULATION_DEFAULT.read_bytes())
     for path in (fm.SIMULATION_DEFAULT, copied, example):
@@ -275,8 +275,9 @@ def test_private_configuration_git_boundary():
     assert git("ls-files", "configs/local/").stdout == b""
     for path in ("experts/unregistered/best.pt", "experts/reach/final.pt", "configs/lab.env.bak", "configs/hammer.limits.json", "models/hammer_body_yoloseg_best.pt"):
         assert git("check-ignore", "--no-index", "-q", path).returncode == 0
+    assert git("ls-files", "--error-unmatch", "maintenance/configs/panda_cartesian_move.example.json").returncode == 0
     assert git("ls-files", "-ci", "--exclude-standard").stdout == b""
-    for name in ("defaults/simulation.json", "panda_cartesian_move.example.json", "lab.env.example",
+    for name in ("defaults/simulation.json", "lab.env.example",
                  "lab_hammer_limits.example.json", "lab_cad/hammer_body.obj", "lab_yolo_registry.json"):
         assert git("check-ignore", "--no-index", "-q", "configs/" + name).returncode == 1
 

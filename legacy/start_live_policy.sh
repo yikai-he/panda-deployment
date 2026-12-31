@@ -190,7 +190,7 @@ try:
             if not explicit_ros:
                 if policy["task"] != TASK:
                     raise ValueError("select an explicit ROS policy YAML for this task")
-                template = Path("configs/policy_push_cube_ros_smoke.yaml")
+                template = Path("legacy/configs/policy_push_cube_ros_smoke.yaml")
                 state = yaml.safe_load(template.read_text(encoding="utf-8"))["robot_state"]
                 if state["source"] != "ros1" or state["tcp_reference"] != "ee_proxy":
                     raise ValueError(f"{template} must use ros1 and an explicit ee_proxy")

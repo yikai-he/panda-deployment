@@ -75,7 +75,7 @@ def setup(tmp_path, monkeypatch, request):
     if param in ("preview", "reach-preview"):
         config_name = ("policy_reach_cube_ros_smoke.yaml" if param == "reach-preview"
                        else "policy_push_cube_ros_smoke.yaml")
-        config = Path(hardware.__file__).resolve().parents[1] / "configs" / config_name
+        config = Path(hardware.__file__).resolve().parents[1] / "legacy" / "configs" / config_name
         preview_adapter = hardware.load_preview_adapter(config)
 
     def serve():

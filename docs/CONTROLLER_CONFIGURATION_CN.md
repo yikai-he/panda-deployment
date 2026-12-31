@@ -19,7 +19,7 @@
 
 ## 现场文件
 
-从[空白模板](../configs/panda_cartesian_move.example.json)另存到本地私有目录，仅在尚无现场文件时创建。用现场批准值填入，选填项若不使用应删除对应键，不能保留 null。现场文件不填写 offline_only、configuration_source 或 execution_mode。示例采用平铺结构。沿用嵌套 safety 时，工作区、position_limits、规划参数、measured_ee_speed_limit_m_s、max_state_age_ns、watchdog_timeout_ns 从 safety 读取，其余表中字段放在根对象。
+从[空白模板](../maintenance/configs/panda_cartesian_move.example.json)另存到本地私有目录，仅在尚无现场文件时创建。用现场批准值填入，选填项若不使用应删除对应键，不能保留 null。现场文件不填写 offline_only、configuration_source 或 execution_mode。示例采用平铺结构。沿用嵌套 safety 时，工作区、position_limits、规划参数、measured_ee_speed_limit_m_s、max_state_age_ns、watchdog_timeout_ns 从 safety 读取，其余表中字段放在根对象。
 
 | 参数 | 离线默认或有效值 | 实机要求及单位 |
 |---|---|---|
@@ -36,7 +36,7 @@
 | max_state_age_ns、watchdog_timeout_ns | 有效上限 100000000 ns | 可选，正整数，与已有 100 ms 上限一起取最小值 |
 | motion_timeout_s、position_tolerance_m | 60 s、0.00025 m | 普通模式可选，后者为预览容差，上限 0.25 mm |
 
-**所有离线数值都是研究参考，未经现场批准。** 离线 JSON 沿用 approved_dynamics 字段表达原研究的三项合量。实机不会从该文件继承任何数值。控制器拒绝非空 `--reset-config`。[静态模板](../configs/episode_reset.example.json)和[动态模板](../configs/episode_reset_dynamic.example.json)仅供 `./scripts/panda_reset --dry-run` 离线路线检查。
+**所有离线数值都是研究参考，未经现场批准。** 离线 JSON 沿用 approved_dynamics 字段表达原研究的三项合量。实机不会从该文件继承任何数值。控制器拒绝非空 `--reset-config`。[静态模板](../maintenance/configs/episode_reset.example.json)和[动态模板](../maintenance/configs/episode_reset_dynamic.example.json)仅供 `./scripts/panda_reset --dry-run` 离线路线检查。
 
 ## Franky 规划因子
 
@@ -86,3 +86,23 @@ PY
 文件不存在、必填字段缺失、限值非正或非有限、动力学不完整、残留 max_step_m 均会报错。禁止将带离线标记的文件用于硬件，即使已改名。通过格式校验不代表现场批准，也不授予运动权限。修改现场 JSON 后需重新启动控制器加载。
 
 `configs/local/` 已被 .gitignore 排除，目前无受跟踪文件。用 `git check-ignore -v configs/local/panda_cartesian_move.json` 和 `git ls-files configs/local/` 检查，后者应为空。正常更新代码会保留未跟踪的私有文件。不要强制添加，另行备份，避免使用会清除忽略文件的清理命令。
+
+## Cartesian Home 与转腕
+
+任务 Home 在控制器启动时准备。先在仓库根目录运行 `./scripts/panda_reset --cartesian-home --task button` 查看绝对目标，加 `--check-sdk` 可离线检查 SDK 构造器。实际动作需要在[任务启动](LAB_TASKS_CN.md#控制器启动时的任务-home)时逐次核对并确认。直接 Cartesian 运动和旧版七关节复位入口已移除。
+
+只需把 Button 夹爪转回 MA 0° 时，使用[独立回零](LAB_TASKS_CN.md#button-固定转腕与独立回零)。该操作要求夹爪已张开且 EE 位于 Home XYZ，不会规划接近路径。异常停机见[停机与交接](REAL_DEPLOYMENT_CN.md#7-停止与交接)。
+
+### 首次实机验证记录（历史版本）
+
+版本 `7699ca3`，前序实验为 8 步 Base X 往返。下表来自独立脚本的 `start_state` 和 `completed`，坐标为 Robot Base 下的 EE。上一回合停止反馈与复位启动时的测量时刻不同。
+
+| 项目 | 复位启动 | 完成 | 目标或容差 |
+|---|---:|---:|---:|
+| X（mm） | 435.355 | 434.696 | 435.000 |
+| Y（mm） | −37.756 | −37.864 | −38.000 |
+| Z（mm） | 147.348 | 148.557 | 149.000 |
+| 到 Home 的距离（mm） | 1.707 | 0.554 | ≤ 1.000 |
+| 姿态误差（°） | 0.0938 | 0.0656 | ≤ 0.1146 |
+
+该次实测角度终值为 0.001145 rad。现场使用 10 mm/s 规划与实测速度上限、25 mm/s² 规划加速度、250 mm/s³ 规划 Jerk、45 mm 跟踪阈值、60 s 超时，碰撞参数为 20 N·m 和 30 N。数值用于复现实验记录，不能直接套用到其他安装。一次短程成功无法证明长距离返回、绕障、重复精度或紧急制动性能。

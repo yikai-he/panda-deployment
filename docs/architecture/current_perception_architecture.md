@@ -101,7 +101,7 @@ is independent of `ObjectPoseEstimate.valid`.
 Use a stand-alone configuration as shown below. Matrices may be three diagonal
 entries or a symmetric 3×3 matrix. `R` is positive definite, and `D` and the
 initial covariances are positive semidefinite.
-[Experimental YAML](../../configs/legacy/state_estimation_shadow.yaml)
+[Experimental YAML](../../legacy/configs/state_estimation_shadow.yaml)
 
 | Parameter | Meaning and initial experimental value |
 |---|---|

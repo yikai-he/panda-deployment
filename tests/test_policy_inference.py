@@ -331,7 +331,7 @@ def test_replay_cli_reads_recorded_frames_and_logs_actions(tmp_path, monkeypatch
     monkeypatch.setattr(replay_perception, "build_pipeline", lambda *_, **_kw: pipeline)
     output = tmp_path / "result"
     args = ["--input", str(episode), "--output", str(output), "--policy-config", str(diagnostic_policy.path),
-            "--config", str(ROOT / "configs" / "legacy" / "perception.yaml")]
+            "--config", str(ROOT / "legacy" / "configs" / "perception.yaml")]
     assert replay_perception.main(args) == 0
     records = [json.loads(line) for line in (output / "policy_results.jsonl").read_text().splitlines()]
     assert len(records) == 2 and records[0]["timestamp_ns"] == 100
@@ -575,7 +575,7 @@ def test_ros_state_real_checkpoint_produces_repeatable_action(tmp_path):
     if not ARTIFACT.is_dir():
         pytest.skip("trained deployment artifact unavailable")
     pytest.importorskip("torch")
-    config = yaml.safe_load((ROOT / "configs" / "policy_push_cube_ros_smoke.yaml").read_text())
+    config = yaml.safe_load((ROOT / "legacy" / "configs" / "policy_push_cube_ros_smoke.yaml").read_text())
     config.update(artifact=str(ARTIFACT))
     config["robot_state"]["ipc_directory"] = str(tmp_path)
     config_path = tmp_path / "policy.yaml"

@@ -140,7 +140,7 @@ Before inference, record versions and asset hashes:
 ```python
 import yaml
 
-source = Path("/content/panda-deployment/configs/legacy/perception_v7_red_cube.yaml")
+source = Path("/content/panda-deployment/legacy/configs/perception_v7_red_cube.yaml")
 config = yaml.safe_load(source.read_text())
 config["models"]["yolo_weights"] = str(YOLO_WEIGHTS)
 config["models"]["mesh"] = str(CUBE_MESH)

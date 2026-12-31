@@ -67,7 +67,7 @@ def test_dry_run_rejects_an_invalid_return_before_connecting(reset_files, monkey
 
 
 def test_reference_template_contains_no_executable_target():
-    template = Path(hardware.__file__).resolve().parents[1] / "configs/episode_reset.example.json"
+    template = Path(hardware.__file__).resolve().parents[1] / "maintenance/configs/episode_reset.example.json"
     data = json.loads(template.read_text())
     assert data["entry_ee_position_base_m"] is None
     assert data["initial_ee_position_base_m"] is None

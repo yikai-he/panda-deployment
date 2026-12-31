@@ -2,11 +2,11 @@
 
 > 历史记录，文中的版本、限位与命令仅供追溯。实机操作请使用[当前日常手册](../../docs/DAILY_STARTUP.md)。
 
-当前实机使用[任务 Home 与 Button 回零](../../docs/CARTESIAN_HOME_CN.md)。本页保留旧回放与模拟验证资料。旧版七关节 Home 已移除。
+当前实机使用[任务 Home 与 Button 回零](../../docs/CONTROLLER_CONFIGURATION_CN.md#cartesian-home-与转腕)。本页保留旧回放与模拟验证资料。旧版七关节 Home 已移除。
 
 ## RTX 4090
 
-复位不需要启动感知、Reader、SAC 或动作发送端。若 ROS Master 或 Robotiq 驱动在这台电脑上运行，保持现场已有服务。后续 L515 推理使用 [环境模板](../../configs/legacy/lab_reach_l515.env.example) 和 [任务模板](../../configs/legacy/policy_reach_cube_l515.example.yaml)。对应的私有文件为 configs/local/lab.env 和 configs/local/policy_reach_cube.yaml。感知文件、标定和模型另行保留。使用 L515 时显式指定 `--camera l515`。
+复位不需要启动感知、Reader、SAC 或动作发送端。若 ROS Master 或 Robotiq 驱动在这台电脑上运行，保持现场已有服务。后续 L515 推理使用 [环境模板](../../legacy/configs/lab_reach_l515.env.example) 和 [任务模板](../../legacy/configs/policy_reach_cube_l515.example.yaml)。对应的私有文件为 configs/local/lab.env 和 configs/local/policy_reach_cube.yaml。感知文件、标定和模型另行保留。使用 L515 时显式指定 `--camera l515`。
 
 ## OptiPlex 7040
 
@@ -35,4 +35,4 @@ print(adapter.policy_task, "dynamic" if plan.dynamic else "fixed", "Cartesian EE
 PY
 ```
 
-[现有固定路线离线预览](../../docs/CARTESIAN_HOME_CN.md) 需要传入实际 EE 起点。动态路线还需要现场验证器。交互命令 `./scripts/panda_reset` 依赖本机已加载 reset_config 的 action-xyz 或 action-task 控制器及夹爪反馈。它会先停止策略，确认后能移动机械臂并恢复夹爪。不要用它进行纯离线预检。
+[现有固定路线离线预览](../../docs/CONTROLLER_CONFIGURATION_CN.md#cartesian-home-与转腕) 需要传入实际 EE 起点。动态路线还需要现场验证器。交互命令 `./scripts/panda_reset` 依赖本机已加载 reset_config 的 action-xyz 或 action-task 控制器及夹爪反馈。它会先停止策略，确认后能移动机械臂并恢复夹爪。不要用它进行纯离线预检。

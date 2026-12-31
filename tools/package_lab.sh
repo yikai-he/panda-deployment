@@ -11,7 +11,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/$name"
 git archive "$commit" -- CMakeLists.txt package.xml pyproject.toml README.md \
     configs docs experts launch maintenance models/README.md native scripts src \
-    ':!configs/local' ':!configs/legacy' |
+    ':!configs/local' |
     tar -xf - -C "$tmp/$name"
 printf '%s\n' "$commit" > "$tmp/$name/LAB_COMMIT"
 tar -czf "$tmp/$name.tar.gz" -C "$tmp" "$name"

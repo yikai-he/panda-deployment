@@ -56,8 +56,8 @@ Reach 摆放工具可使用 `python3 reach_eval/place.py --plan configs/defaults
 | `reach` | 闭合 | 固定闭合 | 40 mm 方块 |
 | `push_cuboid` | 张开 | 策略控制 | 核对长方体朝向和 Base +X 方向默认 150 mm 的目标 |
 | `button` | 闭合 | 固定闭合 | 按钮释放，开合轴沿 Base X，MA Home 0° |
-| `window_open` | 张开 | 策略控制 | [全关单点采集，沿 Base +X 开窗](WINDOW_OPEN_CN.md)，EE +90° |
-| `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](WINDOW_CLOSE_CN.md)，EE +90° |
+| `window_open` | 张开 | 策略控制 | [全关单点采集，沿 Base +X 开窗](TASK_SETUP_CN.md#window-open)，EE +90° |
+| `window_close` | 张开 | 策略控制 | [打开 80 mm 后采一组 10 帧](TASK_SETUP_CN.md#window-close)，EE +90° |
 | `hammer` | 张开 | 策略控制 | 钉盘自动采零、MA Home 0°，开合轴沿 Base X |
 
 日常操作统一见[启动、预演、单轮评估及停止](DAILY_STARTUP.md)。控制器准备阶段可能开合夹爪、回位或转腕，尚不能使用 `lab TASK stop`。每次启动前核对[现场条件与停机措施](REAL_DEPLOYMENT_CN.md)。项目只接受通过指纹校验的 `.runtime/franky-091-review1`，不会回退到系统安装。
@@ -228,7 +228,7 @@ setup_from: ../../../outputs/setup_001/setup.json
 
 **稳定性判定**使用 8 Hz 决策时钟上的不同时间戳样本。所有任务每个定位阶段采集 10 帧（约 1.1 秒），至少保留 9 帧且有效样本跨度至少 1 秒。只使用新鲜、与机器人状态对齐且已跟踪的位姿。逐轴按中位数和 MAD 剔除离群点，阈值取 1 mm 与 3.5 × 1.4826 × MAD 的较大值。每个物体的最近两帧都必须有效。XY 各轴标准差不超过 2 mm，Z 不超过 3 mm，前后半段均值距离不超过 2 mm。用保留点的均值作为中心。旋转仅记录最后有效帧，复用检查只比较位置，朝向需人工核对。
 
-丢失、重注册、状态未对齐或采样间隔超过 0.5 秒会清空采样窗口。Reach 首次采样限时 120 秒，其余采样阶段限时 15 秒，模型加载和两次摆放之间等待确认的时间除外。初始化时提前授权、就绪后机器人会话或相机流变化、首个动作前检测到物体偏移超过 10 mm 会中止。仅 Reach 支持在未授权且同一相机流的情况下恢复跟踪并复查 10 个稳定样本，详见[Reach 三步启动](REACH_QUICK_CN.md)。其他任务就绪后丢失跟踪仍会中止。检查画面、标定、状态反馈和摆放后，用新目录重新运行。稳定性不能排除系统性标定误差或持续误识别。`setup_valid` 只记录采集检查结果，运动仍须独立授权。
+丢失、重注册、状态未对齐或采样间隔超过 0.5 秒会清空采样窗口。Reach 首次采样限时 120 秒，其余采样阶段限时 15 秒，模型加载和两次摆放之间等待确认的时间除外。初始化时提前授权、就绪后机器人会话或相机流变化、首个动作前检测到物体偏移超过 10 mm 会中止。仅 Reach 支持在未授权且同一相机流的情况下恢复跟踪并复查 10 个稳定样本，详见[Reach 三步启动](TASK_SETUP_CN.md#reach)。其他任务就绪后丢失跟踪仍会中止。检查画面、标定、状态反馈和摆放后，用新目录重新运行。稳定性不能排除系统性标定误差或持续误识别。`setup_valid` 只记录采集检查结果，运动仍须独立授权。
 
 ## 实时目标显示
 
@@ -256,7 +256,7 @@ python3 scripts/lab_perception.py --task push_cube --live configs/local/camera.y
 - 初始化自动显示采样进度和原始样本各轴标准差，多物体时各轴取最大值。过滤后的结果见 `setup.json`。就绪后显示冻结目标的 Base 坐标。执行时自动隐藏初始化统计。只采集模式完成时窗口自动退出，可打开 `setup.png` 复查。
 - 执行期间显示任务、步数、距离或剩余深度和累计 `Episode success`。调试视图中的 `In goal` 表示当前几何条件成立，`Confirmed` 表示达到连续帧要求。跟踪丢失、过期或未对齐时显示红色状态，隐藏无效测量。目标标记仍可见。
 - 窗口使用同一次决策的 RGB 和状态，最多 8 Hz。独立 OpenCV 进程只保留一帧待显示数据，处理不及时会跳帧。需要带 GUI 的 OpenCV，无桌面时可直接省略该选项。窗口也可用于异步 `--live --episode` 诊断。
-- **在窗口按 Q、Esc 或关闭窗口只结束显示，机器人仍可能继续运动。** 授权、停机和急停均沿用[控制器流程](PANDA_HARDWARE_ROS.md#启动与授权)。
+- **在窗口按 Q、Esc 或关闭窗口只结束显示，机器人仍可能继续运动。** 授权、停机和急停均沿用[控制器流程](DAILY_STARTUP.md#3-准备控制器)。
 
 ## 实验日志
 
@@ -351,7 +351,7 @@ Reach 实机使用[六任务启动入口](#六个-expert-共用的启动入口)�
 
 ### Push Cuboid 摆放和姿态
 
-[查看摆放俯视图](push_cuboid_placement.png) · [下载 A4 实际尺寸模板](push_cuboid_placement.pdf)
+[查看摆放俯视图](../maintenance/placement/push_cuboid_placement.png) · [下载 A4 实际尺寸模板](../maintenance/placement/push_cuboid_placement.pdf)
 
 从 Home 夹爪中心在桌面的投影沿 Base +X 量 95 mm，保持 Y 不变，即为建议摆放中心。
 

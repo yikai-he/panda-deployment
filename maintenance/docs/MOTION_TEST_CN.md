@@ -6,7 +6,7 @@
 
 只适用于 Phase 6F 的 lab-v3 Reach。无需 4090、SAC 权重、相机、FoundationPose 或 ROS Reader。正式执行仍需本机 ROS Master、已就绪的 Robotiq、Hardware Controller、现场授权及批准的参数。不要同时运行其他控制器、复位或动作发送端。
 
-[实机部署与环境](../../docs/REAL_DEPLOYMENT_CN.md) · [回合间复位](../../docs/CARTESIAN_HOME_CN.md)
+[实机部署与环境](../../docs/REAL_DEPLOYMENT_CN.md) · [回合间复位](../../docs/CONTROLLER_CONFIGURATION_CN.md#cartesian-home-与转腕)
 
 ## 先准备停止
 

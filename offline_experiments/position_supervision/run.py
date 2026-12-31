@@ -158,7 +158,7 @@ def main():
     out.mkdir(parents=True,exist_ok=False)
     print(out,flush=True)
     (out/'config.json').write_text(json.dumps(cfg,indent=2))
-    files = list(HERE.glob('*.py')) + list((ROOT/'configs').glob('policy_*cube_ros_smoke.yaml'))
+    files = list(HERE.glob('*.py')) + list((ROOT/'legacy/configs').glob('policy_*cube_ros_smoke.yaml'))
     meta = dict(matplotlib=version('matplotlib'),parent_commit='1d31638',selected=selected,python=platform.python_version(),numpy=np.__version__,yaml=yaml.__version__,
                 baseline_sha256=digest(ROOT/'tests/controller_1d31638.json'),
                 source={str(f.relative_to(ROOT)):digest(f) for f in files})

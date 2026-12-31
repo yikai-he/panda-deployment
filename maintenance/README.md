@@ -27,3 +27,5 @@
 ## 历史记录
 
 [首次平移](docs/PANDA_FIRST_MOVE.md) · [运动与工作空间测试](docs/MOTION_TEST_CN.md) · [复位预检](docs/RESET_PREFLIGHT_CN.md)
+
+[独立维护模板](configs/)用于路线和单轴运动检查。[摆放资料](placement/)保留原始 PNG 与可打印 PDF。历史图纸可能使用旧坐标或旧夹具，现场以[当前任务手册](../docs/LAB_TASKS_CN.md)为准。

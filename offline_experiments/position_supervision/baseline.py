@@ -17,7 +17,7 @@ RAW = NS(joint_contact=(0,)*7, joint_collision=(0,)*7,
 
 
 def adapter(task):
-    path = ROOT / 'configs' / f'policy_{task.lower()}_cube_ros_smoke.yaml'
+    path = ROOT / 'legacy/configs' / f'policy_{task.lower()}_cube_ros_smoke.yaml'
     data = yaml.safe_load(path.read_text())
     offset = np.eye(4)
     offset[:3, 3] = data['robot_state']['tcp_offset_ee_m']

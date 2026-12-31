@@ -1,5 +1,5 @@
 # Experimental profile: legacy-v7 settings plus periodic YOLO/CAD-center drift checks.
-# The original configs/legacy/perception_v7_red_cube.yaml remains the immutable baseline.
+# The original legacy/configs/perception_v7_red_cube.yaml remains the immutable baseline.
 object_id: red_cube
 source: {min_depth_m: 0.1, max_depth_m: 3.0}
 models:

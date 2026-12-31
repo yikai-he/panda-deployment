@@ -85,7 +85,7 @@ EE 和 TCP。无效或过期时 `action` 为 `null`。JSONL 的 `policy.robot_st
 旧协议的 `raw_pose7` 留空。Reader 用 4090 的本机单调时钟判断接收新鲜度，控制端时间随样本保留。
 缺少夹爪宽度时，Policy 记录 `robot_gripper_unavailable`，感知与遥测仍可运行。
 启用 Robotiq 反馈时，Reader 接收控制端估计的米制开度，Observation 仍沿用训练的开度归一化。
-[双机启动与验收](PANDA_HARDWARE_ROS.md#双机只读状态验收) · [Robotiq 反馈](PANDA_HARDWARE_ROS.md#同一-master-上读取-robotiq-反馈)
+[双机启动与验收](REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查) · [Robotiq 反馈](REAL_DEPLOYMENT_CN.md#2-optiplex-环境与夹爪)
 
 两个启动入口共用 `configs/local/lab.env` 中的固定私有目录。Reader 以前台
 进程运行，正常停止和重启均沿用同一 IPC 地址。首次设置、日常命令、输出目录

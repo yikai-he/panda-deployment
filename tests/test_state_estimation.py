@@ -19,7 +19,7 @@ from legacy import live_perception, replay_perception
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SHADOW = ROOT / "configs" / "legacy" / "state_estimation_shadow.yaml"
+SHADOW = ROOT / "legacy" / "configs" / "state_estimation_shadow.yaml"
 CAMERA_FRAME = "camera_color_optical_frame"
 STAGING = (
     (TrackingStatus.REGISTERED, 0.02), (TrackingStatus.TRACKED, 0.30),
@@ -112,7 +112,7 @@ def policy_config(tmp_path, *, state_directory=None):
     if not artifact.is_dir():
         pytest.skip("real CPU actor artifact unavailable")
     template = "policy_push_cube_smoke.yaml" if state_directory is None else "policy_push_cube_ros_smoke.yaml"
-    config = yaml.safe_load((ROOT / "configs" / template).read_text())
+    config = yaml.safe_load((ROOT / "legacy" / "configs" / template).read_text())
     config["artifact"] = str(artifact)
     if state_directory is not None:
         config["robot_state"]["ipc_directory"] = str(state_directory)
@@ -139,7 +139,7 @@ def test_replay_shadow_and_explicit_disabled_match_raw_cpu_policy(tmp_path, mock
     outputs = []
     for name, config in [("omitted", None), ("disabled", disabled_config), ("shadow", SHADOW)]:
         output = tmp_path / name
-        args = ["--config", str(ROOT / "configs/legacy/perception.yaml"), "--input", str(episode),
+        args = ["--config", str(ROOT / "legacy/configs/perception.yaml"), "--input", str(episode),
                 "--output", str(output), "--policy-config", str(policy_path)]
         if config is not None:
             args.extend(("--state-estimation-config", str(config)))
@@ -192,7 +192,7 @@ def test_live_shadow_preserves_ros_policy_values_failures_and_history(tmp_path, 
 
     monkeypatch.setattr(live_perception, "LiveFrameSource", ScriptedSource)
     for name in ("old", "shadow"):
-        args = ["--config", str(ROOT / "configs/legacy/perception.yaml"), "--backend", "mock:camera",
+        args = ["--config", str(ROOT / "legacy/configs/perception.yaml"), "--backend", "mock:camera",
                 "--output", str(tmp_path / name), "--policy-config", str(policy_path)]
         if name == "shadow":
             args.extend(("--state-estimation-config", str(SHADOW)))
@@ -229,7 +229,7 @@ def test_shadow_log_and_replay_outputs_cannot_be_overwritten(tmp_path):
 
 
 def test_lab_validator_forwards_the_optional_config_to_replay(tmp_path, monkeypatch):
-    config = yaml.safe_load((ROOT / "configs/legacy/perception_lab_4090.yaml").read_text())
+    config = yaml.safe_load((ROOT / "legacy/configs/perception_lab_4090.yaml").read_text())
     for path in ("estimater.py", "cube.obj", "yolo.pt"):
         (tmp_path / path).write_text("mock asset")
     config["models"].update(foundationpose_repository=str(tmp_path), mesh=str(tmp_path / "cube.obj"),

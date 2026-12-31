@@ -86,6 +86,8 @@ mkdir -p configs/local
 
 ## 3. 状态发布与启动检查
 
+同一时间只有一个客户端可以占用 FCI。4090 的 `configs/local/lab.env` 必须使用相同的 Master、本机 `ROS_IP`、`ROS_STATE_TOPIC=/panda_hardware/state` 和当前用户私有的 `ROS_STATE_DIR`。确认同一 Master 上的 Robotiq 反馈持续更新。
+
 确保旧 MA 节点、echo、独立 Home 及其他 FCI 客户端已退出。按[只读检查](DAILY_STARTUP.md#2-验证状态流)获取一次性状态。核对采样、机器人状态、工具配置和现场条件。仅在任务控制器启动后检查持续发布的 ROS 状态。
 
 ```bash
@@ -99,7 +101,7 @@ rostopic hz /panda_hardware/state
 
 ## 5. 4090 感知与推理
 
-先做[感知与模型检查](LAB_PERCEPTION_CN.md)。正式会话按[日常启动](DAILY_STARTUP.md)操作。只使用一个相机进程和一个动作发送端，任务 READY 后复核现场图并在 Opti 本地授权。
+先做[感知与模型检查](LAB_PERCEPTION_CN.md)。正式会话按[日常启动](DAILY_STARTUP.md)操作。策略管理本轮 Reader 和动作发送。只使用一个相机进程，勿同时启动旧 Reader 或第二个策略实例。**正式模式下启动 Policy 即授权，READY 通过后自动执行一轮。** 需先核对 setup.png 时按[预演步骤](DAILY_STARTUP.md#4-新权重首次现场复核)启动控制器。预演期间初始化仍可运动。
 
 ## 6. Reach 实机闭环待验收
 

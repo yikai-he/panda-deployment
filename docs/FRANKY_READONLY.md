@@ -3,7 +3,7 @@
 独立适配器借用既有所有者的 `Robot.state`，也可解析 libfranka 0.9.2 官方
 `echo_robot_state` 的输出。两者都产出独立诊断记录，`execution_disabled` 恒为
 `true`。本机 ROS 硬件节点复用同一读数解析。速度估计或夹爪开度缺失时发布
-`null`。 [硬件节点指南](PANDA_HARDWARE_ROS.md)
+`null`。 [硬件节点指南](REAL_DEPLOYMENT_CN.md#3-状态发布与启动检查)
 
 ## Franky 与 libfranka 版本
 
@@ -50,7 +50,7 @@ Franky v0.9.1 wheel 没有暴露用于独立计算 `J(q) @ dq` 的 Model API。�
   夹爪状态、物体检测状态及故障的原始寄存器。
 - 此解析器把 `width_measured_m` 和 `width_estimated_m` 留空。启用了 Robotiq 反馈的
   Hardware Controller 可另用现场经验公式计算 `gripper_width_m`。物理指尖间距仍需独立测量。
-  [同一 Master 上读取 Robotiq 反馈](PANDA_HARDWARE_ROS.md#同一-master-上读取-robotiq-反馈)
+  [同一 Master 上读取 Robotiq 反馈](REAL_DEPLOYMENT_CN.md#2-optiplex-环境与夹爪)
   [输入消息](https://github.com/ros-industrial-attic/robotiq/blob/master/robotiq_2f_gripper_control/msg/Robotiq2FGripper_robot_input.msg)
   · [Robotiq 2F 手册](https://assets.robotiq.com/website-assets/support_documents/document/online/2F-85_2F-140_Instruction_Manual_Gen_HTML_20190619.zip/2F-85_2F-140_Instruction_Manual_Gen_HTML/Content/4.%20Control.htm)
 

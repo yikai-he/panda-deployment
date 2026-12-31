@@ -12,7 +12,7 @@ from scripts import panda_hardware_controller as hardware
 
 
 def reach_submission_fixture(*, pitch=0.0):
-    config = Path(hardware.__file__).resolve().parents[1] / "configs/policy_reach_cube_ros_smoke.yaml"
+    config = Path(hardware.__file__).resolve().parents[1] / "legacy/configs/policy_reach_cube_ros_smoke.yaml"
     adapter = hardware.load_preview_adapter(config)
     associated = RobotMeasurement(time.time_ns(), (0.42378154, -0.03720713, 0.20778079), (0, 0, 0, 1),
                                            (0,) * 7, (0,) * 7, (0,) * 6, 0.04)

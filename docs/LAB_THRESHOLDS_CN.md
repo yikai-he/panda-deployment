@@ -57,6 +57,10 @@
 | 正常末步制动 | 原生模块沿用上述平移动力学，旋转每轴 0.125 rad/s、0.2 rad/s²、100 rad/s³。规划时长 < 1.97 s，速度范数 ≤ 80 mm/s，终点额外保持 20 个回调，复核 EE 和各 TCP 边界。SDK 退出后须有时间推进的 Idle 及关节静止反馈 |
 | 诊断告警 | 接纳或观测间隔 > 1.5 周期即 187.5 ms。跟踪趋势每 ≥ 50 ms 取样，5 点严格上升且净增 > 0.5 mm 告警。目标剩余距离 > 0.5 mm 且至少 500 ms 内极差 ≤ 0.5 mm 提示停滞 |
 
+六个实机任务在动作执行模式下共用速度、跟踪误差、活动目标距离和运动趋势预警。速度在读取有效状态后统计，距离与趋势在正常运动监督通过后统计。连续预警合并为一次起始事件和周期提醒，恢复时单独记录。回合摘要的 `warning_summary` 统计命中样本，`diagnostic_errors` 统计诊断异常，`dropped_events` 统计丢弃事件。Reach 另有目标判定和动作间隔诊断。
+
+预警输出失败不会将有效状态判为读取失败。超过停止阈值的样本可能在距离预警统计之前触发停车，判定中断原因时应读取 `primary_failure_code` 和 `primary_failure_reason`。末步制动和末步夹爪等待共用状态检查，等待夹爪时另要求 Idle 且关节静止。
+
 源码：[任务参数](../src/panda_deployment/lab_tasks.py) · [动作映射](../src/panda_deployment/action_adapter.py) · [策略坐标](../src/panda_deployment/policy.py) · [制动](../native/final_brake/brake.hpp) · [告警](../src/panda_deployment/motion_warnings.py)
 
 ## 4. 转腕与夹爪

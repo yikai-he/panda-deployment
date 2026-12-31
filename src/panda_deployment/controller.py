@@ -163,12 +163,6 @@ class Controller:
                 robot_mode=sample.robot_mode, commanded_ee_quaternion_base_xyzw=orientation,
             )
             self.sample = sample
-            if self.diagnostics.open and self.diagnostics.policy in MEASURED_POLICIES:
-                if self.diagnostics.policy in DYNAMIC_POLICIES:
-                    self.diagnostics.peak_tracking_m = max(
-                        self.diagnostics.peak_tracking_m, math.dist(sample.ee_position_base_m, self.commanded_position))
-                self.diagnostics.observe_command(previous_commanded, previous, sample,
-                                                 self.limits.measured_ee_speed_warning_m_s)
         except Exception as exc:
             self.diagnostics.fail(reason, exc)
             status = self.status
@@ -182,6 +176,10 @@ class Controller:
                     self.log.exception("Franky state read failed in controller status %s (%s)", status, reason)
         else:
             self.read_failed = False
+            if self.diagnostics.open and self.diagnostics.policy in MEASURED_POLICIES:
+                self.diagnostics.observe_command(previous_commanded, previous, sample,
+                                                 self.limits.measured_ee_speed_warning_m_s,
+                                                 commanded=self.commanded_position)
             if self.contact_trace is not None and self.diagnostics.open:
                 self.contact_trace.observe_sample(sample, self.diagnostics)
 
@@ -462,7 +460,7 @@ class Controller:
         commanded, _ = commanded_pose(self.raw)
         tracking_error = math.dist(actual, commanded)
         if tracking_error > self.limits.tracking_error_limit_m:
-            self.log.warning("Reach measured-to-commanded EE tracking error %.6g exceeds %.6g m",
+            self.log.warning("Lab measured-to-commanded EE tracking error %.6g exceeds %.6g m",
                              tracking_error, self.limits.tracking_error_limit_m)
             self.diagnostics.fail("tracking_error_limit", "measured_to_commanded_ee_m > tracking_error_limit_m")
             self.stop("tracking_error_limit")
@@ -553,13 +551,16 @@ class Controller:
                               stage=stage, reason=reason, status=self.status,
                               stop_requested=requested, stop_confirmed=confirmed)
 
-    def _brake_sample(self, previous):
+    def _brake_sample(self, previous, *, waiting_for_gripper=False):
         sample = self.reader.read_state()
         check_sample_timing(sample, previous, self.limits)
         check_motion_safety(sample, self.raw, self.limits, active=True)
+        if waiting_for_gripper and (sample.robot_mode != "Idle" or stationary_issue(sample.joint_velocities_rad_s)):
+            raise RuntimeError("arm lost stationary confirmation during final gripper wait")
         commanded, _ = commanded_pose(self.raw)
         if math.dist(sample.ee_position_base_m, commanded) > self.limits.tracking_error_limit_m:
-            raise RuntimeError("tracking error during final stop")
+            phase = "final gripper wait" if waiting_for_gripper else "final stop"
+            raise RuntimeError(f"tracking error during {phase}")
         check_motion_envelope(sample, self.start, self.command.target_ee_position_base_m,
                               self.limits, stream=True)
         return sample
@@ -675,17 +676,7 @@ class Controller:
                     issue = window_check()
                     while defer_grip and issue == "gripper_pending":
                         time.sleep(POLL_S)
-                        previous = sample
-                        sample = self.reader.read_state()
-                        check_sample_timing(sample, previous, self.limits)
-                        check_motion_safety(sample, self.raw, self.limits, active=True)
-                        if sample.robot_mode != "Idle" or stationary_issue(sample.joint_velocities_rad_s):
-                            raise RuntimeError("arm lost stationary confirmation during final gripper wait")
-                        commanded, _ = commanded_pose(self.raw)
-                        if math.dist(sample.ee_position_base_m, commanded) > self.limits.tracking_error_limit_m:
-                            raise RuntimeError("tracking error during final gripper wait")
-                        check_motion_envelope(sample, self.start, self.command.target_ee_position_base_m,
-                                              self.limits, stream=True)
+                        sample = self._brake_sample(sample, waiting_for_gripper=True)
                         issue = window_check()
             except Exception as exc:
                 confirmed = False
@@ -706,9 +697,9 @@ class Controller:
             horizon = issue is None and self.fault_reason is None
             diag.window_geometry = diag.geometry(self.sample)
         if (confirmed and not interrupt_failed and snapshot
-                and (diag.warnings or diag.policy in DYNAMIC_POLICIES)):
+                and (diag.is_reach or diag.policy in DYNAMIC_POLICIES)):
             diag.stop_observation(self.sample, sample, snapshot[0])
-        if diag.open and diag.warnings and confirmed and not interrupt_failed:
+        if diag.open and diag.is_reach and confirmed and not interrupt_failed:
             diag.endpoint(sample)
         if accepted and self.streaming:
             self.log_termination("complete" if not self.fault_reason else "failed",

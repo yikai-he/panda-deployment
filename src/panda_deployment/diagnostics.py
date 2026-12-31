@@ -9,7 +9,7 @@ from typing import Optional, TYPE_CHECKING
 from .task_progress import episode_outcome
 from .perception.transforms import transform_point
 from .motion_warnings import NEAR_FRACTION, ReachWarnings
-from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, LAB_REACH_RADIUS_M, STREAM_POLICIES
+from .lab_tasks import DYNAMIC_POLICIES, DYNAMIC_TCP_TARGET_MARGIN_M, HARDWARE_POLICIES, LAB_REACH_RADIUS_M, STREAM_POLICIES
 from .control_protocol import LAB_REACH_TASK, REACH_TASKS, XYZ
 from .franky_motion import ActiveTargetError, ee_distances, translation_delta
 
@@ -238,9 +238,10 @@ class EpisodeDiagnostics:
         self.final_submitted = self.final_joined = self.final_idle = self.endpoint_geometry = None
         self.first_inside_step = self.final_timeout_phase = None
         self.dropped_events = self.diagnostic_errors = 0
+        self.is_reach = mode == "action-task" and policy in REACH_TASKS
         self.warnings = (ReachWarnings(self.event, LAB_REACH_RADIUS_M if policy == LAB_REACH_TASK else .05)
-                         if mode == "action-task" and policy in REACH_TASKS else None)
-        if self.warnings:
+                         if self.is_reach or (mode == "action-task" and policy in HARDWARE_POLICIES) else None)
+        if self.is_reach:
             self.event("INFO", "authorized", steps=authorized)
 
     def record_final_grip(self, sample, now, phase, issue, grip_sent, grip_sent_ns, task_settings, last_message_ns):
@@ -303,7 +304,7 @@ class EpisodeDiagnostics:
             self.reversal_peak_m = max(self.reversal_peak_m or 0., remaining)
 
     def skipped(self, now, skipped):
-        if self.open and self.warnings:
+        if self.open and self.is_reach:
             try:
                 self.warnings.check("duplicate_or_out_of_order", now, skipped, 1)
             except Exception:
@@ -316,16 +317,17 @@ class EpisodeDiagnostics:
         if target is None:
             self.submission_tcp = self.reach_request = None
 
-    def observe_command(self, previous_commanded, previous, sample, speed_warning=None):
-        self.previous_commanded = previous_commanded
-        self.sample_interval_s = _seconds(sample.host_observed_monotonic_ns,
-                                          getattr(previous, "host_observed_monotonic_ns", None))
-
-        if self.warnings and speed_warning is not None:
-            try:
+    def observe_command(self, previous_commanded, previous, sample, speed_warning=None, *, commanded=None):
+        try:
+            self.previous_commanded = previous_commanded
+            self.sample_interval_s = _seconds(sample.host_observed_monotonic_ns,
+                                              getattr(previous, "host_observed_monotonic_ns", None))
+            if self.policy in DYNAMIC_POLICIES and commanded is not None:
+                self.peak_tracking_m = max(self.peak_tracking_m, math.dist(sample.ee_position_base_m, commanded))
+            if self.warnings and speed_warning is not None:
                 self.warnings.speed(sample, speed_warning)
-            except Exception:
-                self.diagnostic_errors += 1
+        except Exception:
+            self.diagnostic_errors += 1
 
     def record_reach(self, candidate, reply, commanded, goal):
         self.reach_request = ReachRequest(
@@ -411,14 +413,14 @@ class EpisodeDiagnostics:
         self.reversing = bool(before and after and sum(
             x * y for x, y in zip(before.candidate.delta_policy_world_m, after.candidate.delta_policy_world_m)
         ) < 0)
-        if self.warnings and before and after:
+        if self.is_reach and before and after:
             self._response(before, after, now)
         self.reversal_count += int(self.reversing)
         self.accepted_reach = after
         self.accepted += 1
         if self.first is None:
             self.first = now
-        if self.warnings and self.period_ns:
+        if self.is_reach and self.period_ns:
             if self.accepted == 1:
                 self.event("INFO", "first_action_accepted", sequence=self.sequence)
             try:
@@ -450,7 +452,7 @@ class EpisodeDiagnostics:
                 category = "invalid_action"
         self.rejection_category = category
         self.action_events[category] += 1
-        if self.warnings:
+        if self.is_reach:
             self.event(severity(reason, category), "action_rejected", reason=reason, category=category)
 
     def fail(self, code, reason=None, *, sdk=False, category=None):
@@ -472,7 +474,7 @@ class EpisodeDiagnostics:
             self.failure = (code, reason or code)
             self.failure_category = category
         elif (self.failure[0] != code and len(self.secondary) < 8
-              and (not self.warnings or not any(item["code"] == code for item in self.secondary))):
+              and (not self.is_reach or not any(item["code"] == code for item in self.secondary))):
             self.secondary.append(dict(code=code, reason=reason or code, category=category))
 
     def _reach_fields(self, limits, measured, commanded):
@@ -591,13 +593,15 @@ class EpisodeDiagnostics:
                         self.diagnostic_errors += 1
                 row["diagnostic_errors"] = self.diagnostic_errors
             if self.warnings:
+                row.update(warning_summary=self.warnings.stats, trends=self.warnings.trends,
+                           dropped_events=self.dropped_events, diagnostic_errors=self.diagnostic_errors)
+            if self.is_reach:
                 row["reach_lifecycle"] = self.lifecycle(reason, now)
                 row["stop_feedback"] = self.stop_feedback if stop_requested and stop_confirmed else None
                 level = severity(code or reason, row["termination_category"])
                 for item in self.secondary:
                     item["severity"] = severity(item["code"], item["category"])
-                row.update(severity=level, warning_summary=self.warnings.stats, trends=self.warnings.trends,
-                           dropped_events=self.dropped_events, diagnostic_errors=self.diagnostic_errors,
+                row.update(severity=level,
                            episode_severity="FAULT" if any(item["severity"] == "FAULT" for item in self.secondary)
                            else level)
             if self.reach_request or self.accepted_reach:

@@ -1,4 +1,5 @@
 """One-poll comparisons with synthetic states only. No SDK, ROS or motion commands."""
+import json
 import math
 import time
 from dataclasses import replace
@@ -93,3 +94,53 @@ def test_final_brake_rechecks_original_limits(case, detail):
     ctrl.reader = SimpleNamespace(read_state=lambda: ctrl.sample)
     with pytest.raises((RuntimeError, ValueError), match=detail):
         ctrl._brake_sample(ctrl.start)
+
+
+@pytest.mark.parametrize("task", HOME_TASKS)
+def test_advisories_do_not_interrupt_lab_stream(task):
+    ctrl = synthetic_poll(task, "normal")
+    yaw = 2 * math.atan2(start_xyzw(task)[2], start_xyzw(task)[3])
+    ctrl.robot.state = frame(2, angle=yaw, dx=.001, O_T_EE_c=frame(2, angle=yaw, dx=.038).O_T_EE)
+    x, y, z = ctrl.start.ee_position_base_m
+    ctrl.command.target_ee_position_base_m = (x + .039, y, z)
+    ctrl.read()
+    ctrl.supervise()
+    ctrl.stop.assert_not_called()
+    assert ctrl.diagnostics.failure is None
+    assert ctrl.diagnostics.is_reach == (task == "reach")
+    stats = ctrl.diagnostics.warnings.stats
+    assert stats["measured_ee_speed_m_s"]["maximum_value"] == pytest.approx(.05)
+    assert stats["tracking_near_limit_m"]["maximum_value"] == pytest.approx(.037)
+    assert stats["target_near_limit_m"]["maximum_value"] == pytest.approx(.038)
+    ctrl.log = Mock()
+    ctrl._summary("moving", "stop_requested")
+    summary = json.loads(ctrl.log.log.call_args.args[2])
+    assert summary["warning_summary"] == stats
+    assert ("reach_lifecycle" in summary) == (task == "reach")
+
+
+def test_diagnostic_failures_leave_valid_measurement_and_stop_checks_intact():
+    ctrl = synthetic_poll("hammer", "normal")
+    warnings = ctrl.diagnostics.warnings
+    warnings.speed = Mock(side_effect=RuntimeError("speed telemetry unavailable"))
+    warnings.motion = Mock(side_effect=RuntimeError("motion telemetry unavailable"))
+    ctrl.robot.state = frame(2, angle=0)
+    ctrl.read()
+    ctrl.supervise()
+    ctrl.stop.assert_not_called()
+    assert ctrl.diagnostics.diagnostic_errors == 2
+    assert ctrl.measurement is not None and not ctrl.read_failed
+    ctrl.raw.cartesian_collision[2] = 1
+    ctrl.supervise()
+    ctrl.stop.assert_called_once_with("motion_supervision_failed")
+    assert "cartesian_collision" in ctrl.diagnostics.failure[1]
+
+
+def test_gripper_wait_requires_stationary_arm_before_tracking_check():
+    ctrl = synthetic_poll("hammer", "tracking")
+    ctrl.reader = SimpleNamespace(read_state=lambda: ctrl.sample)
+    with pytest.raises(RuntimeError, match="tracking error during final gripper wait"):
+        ctrl._brake_sample(ctrl.start, waiting_for_gripper=True)
+    ctrl.sample = replace(ctrl.sample, robot_mode="Move")
+    with pytest.raises(RuntimeError, match="arm lost stationary confirmation during final gripper wait"):
+        ctrl._brake_sample(ctrl.start, waiting_for_gripper=True)
